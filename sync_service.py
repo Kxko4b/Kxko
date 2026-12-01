@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -19,12 +20,14 @@ ROOT = Path(__file__).resolve().parent
 BRANCH = "main"
 REMOTE = "origin"
 INTERVAL_SECONDS = 30
-BACKUP_DIR = ROOT / ".sync_backups"
-LOG_FILE = ROOT / "sync_service.log"
+STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
+BACKUP_DIR = STATE_DIR / "backups"
+LOG_FILE = STATE_DIR / "sync_service.log"
 
 
 def setup_logging() -> None:
-    BACKUP_DIR.mkdir(exist_ok=True)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
