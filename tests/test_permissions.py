@@ -1,0 +1,259 @@
+import contextlib
+import json
+import io
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import kxko
+
+
+class ActionValidationTests(unittest.TestCase):
+    def test_all_existing_action_types_have_required_fields(self):
+        examples = {
+            "write_file": {"path": "note.txt", "content": "text"},
+            "read_file": {"path": "note.txt"}, "list_files": {},
+            "diary": {"content": "entry"}, "create_goal": {"description": "goal"},
+            "update_goal": {"id": 1, "description": "goal"}, "complete_goal": {"id": 1},
+            "register_project": {"name": "project", "description": "details"},
+            "create_project_plan": {
+                "name": "Project name",
+                "description": "Overall objective",
+                "completion_criteria": "Measurable completion conditions",
+                "tasks": [
+                    {"title": "Research", "description": "Research the topic"},
+                    {"title": "Build", "description": "Build the project"}
+                ],
+            },
+            "update_project_task": {
+                "task_id": 1, "status": "in_progress", "result": "Work started"
+            },
+            "save_blender_project": {
+                "project_db_id": 1,
+                "blender_project_id": "scene_0123456789ab",
+            },
+            "update_project": {"id": 1, "status": "paused"},
+            "browser_search": {"query": "topic"}, "browser_open": {"url": "https://example.com"},
+            "list_applications": {}, "open_application": {"name": "Editor", "reason": "Edit a project"},
+            "get_active_window": {},
+            "observe_desktop": {},
+            "move_mouse": {"x": 10, "y": 10},
+            "click": {"x": 10, "y": 10, "button": "left"},
+            "type_text": {"text": "Hello"},
+            "press_key": {"key": "enter"},
+            "launch_program": {"name": "Notepad", "reason": "Open a text editor"},
+            "create_blender_scene": {"scene": {"name": "Test scene", "objects": [{"type": "cube"}]}},
+            "add_blender_objects": {
+                "project_id": "scene_0123456789ab",
+                "objects": [{"type": "cube"}]
+            },
+        }
+        self.assertEqual(set(examples), set(kxko.ACTION_FIELDS))
+        for kind, fields in examples.items():
+            with self.subTest(kind=kind):
+                kxko.validate_action({"type": kind, **fields})
+
+    def test_rejects_malformed_unknown_and_permission_override_fields(self):
+        bad_actions = [
+            None, [], {"type": "delete_file", "path": "note.txt"},
+            {"type": "list_files", "unexpected": True},
+            {"type": "write_file", "path": "note.txt"},
+            {"type": "write_file", "path": "note.txt", "content": "x", "permission": "allow"},
+            {"type": "read_file", "path": ""}, {"type": "diary", "content": 42},
+            {"type": "update_goal", "id": True, "description": "goal"},
+            {"type": "complete_goal", "id": -1},
+            {"type": "open_application", "name": "Editor", "reason": " "},
+            {"type": "browser_open", "url": "file:///C:/secret.txt"},
+            {"type": "browser_search", "query": "x" * 201},
+        ]
+        for action in bad_actions:
+            with self.subTest(action=action):
+                with self.assertRaises(ValueError):
+                    kxko.execute_action(action)
+
+
+    def test_blender_scene_action_validates_and_dispatches_without_model_supplied_paths(self):
+        action = {"type": "create_blender_scene", "scene": {"name": "Test scene", "objects": [{"type": "cube"}]}}
+        with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)), \
+             patch.object(kxko.blender_tools, "create_scene", return_value={"status": "created", "scene": "Test scene"}) as create:
+            result = json.loads(kxko.execute_action(action))
+            self.assertEqual(result["status"], "created")
+            create.assert_called_once()
+        invalid = {"type": "create_blender_scene", "scene": {"name": "Bad", "objects": [{"type": "arbitrary_code"}]}}
+        with self.assertRaises(ValueError):
+            kxko.execute_action(invalid)
+
+    def test_rejects_oversized_file_before_creation(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)):
+            with self.assertRaises(ValueError):
+                kxko.execute_action({"type": "write_file", "path": "large.txt", "content": "x" * (kxko.MAX_FILE_SIZE + 1)})
+            self.assertFalse((Path(temp) / "large.txt").exists())
+
+
+class WorkspacePermissionTests(unittest.TestCase):
+    def test_workspace_write_read_list_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)):
+            result = kxko.execute_action({"type": "write_file", "path": "notes/one.txt", "content": "first"})
+            self.assertIn("Successfully wrote", result)
+            self.assertEqual(kxko.execute_action({"type": "read_file", "path": "notes/one.txt"}), "first")
+            listed = [p.replace("\\", "/") for p in kxko.execute_action({"type": "list_files"})]
+            self.assertIn("notes/one.txt", listed)
+            kxko.execute_action({"type": "write_file", "path": "empty.txt", "content": ""})
+            self.assertEqual((Path(temp) / "empty.txt").read_text(encoding="utf-8"), "")
+            with self.assertRaises(FileExistsError):
+                kxko.execute_action({"type": "write_file", "path": "notes/one.txt", "content": "replacement"})
+            self.assertEqual((Path(temp) / "notes" / "one.txt").read_text(encoding="utf-8"), "first")
+
+    def test_rejects_traversal_absolute_and_workspace_root(self):
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
+            with patch.object(kxko, "WORKSPACE", Path(temp)):
+                for relative in ("../outside.txt", str(Path(outside) / "outside.txt"), "."):
+                    with self.subTest(path=relative), self.assertRaises(ValueError):
+                        kxko.safe_path(relative)
+
+    def test_blocks_symlink_escape_when_supported(self):
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
+            link = Path(temp) / "escape"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Directory symlink creation is unavailable")
+            with patch.object(kxko, "WORKSPACE", Path(temp)), self.assertRaises(ValueError):
+                kxko.execute_action({"type": "write_file", "path": "escape/out.txt", "content": "x"})
+
+    def test_diary_keeps_append_behavior_with_safe_workspace_path(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)), patch.object(kxko, "now", return_value="timestamp"):
+            kxko.execute_action({"type": "diary", "content": "entry one"})
+            kxko.execute_action({"type": "diary", "content": "entry two"})
+            contents = (Path(temp) / "diary.txt").read_text(encoding="utf-8")
+            self.assertIn("entry one", contents)
+            self.assertIn("entry two", contents)
+
+
+class ExistingFeatureTests(unittest.TestCase):
+    def test_browser_actions_still_delegate_and_invalid_urls_do_not(self):
+        with patch.object(kxko, "browser_action", return_value={"content": "page"}) as browser:
+            self.assertEqual(kxko.execute_action({"type": "browser_search", "query": "topic"}), {"content": "page"})
+            browser.assert_called_once_with({"type": "browser_search", "query": "topic"})
+            self.assertEqual(kxko.execute_action({"type": "browser_open", "url": "https://example.com"}), {"content": "page"})
+            browser.assert_called_with({"type": "browser_open", "url": "https://example.com"})
+            with self.assertRaises(ValueError):
+                kxko.execute_action({"type": "browser_open", "url": "http://"})
+            self.assertEqual(browser.call_count, 2)
+
+    def test_known_application_launch_sends_phone_reason_and_starts_shortcut(self):
+        apps = {"editor": {"name": "Editor", "path": "editor.lnk"}}
+        output = io.StringIO()
+        with patch.object(kxko, "discover_applications", return_value=apps), \
+             patch.object(kxko, "launch_tracked_shortcut", return_value={"success": True, "process_id": 1}) as launch, \
+             patch.object(kxko, "remember") as remember, \
+             patch.object(kxko, "queue_phone_notification") as notify, contextlib.redirect_stdout(output):
+            result = kxko.execute_action({"type": "open_application", "name": "Editor", "reason": "Edit my notes"})
+        self.assertEqual(result, "Launch requested for Editor")
+        self.assertNotIn("Edit my notes", output.getvalue())
+        launch.assert_called_once_with("editor.lnk")
+        remember.assert_called_once()
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[:3], (
+            "activity", "Kxko opened Editor", "Reason: Edit my notes"
+        ))
+        self.assertTrue(notify.call_args.args[3].startswith("application:"))
+
+    def test_goal_and_project_actions_keep_persistent_behavior(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "test.db"
+            open_connections = []
+            real_connect = sqlite3.connect
+
+            def tracked_connect(*args, **kwargs):
+                connection = real_connect(*args, **kwargs)
+                open_connections.append(connection)
+                return connection
+
+            try:
+                # sqlite3.Connection's context manager handles transactions,
+                # but does not close the connection. Retain each connection
+                # created through the production helpers so teardown can close
+                # it before TemporaryDirectory removes the database.
+                with patch.object(kxko.sqlite3, "connect", side_effect=tracked_connect), \
+                     patch.object(kxko, "DB", db_path), \
+                     patch.object(kxko, "now", return_value="timestamp"):
+                    kxko.database()
+                    kxko.execute_action({"type": "create_goal", "description": "learn"})
+                    kxko.execute_action({"type": "register_project", "name": "demo", "description": "details"})
+                    goal_id = kxko.get_goals()[0][0]
+                    project_id = kxko.get_projects()[0]["id"]
+                    self.assertEqual(kxko.execute_action({"type": "update_goal", "id": goal_id, "description": "learn more"}), "Goal updated.")
+                    self.assertEqual(kxko.execute_action({"type": "complete_goal", "id": goal_id}), "Goal completed.")
+                    self.assertEqual(kxko.execute_action({"type": "update_project", "id": project_id, "status": "completed"}), "Project updated.")
+                    self.assertEqual(kxko.get_goals()[0][2], "completed")
+                    self.assertEqual(kxko.get_projects()[0]["status"], "completed")
+            finally:
+                for connection in open_connections:
+                    connection.close()
+    def test_desktop_observation_uses_remaining_execution_budget(self):
+        class FakeBudget:
+            def check_time(self):
+                return 12.5
+
+        expected = {
+            "success": True,
+            "summary": "A desktop is visible.",
+            "visible_elements": ["Desktop"],
+            "possible_actions": ["Open an application"],
+            "confidence": 0.9,
+        }
+
+        with patch.object(
+            kxko.desktop_vision,
+            "inspect_desktop",
+            return_value=expected,
+        ) as inspect:
+            result = json.loads(
+                kxko.execute_action(
+                    {"type": "observe_desktop"},
+                    budget=FakeBudget(),
+                )
+            )
+
+        self.assertEqual(result, expected)
+        inspect.assert_called_once_with(timeout_seconds=12.5)
+
+    def test_desktop_observation_returns_vision_failure_result(self):
+        class FakeBudget:
+            def check_time(self):
+                return 8.0
+
+        failure = {
+            "success": False,
+            "error": "Local vision model unavailable.",
+        }
+
+        with patch.object(
+            kxko.desktop_vision,
+            "inspect_desktop",
+            return_value=failure,
+        ) as inspect:
+            result = json.loads(
+                kxko.execute_action(
+                    {"type": "observe_desktop"},
+                    budget=FakeBudget(),
+                )
+            )
+
+        self.assertEqual(result, failure)
+        inspect.assert_called_once_with(timeout_seconds=8.0)
+
+    def test_application_listing_and_active_window_observation(self):
+        with patch.object(kxko, "discover_applications", return_value={"editor": {"name": "Editor", "path": "editor.lnk"}}), patch.object(kxko, "active_window", return_value="Notes - Editor"):
+            self.assertEqual(kxko.execute_action({"type": "list_applications"}), ["Editor"])
+            self.assertEqual(kxko.execute_action({"type": "get_active_window"}), "Notes - Editor")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+

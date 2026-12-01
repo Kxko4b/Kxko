@@ -1,0 +1,167 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import io
+import contextlib
+
+import kxko
+
+
+class UsefulnessFixesTests(unittest.TestCase):
+    def test_strips_harmless_extra_fields_and_coerces_ids(self):
+        action = kxko.coerce_model_action({
+            "type": "list_files",
+            "params": {"recursive": True},
+            "path": "projects",
+        })
+        self.assertEqual(action, {"type": "list_files"})
+        kxko.validate_action(action)
+
+        task = kxko.coerce_model_action({
+            "type": "update_project_task",
+            "task_id": "2",
+            "status": "in_progress",
+            "result": "Started modelling",
+        })
+        self.assertEqual(task["task_id"], 2)
+        kxko.validate_action(task)
+
+    def test_does_not_strip_permission_override_fields(self):
+        action = {
+            "type": "write_file",
+            "path": "note.txt",
+            "content": "x",
+            "permission": "allow",
+        }
+        self.assertEqual(kxko.coerce_model_action(action), action)
+        with self.assertRaises(ValueError):
+            kxko.validate_action(action)
+
+    def test_workspace_summary_hides_blender_clutter(self):
+        summary = kxko.summarize_workspace([
+            "diary.txt",
+            "blender\\scene_abc123\\scene.json",
+            "blender\\scene_abc123\\render.png",
+            "notes\\idea.txt",
+        ])
+        self.assertEqual(summary["file_count"], 4)
+        self.assertIn("diary.txt", summary["notable_files"])
+        self.assertIn("notes/idea.txt", summary["notable_files"])
+        self.assertEqual(summary["blender_scene_ids"], ["scene_abc123"])
+
+    def test_project_instruction_avoids_bookkeeping_and_train_hardcode(self):
+        text = kxko.project_work_instruction([{
+            "project_name": "Boat study",
+            "project_description": "Build a boat in Blender",
+            "blender_project_id": None,
+            "task": {"title": "Create Blender foundation"},
+        }])
+        self.assertNotIn("train project", text.lower())
+        self.assertIn("create_blender_scene", text)
+        self.assertIn("update_project_task", text)
+
+        continued = kxko.project_work_instruction([{
+            "project_name": "Boat study",
+            "project_description": "Build a boat in Blender",
+            "blender_project_id": "scene_0123456789ab",
+            "task": {"title": "Add running gear"},
+        }])
+        self.assertIn("add_blender_objects", continued)
+        self.assertIn("scene_0123456789ab", continued)
+
+    def test_system_prompt_does_not_example_list_files(self):
+        self.assertNotIn('"action": {"type": "list_files"}', kxko.SYSTEM)
+        self.assertIn("move_mouse", kxko.SYSTEM)
+
+    def test_json_retry_mentions_actual_required_fields(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"message": {"content": "not json"}}).encode()
+
+        provider = kxko.AIProvider({
+            "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
+        })
+        captured = []
+
+        def fake_urlopen(request, timeout=None):
+            payload = json.loads(request.data.decode())
+            captured.append(payload)
+            return Response()
+
+        with patch("kxko.urllib.request.urlopen", side_effect=fake_urlopen), \
+             patch.object(kxko, "remember"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                provider.generate_json(
+                    "sys",
+                    {},
+                    required_fields=("assessment", "usefulness", "next_direction"),
+                )
+        retry_text = captured[1]["messages"][-1]["content"]
+        self.assertIn("assessment", retry_text)
+        self.assertNotIn("goal and summary", retry_text)
+
+    def test_active_project_cycle_does_not_force_exploration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            captured = {}
+
+            def fake_generate(system, user, budget=None, required_fields=()):
+                if isinstance(user, dict) and "instruction" in user:
+                    captured["instruction"] = user["instruction"]
+                if "action" in required_fields:
+                    return {
+                        "goal": "model",
+                        "summary": "add geometry",
+                        "action": {
+                            "type": "create_blender_scene",
+                            "scene": {"name": "Test", "objects": [{"type": "cube"}]},
+                        },
+                    }
+                return {
+                    "assessment": "Created a cube scene.",
+                    "usefulness": "medium",
+                    "next_direction": "Add more train parts with add_blender_objects.",
+                }
+
+            with patch.object(kxko, "WORKSPACE", workspace), \
+                 patch.object(kxko, "DB", root / "memory.db"), \
+                 patch.object(kxko, "CONFIG", {"execution_limits": dict(kxko.DEFAULT_EXECUTION_LIMITS)}), \
+                 patch.object(kxko, "AI") as ai, \
+                 patch.object(kxko, "execute_action", return_value="ok"), \
+                 patch.object(kxko, "get_projects", return_value=[{
+                     "id": 1,
+                     "name": "Boat study",
+                     "description": "Build a boat in Blender",
+                     "status": "active",
+                     "completion_criteria": "A recognisable boat",
+                     "blender_project_id": None,
+                     "tasks": [{"id": 1, "title": "Create Blender foundation", "status": "in_progress"}],
+                 }]), \
+                 patch.object(kxko, "get_goals", return_value=[]), \
+                 patch.object(kxko, "get_memory", return_value=[]), \
+                 patch.object(kxko, "pending_phone_messages", return_value=[]), \
+                 patch.object(kxko, "receive_phone_messages", return_value=[]), \
+                 patch.object(kxko, "phone_enabled", return_value=False), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                kxko.database()
+                ai.generate_json.side_effect = fake_generate
+                self.assertTrue(kxko.autonomous_cycle())
+
+            self.assertNotIn("train project", captured["instruction"].lower())
+            self.assertNotIn("EXPLORATION CYCLE", captured["instruction"])
+            self.assertIn("create_blender_scene", captured["instruction"])
+
+
+if __name__ == "__main__":
+    unittest.main()

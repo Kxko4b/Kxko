@@ -1,0 +1,385 @@
+"""Constrained Blender scene creation for Kxko.
+
+The model supplies JSON scene data only. It never supplies Python, shell
+commands, executable paths, or output paths.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import uuid
+from pathlib import Path
+
+BLENDER_EXECUTABLE = Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
+RUNNER_FILENAME = "blender_scene_runner.py"
+MAX_SCENE_BYTES = 120_000
+MAX_OBJECTS = 40
+MAX_LIGHTS = 8
+MAX_SCENE_SECONDS = 180
+
+OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh"}
+LIGHT_TYPES = {"POINT", "AREA", "SUN", "SPOT"}
+
+
+def _number(value, label, low, high):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number.")
+    value = float(value)
+    if not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"{label} must be between {low} and {high}.")
+    return value
+
+
+def _vector(value, label, low, high, *, positive=False):
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError(f"{label} must be an array of three numbers.")
+    bounds = (0.001, high) if positive else (low, high)
+    return [_number(v, f"{label}[{i}]", *bounds) for i, v in enumerate(value)]
+
+
+def _color(value, label):
+    if not isinstance(value, list) or len(value) not in (3, 4):
+        raise ValueError(f"{label} must have three or four components.")
+    result = [_number(v, label, 0, 1) for v in value]
+    if len(result) == 3:
+        result.append(1.0)
+    return result
+
+
+def validate_scene(scene):
+    if not isinstance(scene, dict):
+        raise ValueError("scene must be a JSON object.")
+    allowed = {"name", "objects", "camera", "lights", "world_color", "render"}
+    if set(scene) - allowed:
+        raise ValueError("Unsupported scene fields: " + ", ".join(sorted(set(scene) - allowed)))
+    if not isinstance(scene.get("name"), str) or not scene["name"].strip() or len(scene["name"]) > 80:
+        raise ValueError("Scene name must be a non-empty string of at most 80 characters.")
+    objects = scene.get("objects")
+    if not isinstance(objects, list) or not 1 <= len(objects) <= MAX_OBJECTS:
+        raise ValueError(f"objects must contain between 1 and {MAX_OBJECTS} entries.")
+    clean_objects = []
+    for i, obj in enumerate(objects):
+        label = f"objects[{i}]"
+        if not isinstance(obj, dict) or set(obj) - {"name", "type", "location", "rotation", "dimensions", "color", "metallic", "roughness", "vertices", "faces"}:
+            raise ValueError(f"{label} has an invalid structure.")
+        if not isinstance(obj.get("type"), str) or obj["type"] not in OBJECT_TYPES:
+            raise ValueError(f"{label}.type is unsupported.")
+        name = obj.get("name", f"Object {i + 1}")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            raise ValueError(f"{label}.name must be a non-empty string up to 80 characters.")
+        clean_object = {
+            "name": name,
+            "type": obj["type"],
+            "location": _vector(obj.get("location", [0, 0, 0]), label + ".location", -100, 100),
+            "rotation": _vector(obj.get("rotation", [0, 0, 0]), label + ".rotation", -360, 360),
+            "dimensions": _vector(obj.get("dimensions", [2, 2, 2]), label + ".dimensions", 0, 100, positive=True),
+            "color": _color(obj.get("color", [0.65, 0.25, 0.08, 1]), label + ".color"),
+            "metallic": _number(obj.get("metallic", 0), label + ".metallic", 0, 1),
+            "roughness": _number(obj.get("roughness", 0.5), label + ".roughness", 0, 1),
+        }
+
+        if obj["type"] == "mesh":
+            vertices = obj.get("vertices")
+            faces = obj.get("faces")
+            if not isinstance(vertices, list) or not 3 <= len(vertices) <= 500:
+                raise ValueError(label + ".vertices must contain 3 to 500 vertices.")
+            if not isinstance(faces, list) or not 1 <= len(faces) <= 500:
+                raise ValueError(label + ".faces must contain 1 to 500 faces.")
+
+            clean_vertices = []
+            for vi, vertex in enumerate(vertices):
+                clean_vertices.append(
+                    _vector(vertex, f"{label}.vertices[{vi}]", -100, 100)
+                )
+
+            clean_faces = []
+            for fi, face in enumerate(faces):
+                if not isinstance(face, list) or not 3 <= len(face) <= 8:
+                    raise ValueError(f"{label}.faces[{fi}] must contain 3 to 8 indices.")
+                if any(
+                    isinstance(index, bool) or not isinstance(index, int)
+                    or index < 0 or index >= len(clean_vertices)
+                    for index in face
+                ):
+                    raise ValueError(f"{label}.faces[{fi}] contains an invalid vertex index.")
+                if len(set(face)) < 3:
+                    raise ValueError(f"{label}.faces[{fi}] needs at least 3 unique vertices.")
+                clean_faces.append(face)
+
+            clean_object["vertices"] = clean_vertices
+            clean_object["faces"] = clean_faces
+        elif "vertices" in obj or "faces" in obj:
+            raise ValueError(label + " can only contain vertices and faces when type is mesh.")
+
+        clean_objects.append(clean_object)
+    lights = scene.get("lights", [{"type": "AREA", "location": [4, -4, 7], "energy": 1200, "color": [1, 1, 1], "size": 5}])
+    if not isinstance(lights, list) or len(lights) > MAX_LIGHTS:
+        raise ValueError(f"lights must be an array with at most {MAX_LIGHTS} entries.")
+    clean_lights = []
+    for i, light in enumerate(lights):
+        if not isinstance(light, dict) or set(light) - {"type", "location", "energy", "color", "size"}:
+            raise ValueError(f"lights[{i}] has an invalid structure.")
+        kind = light.get("type", "AREA")
+        if kind not in LIGHT_TYPES:
+            raise ValueError(f"lights[{i}].type is unsupported.")
+        clean_lights.append({
+            "type": kind,
+            "location": _vector(light.get("location", [4, -4, 7]), f"lights[{i}].location", -100, 100),
+            "energy": _number(light.get("energy", 1000), f"lights[{i}].energy", 0.1, 100_000),
+            "color": _color(light.get("color", [1, 1, 1]), f"lights[{i}].color"),
+            "size": _number(light.get("size", 4), f"lights[{i}].size", 0.01, 100),
+        })
+    camera = scene.get("camera", {})
+    if not isinstance(camera, dict) or set(camera) - {"location", "rotation", "lens"}:
+        raise ValueError("camera has an invalid structure.")
+    clean_camera = {
+        "location": _vector(camera.get("location", [8, -10, 7]), "camera.location", -200, 200),
+        "rotation": _vector(camera.get("rotation", [63, 0, 38]), "camera.rotation", -360, 360),
+        "lens": _number(camera.get("lens", 50), "camera.lens", 10, 200),
+    }
+    render = scene.get("render", {})
+    if not isinstance(render, dict) or set(render) - {"resolution_x", "resolution_y", "samples"}:
+        raise ValueError("render has an invalid structure.")
+    clean_render = {
+        "resolution_x": int(_number(render.get("resolution_x", 900), "render.resolution_x", 64, 1600)),
+        "resolution_y": int(_number(render.get("resolution_y", 700), "render.resolution_y", 64, 1600)),
+        "samples": int(_number(render.get("samples", 32), "render.samples", 1, 64)),
+    }
+    clean = {
+        "name": scene["name"].strip(), "objects": clean_objects,
+        "camera": clean_camera, "lights": clean_lights,
+        "world_color": _color(scene.get("world_color", [0.035, 0.035, 0.045]), "world_color"),
+        "render": clean_render,
+    }
+    encoded = json.dumps(clean, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_SCENE_BYTES:
+        raise ValueError("Scene description exceeds the size limit.")
+    return clean
+
+
+
+def _run_with_progress(command, cwd, timeout, progress_file, progress_callback=None):
+    """Run Blender and monitor its progress file while it executes."""
+    import threading
+
+    result = {}
+    finished = threading.Event()
+
+    def run_process():
+        try:
+            result["completed"] = subprocess.run(
+                command,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                shell=False,
+                check=False
+            )
+        except BaseException as exc:
+            result["error"] = exc
+        finally:
+            finished.set()
+
+    worker = threading.Thread(target=run_process, daemon=True)
+    worker.start()
+
+    last_content = None
+
+    while not finished.wait(0.1):
+        try:
+            if progress_file.is_file():
+                content = progress_file.read_text(encoding="utf-8")
+                if content != last_content:
+                    last_content = content
+                    message = json.loads(content).get("message")
+                    if isinstance(message, str) and progress_callback:
+                        try:
+                            progress_callback(message)
+                        except Exception:
+                            pass
+        except (OSError, ValueError):
+            pass
+
+    worker.join()
+
+    if "error" in result:
+        raise result["error"]
+
+    try:
+        if progress_file.is_file():
+            content = progress_file.read_text(encoding="utf-8")
+            if content != last_content:
+                message = json.loads(content).get("message")
+                if isinstance(message, str) and progress_callback:
+                    try:
+                        progress_callback(message)
+                    except Exception:
+                        pass
+    except (OSError, ValueError):
+        pass
+
+    return result["completed"]
+
+
+def create_scene(scene, workspace, *, blender_executable=None, timeout_seconds=None, progress_callback=None):
+    clean = validate_scene(scene)
+    workspace = Path(workspace).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    executable = Path(blender_executable or BLENDER_EXECUTABLE)
+    if not executable.is_file():
+        raise FileNotFoundError(f"Blender was not found at the configured location: {executable}")
+    runner = Path(__file__).resolve().with_name(RUNNER_FILENAME)
+    if not runner.is_file():
+        raise FileNotFoundError("The trusted Blender scene runner is missing.")
+    output_root = workspace / "blender"
+    output_root.mkdir(parents=True, exist_ok=True)
+    if not output_root.resolve().is_relative_to(workspace):
+        raise ValueError("Blender output directory resolves outside Kxko's workspace.")
+    output_dir = output_root / ("scene_" + uuid.uuid4().hex[:12])
+    output_dir.mkdir(parents=True, exist_ok=False)
+    scene_file = output_dir / "scene.json"
+    result_file = output_dir / "result.json"
+    blend_file = output_dir / "scene.blend"
+    render_file = output_dir / "render.png"
+    progress_file = output_dir / "progress.json"
+    scene_file.write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
+    timeout = min(float(MAX_SCENE_SECONDS), max(0.1, float(timeout_seconds if timeout_seconds is not None else MAX_SCENE_SECONDS)))
+    command = [
+        str(executable), "--background", "--factory-startup",
+        "--python", str(runner), "--",
+        str(scene_file), str(blend_file), str(render_file), str(result_file),
+        "--progress-file", str(progress_file)
+    ]
+    try:
+        completed = _run_with_progress(
+            command, output_dir, timeout, progress_file, progress_callback
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"Blender scene creation exceeded its {timeout}-second limit.") from exc
+    finally:
+        progress_file.unlink(missing_ok=True)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "No Blender error output.")[-4000:]
+        raise RuntimeError("Blender failed to create the scene: " + detail)
+    if not blend_file.is_file() or not render_file.is_file() or not result_file.is_file():
+        missing = [
+            str(item.name)
+            for item in (blend_file, render_file, result_file)
+            if not item.is_file()
+        ]
+        detail = (completed.stderr or completed.stdout or "No Blender output.")[-4000:]
+        raise RuntimeError(
+            "Blender exited without producing expected files. "
+            f"Missing: {', '.join(missing)}. Blender output: {detail}"
+        )
+    try:
+        result = json.loads(result_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Blender produced an invalid result report.") from exc
+    return {
+        "status": "created", "scene": clean["name"],
+        "project_id": output_dir.name,
+        "objects": len(clean["objects"]),
+        "blend_file": str(blend_file.relative_to(workspace)),
+        "render_file": str(render_file.relative_to(workspace)),
+        "details": result.get("details", "Scene saved and rendered."),
+    }
+
+
+# ---------------- PERSISTENT BLENDER PROJECTS ----------------
+
+PROJECT_ID_PATTERN = re.compile(r"^scene_[0-9a-f]{12}$")
+
+
+def add_objects(project_id, objects, workspace, *, timeout_seconds=None, progress_callback=None):
+    """Append validated geometry to an existing Kxko Blender project."""
+    if not isinstance(project_id, str) or not PROJECT_ID_PATTERN.fullmatch(project_id):
+        raise ValueError("Invalid Blender project ID.")
+
+    if not isinstance(objects, list) or not 1 <= len(objects) <= MAX_OBJECTS:
+        raise ValueError(f"objects must contain between 1 and {MAX_OBJECTS} entries.")
+
+    probe = {
+        "name": "Kxko incremental validation",
+        "objects": objects,
+        "camera": {},
+        "lights": [],
+        "render": {}
+    }
+    clean_objects = validate_scene(probe)["objects"]
+
+    root = Path(workspace).resolve()
+    blender_root = (root / "blender").resolve()
+    project_dir = (blender_root / project_id).resolve()
+
+    if not project_dir.is_relative_to(blender_root):
+        raise ValueError("Project path is outside the workspace.")
+
+    blend_file = project_dir / "scene.blend"
+    if not project_dir.is_dir() or not blend_file.is_file():
+        raise FileNotFoundError("The requested Blender project does not exist.")
+
+    executable = BLENDER_EXECUTABLE
+    if not executable.is_file():
+        raise FileNotFoundError(f"Blender was not found at: {executable}")
+
+    runner = Path(__file__).resolve().with_name(RUNNER_FILENAME)
+    if not runner.is_file():
+        raise FileNotFoundError("The trusted Blender scene runner is missing.")
+
+    payload = {
+        "name": "Incremental update",
+        "objects": clean_objects,
+        "camera": {"location": [8, -10, 7], "rotation": [63, 0, 38], "lens": 50},
+        "lights": [],
+        "world_color": [0.035, 0.035, 0.045],
+        "render": {"resolution_x": 900, "resolution_y": 700, "samples": 16}
+    }
+
+    scene_path = project_dir / ("update_" + uuid.uuid4().hex[:8] + ".json")
+    render_file = project_dir / "latest_render.png"
+    result_file = project_dir / "update_result.json"
+    progress_file = project_dir / ("progress_" + uuid.uuid4().hex[:8] + ".json")
+
+    scene_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    timeout = min(
+        float(MAX_SCENE_SECONDS),
+        max(0.1, float(timeout_seconds if timeout_seconds is not None else MAX_SCENE_SECONDS))
+    )
+
+    command = [
+        str(executable), "--background", str(blend_file),
+        "--python", str(runner), "--",
+        str(scene_path), str(blend_file), str(render_file),
+        str(result_file), "append",
+        "--progress-file", str(progress_file)
+    ]
+
+    try:
+        completed = _run_with_progress(
+            command, project_dir, timeout, progress_file, progress_callback
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Blender project update exceeded its time limit.") from exc
+    finally:
+        scene_path.unlink(missing_ok=True)
+        progress_file.unlink(missing_ok=True)
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "No Blender error output.")[-4000:]
+        raise RuntimeError("Blender failed to update the project: " + detail)
+
+    if not blend_file.is_file() or not render_file.is_file() or not result_file.is_file():
+        raise RuntimeError("Blender update did not produce all expected files.")
+
+    return {
+        "status": "updated",
+        "project_id": project_id,
+        "objects_added": len(clean_objects),
+        "blend_file": str(blend_file.relative_to(root)),
+        "render_file": str(render_file.relative_to(root))
+    }

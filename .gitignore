@@ -1,0 +1,32 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+
+# Credentials and local configuration
+.env
+.env.*
+config.json
+config.*.json
+*.pem
+*.key
+
+# Runtime data
+memory/
+*.db
+*.sqlite
+*.sqlite3
+
+# Backups
+backup-*/
+*.backup*
+*.bak
+*.before-*
+*.phase*.backup
+
+# Generated workspace
+workspace/
+
+# Temporary files
+*.tmp
+*.log
+.DS_Store

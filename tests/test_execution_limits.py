@@ -1,0 +1,341 @@
+import argparse
+import contextlib
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import browser_tools
+import kxko
+
+
+class FakeClock:
+    def __init__(self, value=100.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def limits(**overrides):
+    values = dict(kxko.DEFAULT_EXECUTION_LIMITS)
+    values.update(overrides)
+    return values
+
+
+class DatabaseLifecycleTests(unittest.TestCase):
+    def test_shared_connection_helper_commits_and_closes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            with patch.object(kxko, "DB", db_path):
+                kxko.database()
+                with kxko.database_connection() as con:
+                    con.execute(
+                        "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                        ("now", "lifecycle", "committed")
+                    )
+                    closed_connection = con
+
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    closed_connection.execute("SELECT 1")
+
+                with kxko.database_connection() as con:
+                    row = con.execute(
+                        "SELECT content FROM events WHERE category='lifecycle'"
+                    ).fetchone()
+                self.assertEqual(row[0], "committed")
+
+    def test_shared_connection_helper_rolls_back_and_closes_on_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            with patch.object(kxko, "DB", db_path):
+                kxko.database()
+                with self.assertRaisesRegex(RuntimeError, "force rollback"):
+                    with kxko.database_connection() as con:
+                        con.execute(
+                            "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                            ("now", "lifecycle", "rolled back")
+                        )
+                        failed_connection = con
+                        raise RuntimeError("force rollback")
+
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    failed_connection.execute("SELECT 1")
+                with kxko.database_connection() as con:
+                    count = con.execute(
+                        "SELECT COUNT(*) FROM events WHERE category='lifecycle'"
+                    ).fetchone()[0]
+                self.assertEqual(count, 0)
+
+
+class ExecutionBudgetTests(unittest.TestCase):
+    def test_configured_limits_are_positive_integers(self):
+        loaded = kxko.execution_limits({"execution_limits": {"max_cycles_per_run": 7}})
+        self.assertEqual(loaded["max_cycles_per_run"], 7)
+        self.assertEqual(loaded["max_model_calls_per_cycle"], 20)
+        for invalid in (0, -1, True, 1.5):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                kxko.execution_limits({"execution_limits": {"max_cycles_per_run": invalid}})
+
+    def test_shared_deadline_clamps_model_timeout_and_expires(self):
+        clock = FakeClock()
+        budget = kxko.ExecutionBudget(limits(model_call_timeout_seconds=60), 105.0, clock)
+        self.assertEqual(budget.begin_model_call(), 5.0)
+        clock.value = 105.0
+        with self.assertRaises(kxko.BudgetExceeded):
+            budget.begin_model_call()
+
+    def test_model_calls_and_action_attempts_stop_at_their_limits(self):
+        budget = kxko.ExecutionBudget(limits(max_model_calls_per_cycle=1, max_action_attempts_per_cycle=1))
+        budget.begin_model_call()
+        with self.assertRaises(kxko.BudgetExceeded):
+            budget.begin_model_call()
+        budget.begin_action_attempt()
+        with self.assertRaises(kxko.BudgetExceeded):
+            budget.begin_action_attempt()
+
+        selected_budget = kxko.ExecutionBudget(limits())
+        selected_budget.begin_selected_action()
+        with self.assertRaises(kxko.BudgetExceeded):
+            selected_budget.begin_selected_action()
+
+    def test_ollama_request_uses_remaining_shared_deadline(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"message": {"content": "{\"ok\": true}"}}).encode()
+
+        clock = FakeClock()
+        budget = kxko.ExecutionBudget(limits(model_call_timeout_seconds=60), 104.25, clock)
+        provider = kxko.AIProvider({
+            "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
+        })
+        with patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+            self.assertEqual(provider.generate_json("system", {}, budget=budget), {"ok": True})
+        self.assertAlmostEqual(urlopen.call_args.kwargs["timeout"], 4.25)
+
+    def test_internal_model_retries_consume_the_shared_call_budget(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"message": {"content": "not json"}}).encode()
+
+        provider = kxko.AIProvider({
+            "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
+        })
+        budget = kxko.ExecutionBudget(limits(max_model_calls_per_cycle=1))
+        with patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+            with self.assertRaises(kxko.BudgetExceeded):
+                provider.generate_json("system", {}, budget=budget)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(budget.model_calls, 1)
+
+    def test_browser_timeout_is_bounded_by_cycle_time(self):
+        class Page:
+            url = "https://example.com"
+
+            def set_default_timeout(self, value):
+                self.default_timeout = value
+
+            def route(self, *args):
+                pass
+
+            def goto(self, url, **kwargs):
+                self.goto_timeout = kwargs["timeout"]
+                return type("Response", (), {"status": 200})()
+
+            def wait_for_timeout(self, value):
+                self.wait_duration = value
+
+            def title(self):
+                return "Example"
+
+            def locator(self, selector):
+                return type("Locator", (), {"inner_text": lambda self: "body"})()
+
+        page = Page()
+        class Context:
+            def new_page(self):
+                return page
+
+            def close(self):
+                pass
+
+        class Browser:
+            def new_context(self, **kwargs):
+                return Context()
+
+            def close(self):
+                pass
+
+        class Chromium:
+            def launch(self, **kwargs):
+                self.options = kwargs
+                return Browser()
+
+        class Playwright:
+            def __init__(self):
+                self.chromium = Chromium()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        playwright = Playwright()
+        with patch.object(browser_tools, "sync_playwright", return_value=playwright), \
+             patch.object(browser_tools, "validate_url", side_effect=lambda url: url):
+            result = browser_tools.browser_action(
+                {"type": "browser_open", "url": "https://example.com"},
+                timeout_seconds=10,
+            )
+        self.assertEqual(result["content"], "body")
+        self.assertLessEqual(page.goto_timeout, 10000)
+        self.assertLessEqual(page.default_timeout, 10000)
+        self.assertLessEqual(page.wait_duration, 1500)
+
+
+class FailureHandlingTests(unittest.TestCase):
+    def test_failed_action_is_persisted_and_not_executed_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "existing.txt").write_text("keep", encoding="utf-8")
+            db_path = root / "memory.db"
+            config = {"execution_limits": limits(max_action_attempts_per_cycle=2)}
+            action = {"type": "write_file", "path": "existing.txt", "content": "replace"}
+            decision = {"goal": "test", "summary": "test", "action": action}
+            evaluation = {"assessment": "done", "usefulness": "low", "next_direction": "stop"}
+            responses = [decision, evaluation, decision, decision]
+            attempted_writes = []
+            original_execute = kxko.execute_action
+
+            def track_execute(candidate, budget=None):
+                if candidate.get("type") == "write_file":
+                    attempted_writes.append(candidate)
+                return original_execute(candidate, budget=budget)
+
+            with patch.object(kxko, "WORKSPACE", workspace), \
+                 patch.object(kxko, "DB", db_path), \
+                 patch.object(kxko, "CONFIG", config), \
+                 patch.object(kxko, "AI") as ai, \
+                 patch.object(kxko, "execute_action", side_effect=track_execute), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                kxko.database()
+                ai.generate_json.side_effect = responses
+                self.assertFalse(kxko.autonomous_cycle())
+                failed_actions = kxko.get_recent_failed_actions()
+                self.assertFalse(kxko.autonomous_cycle())
+
+            self.assertEqual(len(attempted_writes), 1)
+            self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
+            self.assertIn(kxko.action_failure_signature(action), failed_actions)
+
+    def test_main_recovers_after_configured_consecutive_failures(self):
+        config = {
+            "provider": "ollama", "model": "local", "cycle_interval": 0,
+            "execution_limits": limits(
+                max_cycles_per_run=3, max_consecutive_failures=2
+            ),
+        }
+        output = io.StringIO()
+        clock = {"now": 0.0}
+
+        def fake_sleep(seconds):
+            clock["now"] += seconds
+
+        with patch.object(kxko, "CONFIG", config), \
+             patch.object(kxko.argparse.ArgumentParser, "parse_args",
+                          return_value=argparse.Namespace(loop=True, cycles=0)), \
+             patch.object(kxko, "database"), \
+             patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "autonomous_cycle",
+                          side_effect=[False, False, True]) as cycle, \
+             patch.object(kxko, "remember"), \
+             patch.object(kxko.time, "monotonic",
+                          side_effect=lambda: clock["now"]), \
+             patch.object(kxko.time, "sleep", side_effect=fake_sleep), \
+             contextlib.redirect_stdout(output):
+            kxko.main()
+
+        self.assertEqual(cycle.call_count, 3)
+        self.assertIn("RECOVERY MODE", output.getvalue())
+        self.assertIn("RECOVERY COMPLETE", output.getvalue())
+
+    def test_main_respects_configured_cycle_count(self):
+        config = {
+            "provider": "ollama", "model": "local", "cycle_interval": 0,
+            "execution_limits": limits(max_cycles_per_run=2, max_consecutive_failures=3),
+        }
+        with patch.object(kxko, "CONFIG", config), \
+             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=True, cycles=0)), \
+             patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
+             contextlib.redirect_stdout(io.StringIO()):
+            kxko.main()
+        self.assertEqual(cycle.call_count, 2)
+
+    def test_main_stops_starting_cycles_after_run_deadline(self):
+        config = {
+            "provider": "ollama", "model": "local", "cycle_interval": 0,
+            "execution_limits": limits(max_runtime_seconds=1, max_cycles_per_run=5),
+        }
+        clock_values = iter((100.0, 100.5, 100.6, 102.0))
+        with patch.object(kxko, "CONFIG", config), \
+             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=True, cycles=0)), \
+             patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
+             patch.object(kxko.time, "monotonic", side_effect=lambda: next(clock_values)), \
+             patch.object(kxko.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            kxko.main()
+        self.assertEqual(cycle.call_count, 1)
+
+    def test_autonomous_cycle_executes_only_one_selected_action(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            config = {"execution_limits": limits()}
+            decision = {"goal": "test", "summary": "test", "action": {"type": "create_goal", "description": "one action"}}
+            evaluation = {"assessment": "done", "usefulness": "low", "next_direction": "stop"}
+            selected_actions = []
+            original_execute = kxko.execute_action
+
+            def track_execute(action, budget=None):
+                if action.get("type") != "list_files":
+                    selected_actions.append(action)
+                return original_execute(action, budget=budget)
+
+            with patch.object(kxko, "WORKSPACE", workspace), \
+                 patch.object(kxko, "DB", root / "memory.db"), \
+                 patch.object(kxko, "CONFIG", config), \
+                 patch.object(kxko, "AI") as ai, \
+                 patch.object(kxko, "execute_action", side_effect=track_execute), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                kxko.database()
+                ai.generate_json.side_effect = [decision, evaluation]
+                self.assertTrue(kxko.autonomous_cycle())
+
+            self.assertEqual(selected_actions, [decision["action"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

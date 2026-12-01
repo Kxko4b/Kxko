@@ -1,0 +1,171 @@
+"""Trusted Blender runner. Accepts constrained JSON data only."""
+import json
+import math
+import sys
+from pathlib import Path
+import bpy
+
+
+def add_item(item):
+    kind = item["type"]
+    location = item["location"]
+
+    if kind == "cube":
+        bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+        obj = bpy.context.object
+    elif kind == "uv_sphere":
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.5, location=location)
+        obj = bpy.context.object
+    elif kind == "ico_sphere":
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.5, location=location)
+        obj = bpy.context.object
+    elif kind == "cylinder":
+        bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.5, depth=1, location=location)
+        obj = bpy.context.object
+    elif kind == "cone":
+        bpy.ops.mesh.primitive_cone_add(vertices=32, radius1=0.5, depth=1, location=location)
+        obj = bpy.context.object
+    elif kind == "torus":
+        bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=12, location=location)
+        obj = bpy.context.object
+    elif kind == "plane":
+        bpy.ops.mesh.primitive_plane_add(size=1, location=location)
+        obj = bpy.context.object
+    elif kind == "mesh":
+        mesh_data = bpy.data.meshes.new((item["name"] + " Mesh")[:80])
+        mesh_data.from_pydata(item["vertices"], [], item["faces"])
+        mesh_data.update()
+        obj = bpy.data.objects.new(item["name"][:80], mesh_data)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.location = location
+    else:
+        raise RuntimeError("Unsupported geometry type reached trusted runner.")
+
+    obj.name = item["name"][:80]
+    obj.dimensions = item["dimensions"]
+    obj.rotation_euler = [math.radians(v) for v in item["rotation"]]
+
+    material = bpy.data.materials.new(name=(obj.name + " Material")[:80])
+    material.diffuse_color = item["color"]
+    material.use_nodes = True
+    principled = material.node_tree.nodes.get("Principled BSDF")
+    if principled:
+        principled.inputs["Base Color"].default_value = item["color"]
+        principled.inputs["Metallic"].default_value = item["metallic"]
+        principled.inputs["Roughness"].default_value = item["roughness"]
+    obj.data.materials.append(material)
+
+
+def main():
+    args = sys.argv[sys.argv.index("--") + 1:]
+    if len(args) < 4:
+        raise RuntimeError("Expected scene, blend, render and result paths.")
+
+    scene_path, blend_path, render_path, result_path = map(Path, args[:4])
+    remaining = args[4:]
+
+    mode = "create"
+    progress_path = None
+
+    if remaining and remaining[0] in ("create", "append"):
+        mode = remaining.pop(0)
+
+    if remaining:
+        if len(remaining) == 2 and remaining[0] == "--progress-file":
+            progress_path = Path(remaining[1])
+        else:
+            raise RuntimeError("Invalid optional Blender runner arguments.")
+
+    def report_progress(message):
+        if progress_path is None:
+            return
+
+        progress_path.write_text(
+            json.dumps({"message": message}),
+            encoding="utf-8"
+        )
+
+    data = json.loads(scene_path.read_text(encoding="utf-8"))
+    scene = bpy.context.scene
+
+    report_progress("Blender started.")
+
+    if mode == "create":
+        scene.name = data["name"][:80]
+        bpy.ops.object.select_all(action="SELECT")
+        bpy.ops.object.delete(use_global=False)
+
+        for item in data["objects"]:
+            report_progress(f"Processing object: {item['name']}")
+            add_item(item)
+
+        for index, item in enumerate(data["lights"]):
+            light_data = bpy.data.lights.new(
+                name=f"Kxko Light {index + 1}", type=item["type"]
+            )
+            light_data.energy = item["energy"]
+            light_data.color = item["color"][:3]
+            if item["type"] == "AREA":
+                light_data.shape = "DISK"
+                light_data.size = item["size"]
+            elif item["type"] in {"POINT", "SPOT"}:
+                light_data.shadow_soft_size = item["size"]
+
+            light_obj = bpy.data.objects.new(light_data.name, light_data)
+            scene.collection.objects.link(light_obj)
+            light_obj.location = item["location"]
+
+        world = bpy.data.worlds.new("Kxko World") if not bpy.data.worlds else bpy.data.worlds[0]
+        scene.world = world
+        world.color = data["world_color"][:3]
+        world.use_nodes = True
+        background = world.node_tree.nodes.get("Background") if world.node_tree else None
+        if background:
+            background.inputs["Color"].default_value = data["world_color"]
+
+    elif mode == "append":
+        # Existing objects, lights, camera and world are deliberately preserved.
+        for item in data["objects"]:
+            report_progress(f"Processing object: {item['name']}")
+            add_item(item)
+    else:
+        raise RuntimeError("Unsupported Blender runner mode.")
+
+    if not scene.camera:
+        camera_data = bpy.data.cameras.new("Kxko Camera")
+        camera = bpy.data.objects.new("Kxko Camera", camera_data)
+        scene.collection.objects.link(camera)
+        camera.location = data["camera"]["location"]
+        camera.rotation_euler = [math.radians(v) for v in data["camera"]["rotation"]]
+        camera_data.lens = data["camera"]["lens"]
+        scene.camera = camera
+
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.render.resolution_x = data["render"]["resolution_x"]
+    scene.render.resolution_y = data["render"]["resolution_y"]
+    scene.render.resolution_percentage = 100
+    if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+        scene.eevee.taa_render_samples = data["render"]["samples"]
+
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str(render_path)
+    scene.render.film_transparent = False
+    scene.render.image_settings.color_mode = "RGBA"
+
+    report_progress("Saving Blender project.")
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+    report_progress("Rendering scene.")
+    bpy.ops.render.render(write_still=True)
+
+    report_progress("Blender finished successfully.")
+    result_path.write_text(
+        json.dumps({
+            "details": "Scene saved and rendered successfully.",
+            "object_count": len(scene.objects)
+        }),
+        encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+    main()

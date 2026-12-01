@@ -1,0 +1,220 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import kxko
+
+
+class FakePhone:
+    enabled = True
+
+    def __init__(self):
+        self.sent = []
+        self.messages = []
+        self.acknowledged = []
+        self.claimed = []
+
+    def request(self, command, **payload):
+        self.sent.append((command, payload))
+        return {"ok": True}
+
+    def poll(self):
+        return {"messages": self.messages, "permissions": []}
+
+    def acknowledge_messages(self, ids):
+        self.acknowledged.extend(ids)
+
+    def claim_permission(self, request_id):
+        self.claimed.append(request_id)
+        return self.permission
+
+
+class PhoneCommunicationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp.name) / "memory.db"
+        self.phone = FakePhone()
+        self.stack = unittest.TestCase.enterContext(self, patch.object(kxko, "DB", self.db_path))
+        self.stack2 = unittest.TestCase.enterContext(self, patch.object(kxko, "PHONE", self.phone))
+        self.stack3 = unittest.TestCase.enterContext(self, patch.object(kxko, "CONFIG", {"communication": {"enabled": True, "poll_messages": True}}))
+        kxko.database()
+
+    def tearDown(self):
+        kxko.STOP_EVENT.clear()
+        kxko.LAST_KXKO_APP_NAME = None
+        self.temp.cleanup()
+
+    def test_not_today_persists_pause_closes_only_tracked_app_and_queues_reply(self):
+        pause_file = Path(self.temp.name) / "owner_pause.flag"
+        message = {
+            "id": "b95f4a7b-76d1-4203-a34a-76727f15a46d",
+            "conversation_id": "402b4579-e87a-4470-8bb8-32466a7bccd4",
+            "body": "Not Today",
+        }
+        with patch.object(kxko, "PAUSE_FILE", pause_file), \
+             patch.object(kxko, "close_last_kxko_application", return_value=True) as close_app:
+            self.assertTrue(kxko.request_owner_stop(message))
+            self.assertTrue(pause_file.exists())
+            close_app.assert_called_once_with()
+            self.assertEqual(kxko.flush_phone_outbox(), 1)
+        self.assertEqual(self.phone.sent[0][0], "message")
+        self.assertIn("stopped autonomous work", self.phone.sent[0][1]["body"])
+
+    def test_physical_input_watcher_remains_disabled(self):
+        pause_file = Path(self.temp.name) / "owner_pause.flag"
+        watcher = __import__("threading").Event()
+        with patch.object(kxko, "PAUSE_FILE", pause_file), \
+             patch.object(kxko, "last_windows_input_tick") as input_tick:
+            kxko.watch_windows_input(watcher)
+        input_tick.assert_not_called()
+        self.assertFalse(kxko.STOP_EVENT.is_set())
+        self.assertFalse(pause_file.exists())
+        self.assertEqual(kxko.flush_phone_outbox(), 0)
+        self.assertEqual(self.phone.sent, [])
+
+    def test_close_request_does_not_close_a_different_foreground_app(self):
+        kxko.LAST_KXKO_APP_NAME = "Blender"
+        user32 = type("User32", (), {"GetForegroundWindow": staticmethod(lambda: 7),
+                                     "PostMessageW": staticmethod(lambda *_args: True)})
+        with patch.object(kxko, "active_window", return_value="Browser - private page"), \
+             patch.object(kxko.ctypes, "windll", type("WinDll", (), {"user32": user32})(), create=True):
+            self.assertFalse(kxko.close_last_kxko_application())
+        self.assertEqual(kxko.LAST_KXKO_APP_NAME, "Blender")
+
+    def test_outbox_is_persisted_redacted_idempotent_and_cleared_after_send(self):
+        kxko.queue_phone_command("activity", {"summary": "Contact person@example.com"}, event_id="activity-1")
+        kxko.queue_phone_command("activity", {"summary": "Contact person@example.com"}, event_id="activity-1")
+
+        self.assertEqual(kxko.flush_phone_outbox(limit=1), 1)
+        self.assertEqual(len(self.phone.sent), 1)
+        self.assertEqual(self.phone.sent[0][1]["summary"], "Contact [REDACTED_EMAIL]")
+        with kxko.database_connection() as con:
+            row = con.execute("SELECT sent_at, payload FROM phone_outbox WHERE id='activity-1'").fetchone()
+        self.assertIsNotNone(row[0])
+        self.assertEqual(json.loads(row[1]), {})
+
+    def test_activity_lifecycle_updates_same_source_event(self):
+        action = {"type": "create_blender_scene", "scene": {"name": "Test"}}
+        source_event_id = "test-activity-lifecycle-001"
+
+        # Publish the start event.
+        returned_id = kxko.record_phone_activity(
+            action,
+            "Action started.",
+            "running",
+            source_event_id=source_event_id,
+        )
+        self.assertEqual(returned_id, source_event_id)
+
+        # Publish the completion event for the same activity.
+        returned_id = kxko.record_phone_activity(
+            action,
+            "Render completed successfully.",
+            "succeeded",
+            source_event_id=source_event_id,
+        )
+        self.assertEqual(returned_id, source_event_id)
+
+        # Both updates must be queued independently but share one activity ID.
+        with kxko.database_connection() as con:
+            rows = con.execute(
+                "SELECT payload FROM phone_outbox "
+                "WHERE command='activity' ORDER BY created_at, rowid"
+            ).fetchall()
+
+        self.assertEqual(len(rows), 2)
+
+        payloads = [json.loads(row[0]) for row in rows]
+        self.assertEqual(
+            [item["outcome"] for item in payloads],
+            ["running", "succeeded"],
+        )
+        self.assertEqual(
+            [item["source_event_id"] for item in payloads],
+            [source_event_id, source_event_id],
+        )
+
+        # Deliver both and verify the same IDs reach the phone bridge.
+        self.assertEqual(kxko.flush_phone_outbox(limit=5), 2)
+        delivered = [
+            payload for command, payload in self.phone.sent
+            if command == "activity"
+        ]
+        self.assertEqual(len(delivered), 2)
+        self.assertEqual(
+            [item["source_event_id"] for item in delivered],
+            [source_event_id, source_event_id],
+        )
+
+
+    def test_outbox_keeps_unsent_event_for_retry(self):
+        self.phone.request = lambda command, **payload: (_ for _ in ()).throw(kxko.PhoneBridgeError("offline"))
+        kxko.queue_phone_command("notification", {"kind": "problem"}, event_id="note-1")
+        self.assertEqual(kxko.flush_phone_outbox(), 0)
+        with kxko.database_connection() as con:
+            sent_at, attempts = con.execute("SELECT sent_at, attempts FROM phone_outbox WHERE id='note-1'").fetchone()
+        self.assertIsNone(sent_at)
+        self.assertEqual(attempts, 1)
+
+    def test_inbound_phone_messages_are_persisted_before_ack_and_deduplicated(self):
+        self.phone.messages = [{
+            "id": "58f7708d-7390-4f13-a2b8-82d0fa10adac",
+            "conversation_id": "402b4579-e87a-4470-8bb8-32466a7bccd4",
+            "sender": "user", "message_type": "message",
+            "body": "Please remember person@example.com", "created_at": kxko.now(),
+        }]
+        kxko.receive_phone_messages()
+        kxko.receive_phone_messages()
+        rows = kxko.pending_phone_messages()
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("person@example.com", rows[0][3])
+        self.assertEqual(len(self.phone.acknowledged), 2)
+        kxko.mark_phone_messages_processed([rows[0][0]])
+        self.assertEqual(kxko.pending_phone_messages(), [])
+
+    def test_outside_workspace_access_requires_exact_one_time_path_approval(self):
+        workspace = Path(self.temp.name) / "workspace"
+        workspace.mkdir()
+        outside = Path(self.temp.name) / "private.txt"
+        outside.write_text("approved text", encoding="utf-8")
+        action = {"type": "read_file", "path": str(outside)}
+        with patch.object(kxko, "WORKSPACE", workspace):
+            with self.assertRaisesRegex(ValueError, "one-time phone approval"):
+                kxko.execute_action(action)
+            self.assertEqual(kxko.safe_path(action["path"], str(outside)), outside.resolve())
+
+    def test_approved_action_is_claimed_once_and_records_real_activity(self):
+        workspace = Path(self.temp.name) / "workspace"
+        workspace.mkdir()
+        outside = Path(self.temp.name) / "external.txt"
+        outside.write_text("real external data", encoding="utf-8")
+        action = {"type": "read_file", "path": str(outside)}
+        self.phone.permission = {
+            "claimed": True, "action": action,
+            "action_hash": kxko.action_failure_signature(action),
+        }
+        limits = dict(kxko.DEFAULT_EXECUTION_LIMITS)
+        budget = kxko.ExecutionBudget(limits)
+        with patch.object(kxko, "WORKSPACE", workspace):
+            self.assertTrue(kxko.run_approved_phone_action([{"id": "permission-1", "status": "approved"}], budget))
+            self.assertEqual(self.phone.claimed, ["permission-1"])
+            with kxko.database_connection() as con:
+                activity_count = con.execute("SELECT COUNT(*) FROM phone_outbox WHERE command='activity'").fetchone()[0]
+            self.assertEqual(activity_count, 1)
+
+    def test_existing_file_cannot_be_overwritten_even_with_approval(self):
+        workspace = Path(self.temp.name) / "workspace"
+        workspace.mkdir()
+        target = Path(self.temp.name) / "existing.txt"
+        target.write_text("keep", encoding="utf-8")
+        action = {"type": "write_file", "path": str(target), "content": "replace"}
+        with patch.object(kxko, "WORKSPACE", workspace):
+            with self.assertRaisesRegex(FileExistsError, "cannot be overwritten"):
+                kxko.external_path_target(action)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()
