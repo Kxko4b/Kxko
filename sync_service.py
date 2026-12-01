@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Safe GitHub-to-Windows sync for the Kxko workspace.
+"""Safe two-way GitHub sync for the Kxko Windows workspace.
 
-Phase 1 intentionally never commits or pushes local edits automatically.
-Remote updates are applied only when the working tree is clean and Git can
-fast-forward. A Git bundle backup is created before every update.
+Remote updates are fast-forward only and backed up first. Local changes are
+committed/pushed only when --push-local is supplied. The service refuses
+staged changes, unsupported file types, secrets/config files, and divergence.
 """
 from __future__ import annotations
 
@@ -23,6 +23,26 @@ INTERVAL_SECONDS = 30
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 BACKUP_DIR = STATE_DIR / "backups"
 LOG_FILE = STATE_DIR / "sync_service.log"
+
+# Only ordinary source/documentation files may be auto-pushed.
+ALLOWED_EXTENSIONS = {
+    ".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".html", ".htm", ".css", ".scss", ".md", ".txt", ".json",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".ps1", ".bat",
+    ".cmd", ".sh", ".sql", ".xml", ".svg",
+}
+BLOCKED_NAMES = {
+    ".env", "credentials", "secrets", "secret", "id_rsa",
+    "id_ed25519", "known_hosts", "config.json",
+}
+BLOCKED_PARTS = {
+    ".git", "__pycache__", "memory", "workspace", ".sync_backups",
+    "backup", "backups", "quarantine", "node_modules",
+}
+BLOCKED_SUFFIXES = {
+    ".pem", ".key", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3",
+    ".log", ".bak", ".tmp",
+}
 
 
 def setup_logging() -> None:
@@ -47,64 +67,169 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return result
 
 
-def short_status() -> str:
-    result = git("status", "--short")
-    return result.stdout.strip()
-
-
 def make_backup() -> Path:
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    BACKUP_DIR.mkdir(exist_ok=True)
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     bundle = BACKUP_DIR / f"kxko-{stamp}.bundle"
     git("bundle", "create", str(bundle), "--all")
     return bundle
 
 
-def sync_once() -> None:
+def changed_paths() -> list[str]:
+    raw = git("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+    entries = raw.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        path = entry[3:]
+        paths.append(path)
+        # In porcelain -z rename/copy entries have a second NUL-delimited path.
+        if entry[:2].strip() in {"R", "C"} and i < len(entries):
+            paths.append(entries[i])
+            i += 1
+    return paths
+
+
+def is_safe_path(path: str) -> bool:
+    p = Path(path)
+    name = p.name.lower()
+    parts = {part.lower() for part in p.parts}
+    if name in BLOCKED_NAMES or name.startswith(".env"):
+        return False
+    if p.suffix.lower() in BLOCKED_SUFFIXES:
+        return False
+    if any(part in BLOCKED_PARTS for part in parts):
+        return False
+    if name.startswith("config.") and p.suffix.lower() == ".json":
+        return False
+    if p.suffix.lower() not in ALLOWED_EXTENSIONS:
+        return False
+    return True
+
+
+def branch_counts() -> tuple[int, int]:
+    counts = git("rev-list", "--left-right", "--count",
+                 f"HEAD...{REMOTE}/{BRANCH}").stdout.strip()
+    ahead, behind = (int(x) for x in counts.split())
+    return ahead, behind
+
+
+def has_staged_changes() -> bool:
+    return git("diff", "--cached", "--quiet", check=False).returncode != 0
+
+
+def push_local_changes() -> bool:
+    paths = changed_paths()
+    if not paths:
+        return True
+
+    unsafe = [p for p in paths if not is_safe_path(p)]
+    if unsafe:
+        logging.error("Local changes include files excluded from automatic upload:")
+        for path in unsafe:
+            logging.error("  %s", path)
+        logging.error("Nothing was staged or uploaded. Review these files manually.")
+        return False
+
+    # Stage only explicitly enumerated safe paths; never use git add -A here.
+    git("add", "--", *paths)
+    staged = git("diff", "--cached", "--name-only", "-z").stdout.split("\0")
+    staged = [p for p in staged if p]
+    unsafe_staged = [p for p in staged if not is_safe_path(p)]
+    if unsafe_staged:
+        logging.error("Safety check rejected staged paths: %s", ", ".join(unsafe_staged))
+        git("reset", check=False)
+        return False
+
+    if not staged:
+        logging.info("No eligible local changes to upload.")
+        return True
+
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    message = f"Kxko sync: local changes {stamp}"
+    git("commit", "-m", message)
+    logging.info("Committed %s local file change(s).", len(staged))
+    result = git("push", REMOTE, BRANCH, check=False)
+    if result.returncode:
+        logging.error("Push failed; local commit is preserved. Fetch and resolve before retrying: %s",
+                      result.stderr.strip())
+        return False
+    logging.info("Local changes pushed to GitHub.")
+    return True
+
+
+def sync_once(push_local: bool = False) -> None:
     if not (ROOT / ".git").exists():
         raise RuntimeError(f"No Git repository found at {ROOT}")
-
-    status = short_status()
-    if status:
-        logging.warning("Local changes detected; refusing to overwrite or auto-commit them.")
-        logging.warning("Commit/push them manually, or resolve them before remote sync:")
-        for line in status.splitlines():
-            logging.warning("  %s", line)
-        return
 
     logging.info("Checking %s/%s...", REMOTE, BRANCH)
     git("fetch", REMOTE, BRANCH)
 
-    counts = git("rev-list", "--left-right", "--count",
-                 f"HEAD...{REMOTE}/{BRANCH}").stdout.strip()
-    ahead, behind = (int(x) for x in counts.split())
+    ahead, behind = branch_counts()
+    dirty_paths = changed_paths()
+    staged = has_staged_changes()
 
     if ahead and behind:
-        logging.error("Branches have diverged (local ahead %s, remote ahead %s). "
+        logging.error("Branches diverged (local ahead %s, remote ahead %s). "
                       "No changes applied; manual merge required.", ahead, behind)
         return
+
+    if dirty_paths:
+        if not push_local:
+            logging.warning("Local changes detected; auto-upload is disabled.")
+            for path in dirty_paths:
+                logging.warning("  %s", path)
+            return
+        if staged:
+            logging.warning("Staged changes already exist. Refusing to alter the index; "
+                            "commit or unstage them manually.")
+            return
+        if behind:
+            logging.warning("GitHub is ahead by %s commit(s). Pull those changes first; "
+                            "local edits were left untouched.", behind)
+            return
+        if push_local:
+            if not push_local_changes():
+                return
+            ahead, behind = branch_counts()
+
+    if behind:
+        if ahead:
+            logging.error("Cannot fast-forward while local commits are ahead.")
+            return
+        backup = make_backup()
+        logging.info("Created backup: %s", backup)
+        result = git("merge", "--ff-only", f"{REMOTE}/{BRANCH}", check=False)
+        if result.returncode:
+            logging.error("Fast-forward failed; no automatic conflict resolution attempted: %s",
+                          result.stderr.strip())
+            return
+        logging.info("Updated local project by %s remote commit(s).", behind)
+        return
+
     if ahead:
-        logging.warning("Local branch is ahead by %s commit(s). "
-                        "Nothing pushed automatically.", ahead)
-        return
-    if behind == 0:
-        logging.info("Already up to date.")
-        return
-
-    backup = make_backup()
-    logging.info("Created backup: %s", backup)
-    result = git("merge", "--ff-only", f"{REMOTE}/{BRANCH}", check=False)
-    if result.returncode:
-        logging.error("Fast-forward failed; no automatic conflict resolution attempted: %s",
-                      result.stderr.strip())
+        if not push_local:
+            logging.warning("Local branch is ahead by %s commit(s); auto-push is disabled.", ahead)
+            return
+        result = git("push", REMOTE, BRANCH, check=False)
+        if result.returncode:
+            logging.error("Push failed; local commits are preserved: %s", result.stderr.strip())
+            return
+        logging.info("Pushed %s local commit(s) to GitHub.", ahead)
         return
 
-    logging.info("Updated local project by %s commit(s).", behind)
+    logging.info("Already up to date.")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Safe Kxko GitHub sync service")
     parser.add_argument("--once", action="store_true", help="Run one sync check and exit")
+    parser.add_argument("--push-local", action="store_true",
+                        help="Allow safe source/documentation changes to be committed and pushed")
     parser.add_argument("--interval", type=int, default=INTERVAL_SECONDS,
                         help="Polling interval in seconds (default: 30)")
     args = parser.parse_args()
@@ -113,11 +238,11 @@ def main() -> int:
 
     setup_logging()
     logging.info("Kxko sync service started. Project: %s", ROOT)
-    logging.info("Mode: safe remote fast-forward; local edits are never auto-committed.")
+    logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
     try:
         while True:
             try:
-                sync_once()
+                sync_once(push_local=args.push_local)
             except Exception:
                 logging.exception("Sync check failed; will retry.")
             if args.once:
