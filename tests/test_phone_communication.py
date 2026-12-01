@@ -177,9 +177,9 @@ class PhoneCommunicationTests(unittest.TestCase):
     def test_owner_message_gets_direct_answer_and_is_processed(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
-        with patch.object(kxko, "get_goals", return_value=[]), \\
-             patch.object(kxko, "get_projects", return_value=[]), \\
-             patch.object(kxko, "get_memory", return_value=[]), \\
+        with patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "get_memory", return_value=[]), \
              patch.object(kxko.AI, "generate_json", return_value={
                  "goal": "Answer owner", "summary": "Answered owner", "phone_reply": "Yes, I can help with that."
              }) as generate:
@@ -204,9 +204,9 @@ class PhoneCommunicationTests(unittest.TestCase):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
         message = (message_id, conversation_id, "message", "Please do this.")
-        with patch.object(kxko, "get_goals", return_value=[]), \\
-             patch.object(kxko, "get_projects", return_value=[]), \\
-             patch.object(kxko, "get_memory", return_value=[]), \\
+        with patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "get_memory", return_value=[]), \
              patch.object(kxko.AI, "generate_json", side_effect=ValueError("model unavailable")):
             kxko.answer_owner_messages([message])
             self.assertEqual(len(kxko.pending_phone_messages()), 1)
