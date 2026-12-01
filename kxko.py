@@ -732,12 +732,14 @@ def answer_owner_messages(messages):
                     "projects": projects,
                     "recent_activity": recent,
                 },
-                required_fields=("goal", "summary"),
+                required_fields=("goal", "summary", "phone_reply"),
             )
             text = reply.get("phone_reply")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("The answer was empty.")
-            answer = redact_sensitive(text)[:4000]
+            answer = redact_sensitive(text).strip()[:4000]
+            if not answer:
+                raise ValueError("The answer was empty after redaction.")
         except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
             print(
