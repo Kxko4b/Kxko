@@ -209,7 +209,7 @@ class PhoneCommunicationTests(unittest.TestCase):
              patch.object(kxko, "get_memory", return_value=[]), \\
              patch.object(kxko.AI, "generate_json", side_effect=ValueError("model unavailable")):
             kxko.answer_owner_messages([message])
-            self.assertEqual(len(kxko.pending_phone_messages()), 0 if False else 1)
+            self.assertEqual(len(kxko.pending_phone_messages()), 1)
             kxko.answer_owner_messages([message])
             self.assertEqual(len(kxko.pending_phone_messages()), 1)
             kxko.answer_owner_messages([message])
