@@ -174,6 +174,59 @@ class PhoneCommunicationTests(unittest.TestCase):
         kxko.mark_phone_messages_processed([rows[0][0]])
         self.assertEqual(kxko.pending_phone_messages(), [])
 
+    def test_owner_message_gets_direct_answer_and_is_processed(self):
+        message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
+        conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
+        with patch.object(kxko, "get_goals", return_value=[]), \\
+             patch.object(kxko, "get_projects", return_value=[]), \\
+             patch.object(kxko, "get_memory", return_value=[]), \\
+             patch.object(kxko.AI, "generate_json", return_value={
+                 "goal": "Answer owner", "summary": "Answered owner", "phone_reply": "Yes, I can help with that."
+             }) as generate:
+            kxko.answer_owner_messages([(message_id, conversation_id, "message", "Can you help?")])
+
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.kwargs["required_fields"], ("goal", "summary", "phone_reply"))
+        self.assertEqual(kxko.pending_phone_messages(), [])
+        with kxko.database_connection() as con:
+            row = con.execute(
+                "SELECT id, command, payload FROM phone_outbox WHERE id=?",
+                ("message:answer:" + message_id,)
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[1], "message")
+        payload = json.loads(row[2])
+        self.assertEqual(payload["conversation_id"], conversation_id)
+        self.assertEqual(payload["body"], "Yes, I can help with that.")
+        self.assertEqual(payload["message_type"], "message")
+
+    def test_owner_message_retries_then_sends_honest_failure_reply(self):
+        message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
+        conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
+        message = (message_id, conversation_id, "message", "Please do this.")
+        with patch.object(kxko, "get_goals", return_value=[]), \\
+             patch.object(kxko, "get_projects", return_value=[]), \\
+             patch.object(kxko, "get_memory", return_value=[]), \\
+             patch.object(kxko.AI, "generate_json", side_effect=ValueError("model unavailable")):
+            kxko.answer_owner_messages([message])
+            self.assertEqual(len(kxko.pending_phone_messages()), 1)
+            kxko.answer_owner_messages([message])
+            self.assertEqual(len(kxko.pending_phone_messages()), 1)
+            kxko.answer_owner_messages([message])
+
+        self.assertEqual(kxko.pending_phone_messages(), [])
+        with kxko.database_connection() as con:
+            row = con.execute(
+                "SELECT payload FROM phone_outbox WHERE id=?",
+                ("message:answer:" + message_id,)
+            ).fetchone()
+            attempts = con.execute(
+                "SELECT value FROM agent_state WHERE key=?",
+                ("msg_attempts:" + message_id,)
+            ).fetchone()
+        self.assertEqual(int(attempts[0]), 3)
+        self.assertIn("could not form an answer", json.loads(row[0])["body"].lower())
+
     def test_outside_workspace_access_requires_exact_one_time_path_approval(self):
         workspace = Path(self.temp.name) / "workspace"
         workspace.mkdir()

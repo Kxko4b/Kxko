@@ -681,6 +681,91 @@ def mark_phone_messages_processed(message_ids):
         )
 
 
+MESSAGE_ATTEMPT_LIMIT = 3
+
+ANSWER_SYSTEM = (
+    'You are Kxko, an autonomous assistant on a local computer, answering your owner by phone. '
+    'Answer the latest owner message directly, briefly and truthfully, in the language the owner used. '
+    'Use only the context provided. Never claim that you did work, opened something, or finished a task '
+    'unless recent_activity shows it. If the owner asks you to do something, say you have noted it and '
+    'have not started it yet. Return JSON with goal (short text), summary (short text) and phone_reply (your answer).'
+)
+
+
+def owner_message_attempts(message_id, increment=False):
+    key = "msg_attempts:" + str(message_id)
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        row = con.execute("SELECT value FROM agent_state WHERE key=?", (key,)).fetchone()
+        count = int(row[0]) if row else 0
+        if increment:
+            count += 1
+            con.execute(
+                "INSERT INTO agent_state(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(count))
+            )
+    return count
+
+
+def answer_owner_messages(messages):
+    """Answer pending owner messages directly, without choosing a work action."""
+    goals = [
+        {"id": row[0], "description": str(row[1])[:240], "status": row[2]}
+        for row in get_goals()[:10] if row[2] == "active"
+    ]
+    projects = [
+        {"name": project.get("name"), "status": project.get("status")}
+        for project in get_projects()[:8] if isinstance(project, dict)
+    ]
+    recent = compact_memory(get_memory(8), limit=8, chars=300)
+
+    for message_id, conversation_id, message_type, body in messages:
+        try:
+            reply = AI.generate_json(
+                ANSWER_SYSTEM,
+                {
+                    "owner_message": body,
+                    "active_goals": goals,
+                    "projects": projects,
+                    "recent_activity": recent,
+                },
+                required_fields=("goal", "summary", "phone_reply"),
+            )
+            text = reply.get("phone_reply")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("The answer was empty.")
+            answer = redact_sensitive(text).strip()[:4000]
+            if not answer:
+                raise ValueError("The answer was empty after redaction.")
+        except Exception as error:
+            attempts = owner_message_attempts(message_id, increment=True)
+            print(
+                "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
+                redact_sensitive(str(error))[:200]
+            )
+            if attempts < MESSAGE_ATTEMPT_LIMIT:
+                continue
+            answer = (
+                "I could not form an answer to your last message after several tries. "
+                "Please send it again."
+            )
+
+        queue_phone_command(
+            "message",
+            {
+                "id": str(uuid.uuid4()),
+                "conversation_id": conversation_id,
+                "body": answer,
+                "message_type": "message",
+            },
+            event_id="message:answer:" + str(message_id),
+        )
+        mark_phone_messages_processed([message_id])
+
+
 def queue_phone_notification(kind, title, body, dedupe_key):
     notification_id = hashlib.sha256(str(dedupe_key).encode("utf-8")).hexdigest()
     queue_phone_command(
@@ -1963,6 +2048,11 @@ def autonomous_cycle(run_deadline=None):
         return approved_result
 
     phone_messages = pending_phone_messages()
+
+    if phone_messages:
+        answer_owner_messages(phone_messages)
+        sync_phone_outbox()
+        return True
 
     files = execute_action({"type": "list_files"}, budget=budget)
     goals = get_goals()
