@@ -1559,17 +1559,17 @@ def project_work_instruction(focus_items):
     title_lower = title.casefold()
     description = str(item.get("project_description") or "") + " " + title
     is_blender_project = "blender" in description.lower() or "3d" in description.lower()
-    if blender_id:
+    if is_blender_project and ("research" in title_lower or "design" in title_lower):
+        hint += (
+            "This is a research task, not a modelling task. Use browser_search "
+            "to research a real German or Dutch train and establish its appearance. "
+            "Do not call create_blender_scene or add_blender_objects for research. "
+        )
+    elif blender_id:
         hint += (
             "Continue the existing Blender project with add_blender_objects using project_id "
             + str(blender_id)
             + ". Never create a replacement scene. "
-        )
-    elif is_blender_project and ("research" in title_lower or "design" in title_lower):
-        hint += (
-            "This is a research task, not a scene-creation task. Use browser_search "
-            "to research a real German or Dutch train and establish its appearance. "
-            "Do not call create_blender_scene for research. "
         )
     elif is_blender_project:
         hint += (
