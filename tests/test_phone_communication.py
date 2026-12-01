@@ -203,16 +203,24 @@ class PhoneCommunicationTests(unittest.TestCase):
     def test_owner_message_retries_then_sends_honest_failure_reply(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
-        message = (message_id, conversation_id, "message", "Please do this.")
+        self.phone.messages = [{
+            "id": message_id,
+            "conversation_id": conversation_id,
+            "message_type": "message",
+            "body": "Please do this.",
+        }]
+        kxko.receive_phone_messages()
+        message = kxko.pending_phone_messages()
+        self.assertEqual(len(message), 1)
         with patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "get_memory", return_value=[]), \
              patch.object(kxko.AI, "generate_json", side_effect=ValueError("model unavailable")):
-            kxko.answer_owner_messages([message])
+            kxko.answer_owner_messages(message)
             self.assertEqual(len(kxko.pending_phone_messages()), 1)
-            kxko.answer_owner_messages([message])
+            kxko.answer_owner_messages(kxko.pending_phone_messages())
             self.assertEqual(len(kxko.pending_phone_messages()), 1)
-            kxko.answer_owner_messages([message])
+            kxko.answer_owner_messages(kxko.pending_phone_messages())
 
         self.assertEqual(kxko.pending_phone_messages(), [])
         with kxko.database_connection() as con:
