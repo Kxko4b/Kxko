@@ -1388,6 +1388,7 @@ ACTION_FIELDS = {
     "observe_desktop": set(),
     "create_blender_scene": {"scene"},
     "add_blender_objects": {"project_id", "objects"},
+    "list_blender_projects": set(),
 }
 
 
@@ -1459,6 +1460,83 @@ def compact_memory(rows, limit=8, chars=220):
     return compact
 
 
+def discover_blender_projects(workspace=None):
+    """Find valid persistent Blender projects already present in the workspace."""
+    root = Path(workspace or WORKSPACE).resolve()
+    blender_root = (root / "blender").resolve()
+    if not blender_root.is_dir() or not blender_root.is_relative_to(root):
+        return []
+
+    discovered = []
+    for project_dir in blender_root.iterdir():
+        if not project_dir.is_dir() or not blender_tools.PROJECT_ID_PATTERN.fullmatch(project_dir.name):
+            continue
+        blend_file = project_dir / "scene.blend"
+        if not blend_file.is_file():
+            continue
+        scene_name = ""
+        scene_json = project_dir / "scene.json"
+        if scene_json.is_file():
+            try:
+                payload = json.loads(scene_json.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and isinstance(payload.get("name"), str):
+                    scene_name = payload["name"][:200]
+            except (OSError, ValueError):
+                pass
+        try:
+            modified = blend_file.stat().st_mtime
+        except OSError:
+            modified = 0
+        discovered.append({
+            "project_id": project_dir.name,
+            "name": scene_name or project_dir.name,
+            "blend_file": str(blend_file.relative_to(root)),
+            "modified": modified,
+        })
+    return sorted(discovered, key=lambda item: item["modified"], reverse=True)
+
+
+def link_existing_blender_projects(projects, workspace=None):
+    """Recover missing DB links when an existing Blender scene clearly matches a project."""
+    discovered = discover_blender_projects(workspace)
+    if not discovered:
+        return projects
+
+    unresolved = [
+        project for project in projects
+        if isinstance(project, dict) and project.get("status") == "active"
+        and not project.get("blender_project_id")
+    ]
+    for project in unresolved:
+        project_name = str(project.get("name") or "").casefold().strip()
+        matches = [
+            scene for scene in discovered
+            if project_name and (
+                project_name in str(scene.get("name", "")).casefold()
+                or str(scene.get("name", "")).casefold() in project_name
+            )
+        ]
+        candidate = matches[0] if len(matches) == 1 else None
+        if candidate is None and len(unresolved) == 1 and len(discovered) == 1:
+            candidate = discovered[0]
+        if candidate is None:
+            continue
+
+        with database_connection() as con:
+            cursor = con.execute(
+                "UPDATE project_plans SET blender_project_id=?, updated=? "
+                "WHERE project_id=? AND (blender_project_id IS NULL OR blender_project_id='')",
+                (candidate["project_id"], now(), project["id"])
+            )
+        if cursor.rowcount:
+            project["blender_project_id"] = candidate["project_id"]
+            print(
+                "BLENDER PROJECT RECOVERED:",
+                project.get("name"), "->", candidate["project_id"]
+            )
+    return projects
+
+
 def project_work_instruction(focus_items):
     if not focus_items:
         return (
@@ -1478,16 +1556,27 @@ def project_work_instruction(focus_items):
         + title
         + ". "
     )
+    title_lower = title.casefold()
+    description = str(item.get("project_description") or "") + " " + title
+    is_blender_project = "blender" in description.lower() or "3d" in description.lower()
     if blender_id:
         hint += (
-            "Use add_blender_objects with project_id "
+            "Continue the existing Blender project with add_blender_objects using project_id "
             + str(blender_id)
-            + ". "
+            + ". Never create a replacement scene. "
         )
-    else:
-        description = str(item.get("project_description") or "") + " " + title
-        if "blender" in description.lower() or "3d" in description.lower():
-            hint += "No Blender project ID is saved yet; use create_blender_scene. "
+    elif is_blender_project and ("research" in title_lower or "design" in title_lower):
+        hint += (
+            "This is a research task, not a scene-creation task. Use browser_search "
+            "to research a real German or Dutch train and establish its appearance. "
+            "Do not call create_blender_scene for research. "
+        )
+    elif is_blender_project:
+        hint += (
+            "No Blender project ID is linked yet. First use list_blender_projects "
+            "to discover and reuse an existing scene. Create a new scene only if "
+            "the discovery result is empty. "
+        )
     hint += (
         "Only one action runs this cycle, so do not choose update_project_task, "
         "list_files, diary, or a status update. Those do not build the work. "
@@ -1598,6 +1687,9 @@ def validate_action(action):
     if kind == "create_blender_scene":
         blender_tools.validate_scene(action["scene"])
 
+    if kind == "list_blender_projects":
+        return
+
     if kind == "add_blender_objects":
         project_id = action["project_id"]
         if not isinstance(project_id, str) or not blender_tools.PROJECT_ID_PATTERN.fullmatch(project_id):
@@ -1690,6 +1782,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         budget.check_time()
     validate_action(action)
     kind = action.get("type")
+
+    if kind == "list_blender_projects":
+        return json.dumps(discover_blender_projects(WORKSPACE), ensure_ascii=False)
 
     if kind == "add_blender_objects":
         remaining = budget.check_time() if budget is not None else blender_tools.MAX_SCENE_SECONDS
@@ -1992,6 +2087,7 @@ Actions (exact fields only):
 write_file {"type":"write_file","path":"relative/path","content":"..."}
 read_file {"type":"read_file","path":"relative/path"}
 list_files {"type":"list_files"}
+list_blender_projects {"type":"list_blender_projects"}
 diary {"type":"diary","content":"..."}
 create_goal {"type":"create_goal","description":"..."}
 update_goal {"type":"update_goal","id":1,"description":"..."}
@@ -2056,7 +2152,7 @@ def autonomous_cycle(run_deadline=None):
 
     files = execute_action({"type": "list_files"}, budget=budget)
     goals = get_goals()
-    projects = get_projects()
+    projects = link_existing_blender_projects(get_projects(), WORKSPACE)
     memory = get_memory(30)
 
     disabled_categories = memory_settings()["disabled_categories"]
