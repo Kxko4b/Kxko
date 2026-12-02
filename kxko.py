@@ -69,7 +69,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "provider_order": ["ollama"],
         "timeout_seconds": 45,
-        "local_timeout_seconds": 120,
+        "local_timeout_seconds": 240,
         "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
         "openrouter_assist_model": "openrouter/free",
