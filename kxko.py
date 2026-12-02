@@ -3120,6 +3120,43 @@ def autonomous_cycle(run_deadline=None):
         if signature in recent_actions:
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
+
+            # A small local model can get stuck repeating browser_search even
+            # after being told to choose another action. Recover deterministically
+            # with a useful workspace/desktop inspection instead of burning the
+            # entire decision-attempt budget on the same search.
+            if kind == "browser_search":
+                recovery_actions = [
+                    {"type": "list_files"},
+                    {"type": "observe_desktop"},
+                    {"type": "get_active_window"},
+                    {
+                        "type": "diary",
+                        "content": "Search was repetitive, so I am switching to inspecting my workspace and continuing the activity-and-diary website task.",
+                    },
+                ]
+                recovery_action = next(
+                    (
+                        candidate for candidate in recovery_actions
+                        if json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+                        not in recent_actions
+                        and action_failure_signature(candidate) not in failed_actions
+                    ),
+                    None,
+                )
+                if recovery_action is not None:
+                    action = recovery_action
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "Stop repeating web searches and make progress by inspecting "
+                        "the workspace or recording a useful progress note."
+                    )
+                    kind = action["type"]
+                    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+                    failure_signature = action_failure_signature(action)
+                    print("REPETITION RECOVERY:", kind)
+                    break
+
             context["instruction"] = (
                 "Your previous action repeated a recent action. Choose a "
                 "genuinely different action or a new direction."
