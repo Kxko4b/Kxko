@@ -2710,6 +2710,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
 
         preview_port = None
         server_pid = None
+        server_status = "started"
         if state_path.is_file():
             try:
                 state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -2723,6 +2724,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     if website_is_served(stored_port):
                         preview_port = stored_port
                         server_pid = stored_pid
+                        server_status = "already_running"
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 pass
 
@@ -2789,7 +2791,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             "success": True,
             "url": preview_url,
             "server_pid": server_pid,
-            "server_status": "already_running" if state_path.is_file() and preview_port == state.get("port") if 'state' in locals() else "started",
+            "server_status": server_status,
             "browser_open_requested": browser_opened,
             "binding": "127.0.0.1 only",
         }
