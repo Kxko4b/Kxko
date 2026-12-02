@@ -1364,8 +1364,10 @@ def compact_gateway_user_context(user, task="complex_work"):
                 ranked = sorted(
                     enumerate(items),
                     key=lambda pair: (
-                        0 if any(word in str(pair[1].get("name", "")).casefold()
-                                 for word in keywords) else 1,
+                        0 if isinstance(pair[1], dict) and any(
+                            word in str(pair[1].get("name", "")).casefold()
+                            for word in keywords
+                        ) else 1,
                         pair[0],
                     ),
                 )
