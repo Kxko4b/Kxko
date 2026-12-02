@@ -738,6 +738,9 @@ def recover_unactivated_replacement_task():
         if owner_message_requires_action(candidate) and owner_task_replaces_active_work(candidate):
             state_key = "replacement_owner_task:" + str(row[0])
             with database_connection() as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
                 exists = con.execute(
                     "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
                 ).fetchone()
