@@ -2015,11 +2015,11 @@ def workspace_blend_filename_from_message(messages, workspace=None):
     if not messages:
         return None
     body = str(messages[-1][3] or "")
-    matches = re.findall(r"([A-Za-z0-9_. -]+\\.blend)", body, flags=re.IGNORECASE)
+    matches = re.findall(r"([A-Za-z0-9_. -]+\.blend)", body, flags=re.IGNORECASE)
     root = Path(workspace or WORKSPACE).resolve()
     for raw in matches:
-        filename = raw.replace("\\\\", "/").rsplit("/", 1)[-1].strip()
-        if not filename or not re.fullmatch(r"[A-Za-z0-9_. -]+\\.blend", filename, re.IGNORECASE):
+        filename = raw.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not filename or not re.fullmatch(r"[A-Za-z0-9_. -]+\.blend", filename, re.IGNORECASE):
             continue
         candidate = (root / filename).resolve()
         if candidate.is_relative_to(root) and candidate.is_file():
