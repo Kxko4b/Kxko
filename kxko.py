@@ -1462,13 +1462,38 @@ class AIProvider:
             except BudgetExceeded:
                 raise
             except Exception as error:
-                safe_error = redact_sensitive(str(error))[:300]
+                raw_error = str(error)
+                safe_error = redact_sensitive(raw_error)[:1800]
                 failures.append(provider + ": " + safe_error)
                 remember("ai_provider", {
                     "provider": provider, "outcome": "failed",
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                     "error": safe_error
                 })
+                # The Supabase gateway reports each server-side credential attempt.
+                # Surface only credential labels, provider, status and timing—never keys.
+                if provider in ("openrouter_assist", "openrouter_decision"):
+                    try:
+                        body_start = raw_error.find("{")
+                        gateway_error = json.loads(raw_error[body_start:]) if body_start >= 0 else {}
+                        for attempt in gateway_error.get("attempts", []):
+                            safe_attempt = {
+                                "credential": str(attempt.get("credential", "unknown")),
+                                "provider": str(attempt.get("provider", "unknown")),
+                                "status": int(attempt.get("status", 0)),
+                                "elapsed_ms": int(attempt.get("elapsed_ms", 0)),
+                                "detail": redact_sensitive(str(attempt.get("detail") or ""))[:180],
+                            }
+                            remember("ai_provider_attempt", {
+                                **safe_attempt, "outcome": "failed"
+                            })
+                            print("AI API ATTEMPT FAILED:", json.dumps(safe_attempt, ensure_ascii=False))
+                        for missing in gateway_error.get("missing_credentials", []):
+                            print("AI API KEY MISSING:", str(missing))
+                        for unsupported in gateway_error.get("unsupported_credentials", []):
+                            print("AI API KEY UNSUPPORTED:", str(unsupported))
+                    except Exception as log_error:
+                        print("AI API ATTEMPT LOG PARSE FAILED:", redact_sensitive(str(log_error))[:160])
                 print("AI PROVIDER FAILED:", provider, safe_error)
         message = "All configured AI providers failed. " + " | ".join(failures)
         remember("model_error", message)
