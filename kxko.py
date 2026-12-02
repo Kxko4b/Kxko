@@ -74,7 +74,7 @@ DEFAULT_CONFIG = {
         "anthropic_model": "claude-sonnet-4-6",
         "openrouter_assist_model": "openrouter/free",
         "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
-        "complex_task_provider_order": ["openrouter_assist", "ollama_coder", "ollama"],
+        "complex_task_provider_order": ["openrouter_assist", "ollama"],
     },
     "cycle_interval": 30,
     "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
@@ -154,7 +154,7 @@ def load_config(path=None):
     # proxy. Explicitly customised orders remain untouched.
     if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
         config["ai_fallback"]["provider_order"] = ["ollama"]
-    if config["ai_fallback"].get("complex_task_provider_order") in (["openai", "anthropic", "ollama"], ["openrouter_assist", "ollama"]):
+    if config["ai_fallback"].get("complex_task_provider_order") in (["openai", "anthropic", "ollama"], ["openrouter_assist", "ollama"], ["openrouter_assist", "ollama_coder", "ollama"]):
         config["ai_fallback"]["complex_task_provider_order"] = ["openrouter_assist", "ollama_coder", "ollama"]
     if type(config["ai_fallback"].get("enabled")) is not bool:
         raise ValueError("ai_fallback.enabled must be a boolean.")
