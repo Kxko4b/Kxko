@@ -4631,6 +4631,19 @@ def watch_progress_screenshots(stop_event, interval_seconds=300):
         action = {"type": "share_desktop_screenshot", "title": "Kxko progress snapshot",
                   "description": "Automatic five-minute snapshot of Kxko's current desktop work."}
         try:
+            # The owner may already have Blender open. Permit that specific
+            # foreground instance for the active .blend task without claiming
+            # ownership or allowing it to be closed by Kxko.
+            from desktop_vision import get_foreground_application
+            foreground = get_foreground_application()
+            active_blend = any(
+                isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
+                and ".blend" in str(goal[1]).casefold()
+                for goal in get_goals()
+            )
+            if (active_blend and foreground.get("success")
+                    and "blender" in str(foreground.get("application", "")).casefold()):
+                TRACKED_PROCESS_IDS.add(foreground["process_id"])
             result = execute_action(action)
             succeeded = isinstance(result, dict) and result.get("success") is True
             record_phone_activity(action, result, "succeeded" if succeeded else "failed",
