@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import socket
+import ipaddress
 import sys
 import webbrowser
 import urllib.request
@@ -490,7 +491,7 @@ _REDACTION_PATTERNS = (
     (re.compile(r"(?i)([\"']?(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)[\"']?\s*[:=]\s*[\"']?)[^\s,;\"'}]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)([?&](?:password|passwd|secret|token|session[_-]?id|key|api[_-]?key|code|auth)=)[^&#\s]+"), r"\1[REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
-    (re.compile(r"(?<!\w)\+?\d[\d(). -]{7,}\d(?!\w)"), "[REDACTED_PHONE]"),
+    (re.compile(r"(?<![\\w.])(?!\\d{1,3}(?:\\.\\d{1,3}){3}(?!\\d))\\+?\\d[\\d(). -]{7,}\\d(?![\\w.])"), "[REDACTED_PHONE]"),
     (re.compile(r"(?i)[A-Z]:\\Users\\[^\\\s]+"), r"[REDACTED_USER_PATH]"),
 )
 
@@ -1016,6 +1017,10 @@ def run_approved_phone_action(permissions, budget):
             validate_action(action)
             authorized_path = external_path_target(action)
             approved_launch = action.get("type") == "launch_program"
+            approved_browser_open = (
+                action.get("type") == "browser_open"
+                and browser_url_requires_owner_permission(action.get("url", ""))
+            )
             approved_interaction = action.get("type") == "external_interaction"
             if approved_interaction:
                 result = (
@@ -1026,13 +1031,13 @@ def run_approved_phone_action(permissions, budget):
                 remember("permission_granted_once", result)
                 outcome = "succeeded"
             else:
-                if authorized_path is None and not approved_launch:
+                if authorized_path is None and not approved_launch and not approved_browser_open:
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()
                 result = execute_action(
                     action, budget=budget,
                     approved_path=str(authorized_path) if authorized_path is not None else None,
-                    approved_permission=approved_launch,
+                    approved_permission=approved_launch or approved_browser_open,
                 )
                 outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
@@ -2339,6 +2344,45 @@ def project_work_instruction(focus_items):
     )
 
 
+def browser_url_requires_owner_permission(url):
+    """Return True for loopback/private/special-use destinations in a browser URL."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(str(url))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        if parsed.username or parsed.password:
+            return False
+        _ = parsed.port
+        host = parsed.hostname.rstrip(".").casefold()
+    except ValueError:
+        return False
+
+    if (
+        host == "localhost"
+        or host.endswith((".localhost", ".local", ".lan", ".internal", ".home", ".test"))
+        or "." not in host
+    ):
+        return True
+
+    try:
+        address = ipaddress.ip_address(host)
+        return not address.is_global
+    except ValueError:
+        pass
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    return any(
+        not ipaddress.ip_address(answer[4][0]).is_global
+        for answer in answers
+    )
+
+
 def validate_action(action):
     """Validate the model's request before any action can have side effects."""
     if not isinstance(action, dict):
@@ -2699,6 +2743,20 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         result = desktop_action(action, CONFIG, DESKTOP_BUDGET, approved_permission=approved_permission)
         if result is not None:
             return result
+
+    if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
+        if not approved_permission:
+            return {
+                "success": False,
+                "error": "Local/private browser destinations require one-time owner approval.",
+            }
+        opened = bool(webbrowser.open(action["url"], new=2, autoraise=True))
+        return {
+            "success": opened,
+            "url": action["url"],
+            "method": "default_browser",
+            "message": "Opened the exact owner-approved local URL." if opened else "The default browser refused the open request.",
+        }
 
     if kind in ("browser_search", "browser_open"):
         print("BROWSER: Kxko is researching the internet...")
@@ -3086,13 +3144,14 @@ For Roblox development: Roblox is spelled exactly "Roblox". There is no create_r
 - add_blender_objects_to_file: {"type":"add_blender_objects_to_file","path":"existing-model.blend","objects":[{"name":"Part","type":"cube","location":[0,0,0],"dimensions":[1,1,1],"color":[0.8,0.2,0.08,1]}]} (safely back up, append geometry to, and save an existing workspace .blend file)
 For an owner request to continue an existing .blend file, inspect that exact file first, use its object inventory and visual inspection to plan improvements, then add meaningful geometry to the same file. Do not create a replacement scene.
 - browser_search: {"type":"browser_search","query":"..."}
-- browser_open: {"type":"browser_open","url":"https://example.com"}
+- browser_open: {"type":"browser_open","url":"https://example.com"} (public websites only; local/private addresses require exact one-time owner approval via request_permission)
 - list_applications: {"type":"list_applications"}
 - open_application: {"type":"open_application","name":"Name","reason":"why"}
 - get_active_window: {"type":"get_active_window"}
 - observe_desktop: {"type":"observe_desktop"}
 - share_desktop_screenshot: {"type":"share_desktop_screenshot","title":"Progress update","description":"What this screenshot shows"}
 - request_permission: {"type":"request_permission","action":{"type":"external_interaction","kind":"create_account","service":"Service name","recipient":"Kxko","message":"Proposed Kxko identity and required account details","purpose":"Why the account is useful"},"summary":"Create a Kxko account on this service","reason":"Why it is needed"} (for messages use kind="contact_person", exact recipient and exact message)
+Local/private browser destinations cannot be opened with the research browser. Never suggest ngrok or another public tunnel to bypass this restriction; request one-time owner approval for the exact browser_open URL instead.
 - Desktop input actions are also available: move_mouse {"type":"move_mouse","x":100,"y":200}; click {"type":"click","x":100,"y":200,"button":"left"}; type_text {"type":"type_text","text":"..."}; press_key {"type":"press_key","key":"enter"}; launch_program {"type":"launch_program","name":"Program name","reason":"why"}.
 
 
@@ -3551,6 +3610,22 @@ def autonomous_cycle(run_deadline=None):
             )
             continue
 
+        if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
+            local_url_action = dict(action)
+            action = {
+                "type": "request_permission",
+                "action": local_url_action,
+                "summary": "Open local website preview at " + local_url_action["url"],
+                "reason": (
+                    "The requested website resolves to a loopback, private, or special-use "
+                    "network address. The research browser blocks these addresses, so Kxko "
+                    "needs one-time approval to open this exact URL in the computer's default browser."
+                ),
+            }
+            decision["action"] = action
+            kind = "request_permission"
+            print("LOCAL BROWSER URL: routing to one-time owner approval.")
+
         if kind == "request_permission":
             requested_action = action.get("action")
             if not isinstance(requested_action, dict):
@@ -3562,8 +3637,11 @@ def autonomous_cycle(run_deadline=None):
                 context["instruction"] = "The requested action is invalid: " + str(error)[:200]
                 continue
             permission_kind = requested_action.get("type")
-            if permission_kind not in {"launch_program", "external_interaction"}:
-                context["instruction"] = "One-time permission requests support app launches, Kxko account creation, and exact messages to real people. Outside-workspace file actions already trigger their own approval request."
+            if permission_kind not in {"launch_program", "external_interaction", "browser_open"}:
+                context["instruction"] = "One-time permission requests support app launches, exact local/private browser URLs, Kxko account creation, and exact messages to real people. Outside-workspace file actions already trigger their own approval request."
+                continue
+            if permission_kind == "browser_open" and not browser_url_requires_owner_permission(requested_action.get("url", "")):
+                context["instruction"] = "Browser-open permission is only available for a validated local/private URL. Public websites should use browser_open directly."
                 continue
             if permission_kind == "external_interaction":
                 try:
@@ -3583,7 +3661,7 @@ def autonomous_cycle(run_deadline=None):
                 context["instruction"] = "Owner approval is unavailable because the phone bridge is not configured."
                 continue
             reason = redact_sensitive(str(action.get("reason", "")))[:1000]
-            summary_text = redact_sensitive(str(action.get("summary", "Launch an installed application once.")))[:200]
+            summary_text = redact_sensitive(str(action.get("summary", "Perform the exact requested one-time action.")))[:200]
             action_hash = action_failure_signature(requested_action)
             queue_phone_command(
                 "permission_request",
