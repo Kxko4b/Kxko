@@ -1259,7 +1259,7 @@ class AIProvider:
                 detail = ""
             message = "HTTP " + str(error.code)
             if detail:
-                message += ": " + detail[:1200]
+                message += ": " + detail[:5000]
             raise RuntimeError(message) from error
 
     def _call_ollama(self, system, user, budget, required_fields, model=None):
