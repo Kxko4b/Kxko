@@ -141,6 +141,12 @@ def load_config(path=None):
         raise ValueError("ai_fallback must be a JSON object.")
     fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
     config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
+    # Migrate the previous built-in provider orders to the new secured OpenRouter
+    # proxy. Explicitly customised orders remain untouched.
+    if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
+        config["ai_fallback"]["provider_order"] = ["ollama"]
+    if config["ai_fallback"].get("complex_task_provider_order") == ["openai", "anthropic", "ollama"]:
+        config["ai_fallback"]["complex_task_provider_order"] = ["openrouter_assist", "ollama"]
     if type(config["ai_fallback"].get("enabled")) is not bool:
         raise ValueError("ai_fallback.enabled must be a boolean.")
     provider_order = config["ai_fallback"].get("provider_order")
