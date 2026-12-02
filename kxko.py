@@ -2701,7 +2701,9 @@ def autonomous_cycle(run_deadline=None):
         memory = [
             item for item in memory
             if item[1] not in {"decision", "evaluation", "result", "action_failure", "blocked_action"}
-        ]    disabled_categories = memory_settings()["disabled_categories"]    with database_connection() as con:
+        ]
+    disabled_categories = memory_settings()["disabled_categories"]
+    with database_connection() as con:
         if owner_task_active or "decision" in disabled_categories:
             previous_decisions = []
         else:
