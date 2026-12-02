@@ -68,7 +68,7 @@ DEFAULT_CONFIG = {
         "provider_order": ["ollama", "openai", "anthropic"],
         "timeout_seconds": 45,
         "local_timeout_seconds": 120,
-        "openai_model: "gpt-6.2-sol",
+        "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
     },
     "cycle_interval": 30,
