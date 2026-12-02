@@ -14,12 +14,13 @@ import os
 import subprocess
 import sys
 import time
+import signal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BRANCH = "main"
 REMOTE = "origin"
-INTERVAL_SECONDS = 30
+INTERVAL_SECONDS = 60
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 BACKUP_DIR = STATE_DIR / "backups"
 LOG_FILE = STATE_DIR / "sync_service.log"
@@ -162,7 +163,7 @@ def push_local_changes() -> bool:
     return True
 
 
-def sync_once(push_local: bool = False) -> None:
+def sync_once(push_local: bool = False) -> bool:
     if not (ROOT / ".git").exists():
         raise RuntimeError(f"No Git repository found at {ROOT}")
 
@@ -176,53 +177,54 @@ def sync_once(push_local: bool = False) -> None:
     if ahead and behind:
         logging.error("Branches diverged (local ahead %s, remote ahead %s). "
                       "No changes applied; manual merge required.", ahead, behind)
-        return
+        return False
 
     if dirty_paths:
         if not push_local:
             logging.warning("Local changes detected; auto-upload is disabled.")
             for path in dirty_paths:
                 logging.warning("  %s", path)
-            return
+            return False
         if staged:
             logging.warning("Staged changes already exist. Refusing to alter the index; "
                             "commit or unstage them manually.")
-            return
+            return False
         if behind:
             logging.warning("GitHub is ahead by %s commit(s). Pull those changes first; "
                             "local edits were left untouched.", behind)
-            return
+            return False
         if push_local:
             if not push_local_changes():
-                return
+                return False
             ahead, behind = branch_counts()
 
     if behind:
         if ahead:
             logging.error("Cannot fast-forward while local commits are ahead.")
-            return
+            return False
         backup = make_backup()
         logging.info("Created backup: %s", backup)
         result = git("merge", "--ff-only", f"{REMOTE}/{BRANCH}", check=False)
         if result.returncode:
             logging.error("Fast-forward failed; no automatic conflict resolution attempted: %s",
                           result.stderr.strip())
-            return
+            return False
         logging.info("Updated local project by %s remote commit(s).", behind)
-        return
+        return True
 
     if ahead:
         if not push_local:
             logging.warning("Local branch is ahead by %s commit(s); auto-push is disabled.", ahead)
-            return
+            return False
         result = git("push", REMOTE, BRANCH, check=False)
         if result.returncode:
             logging.error("Push failed; local commits are preserved: %s", result.stderr.strip())
-            return
+            return False
         logging.info("Pushed %s local commit(s) to GitHub.", ahead)
-        return
+        return False
 
     logging.info("Already up to date.")
+    return False
 
 
 def main() -> int:
