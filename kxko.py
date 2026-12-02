@@ -2152,6 +2152,12 @@ def application_action(action):
         # Reuse an existing window before creating another process.
         existing = application_manager.find_running_application(requested)
         if existing:
+            if existing.get("hwnd") is None:
+                return (
+                    app["name"] + " is already running (PID " + str(existing["process_id"])
+                    + ") but has not created a visible window yet. I will wait and inspect again "
+                    "instead of launching a duplicate."
+                )
             focused = application_manager.focus_application(existing["process_id"])
             if focused:
                 application_manager.close_owned_applications(except_name=app["name"])
