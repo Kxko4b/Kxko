@@ -1,6 +1,6 @@
 # Kxko
 
-Kxko is a local, autonomous agent that runs on a Windows machine and uses a local Ollama model for its decisions.
+Kxko is a local, autonomous agent that runs on a Windows machine, uses Ollama for routine decisions, and can route complex engineering and modelling tasks through a secured OpenRouter connection hosted by Supabase.
 
 ## Where to start
 
