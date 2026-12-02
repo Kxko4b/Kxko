@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import kxko
 
@@ -133,7 +133,7 @@ class WorkspacePermissionTests(unittest.TestCase):
                 self.url = url
                 return FakeResponse()
 
-        fake_process = unittest.mock.Mock()
+        fake_process = Mock()
         fake_process.pid = 4242
         fake_process.poll.return_value = None
 
