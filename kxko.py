@@ -59,7 +59,9 @@ DEFAULT_EXECUTION_LIMITS = {
 
 DEFAULT_CONFIG = {
     "provider": "ollama",
-    "model": "qwen2.5:3b",
+    "model": "deepseek-r1",
+    "coding_model": "mimo-v2.6",
+    "decision_model": "autotrust-jev",
     "endpoint": "http://localhost:11434",
     "temperature": 0.7,
     "max_tokens": 1200,
@@ -72,7 +74,7 @@ DEFAULT_CONFIG = {
         "anthropic_model": "claude-sonnet-4-6",
         "openrouter_assist_model": "openrouter/free",
         "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
-        "complex_task_provider_order": ["openrouter_assist", "ollama"],
+        "complex_task_provider_order": ["openrouter_assist", "ollama_coder", "ollama"],
     },
     "cycle_interval": 30,
     "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
@@ -145,22 +147,22 @@ def load_config(path=None):
     # proxy. Explicitly customised orders remain untouched.
     if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
         config["ai_fallback"]["provider_order"] = ["ollama"]
-    if config["ai_fallback"].get("complex_task_provider_order") == ["openai", "anthropic", "ollama"]:
-        config["ai_fallback"]["complex_task_provider_order"] = ["openrouter_assist", "ollama"]
+    if config["ai_fallback"].get("complex_task_provider_order") in (["openai", "anthropic", "ollama"], ["openrouter_assist", "ollama"]):
+        config["ai_fallback"]["complex_task_provider_order"] = ["openrouter_assist", "ollama_coder", "ollama"]
     if type(config["ai_fallback"].get("enabled")) is not bool:
         raise ValueError("ai_fallback.enabled must be a boolean.")
     provider_order = config["ai_fallback"].get("provider_order")
     if (
         not isinstance(provider_order, list) or not provider_order
-        or len(provider_order) > 3
-        or any(provider not in ("ollama", "openai", "anthropic", "openrouter_assist") for provider in provider_order)
+        or len(provider_order) > 4
+        or any(provider not in ("ollama", "ollama_coder", "ollama_decision", "openai", "anthropic", "openrouter_assist") for provider in provider_order)
         or len(set(provider_order)) != len(provider_order)
     ):
         raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
     complex_order = config["ai_fallback"].get("complex_task_provider_order")
     if (
         not isinstance(complex_order, list) or not complex_order
-        or len(complex_order) > 3
+        or len(complex_order) > 4
         or any(provider not in ("ollama", "openai", "anthropic", "openrouter_assist") for provider in complex_order)
         or len(set(complex_order)) != len(complex_order)
     ):
@@ -192,6 +194,10 @@ def load_config(path=None):
     model = config.get("model")
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise ValueError("model must be a non-empty model name of at most 200 characters.")
+    for key in ("coding_model", "decision_model"):
+        value = config.get(key)
+        if not isinstance(value, str) or not value.strip() or len(value) > 200:
+            raise ValueError(key + " must be a non-empty model name of at most 200 characters.")
 
     endpoint = config.get("endpoint")
     parsed_endpoint = urlparse(str(endpoint))
@@ -1152,6 +1158,8 @@ class AIProvider:
         self.config = config
         self.provider = config["provider"]
         self.model = config["model"]
+        self.coding_model = config.get("coding_model", "mimo-v2.6")
+        self.decision_model = config.get("decision_model", "autotrust-jev")
         self.endpoint = config["endpoint"].rstrip("/")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 1200)
@@ -1229,7 +1237,8 @@ class AIProvider:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def _call_ollama(self, system, user, budget, required_fields):
+    def _call_ollama(self, system, user, budget, required_fields, model=None):
+        selected_model = model or self.model
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(user, ensure_ascii=False)}
@@ -1238,7 +1247,7 @@ class AIProvider:
         for attempt in range(3):
             timeout = self._timeout(budget, "ollama")
             payload = {
-                "model": self.model, "messages": messages, "stream": False,
+                "model": selected_model, "messages": messages, "stream": False,
                 "format": self._response_schema(required_fields),
                 "options": {"temperature": 0.3, "num_predict": self.max_tokens},
                 "keep_alive": "5m"
@@ -1373,15 +1382,19 @@ class AIProvider:
     def generate_json(self, system, user, budget=None, required_fields=()):
         handlers = {
             "ollama": self._call_ollama,
+            "ollama_coder": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.coding_model),
+            "ollama_decision": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.decision_model),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
         }
         if not self.fallback_enabled:
             order = [self.provider]
+        elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
+            # Evaluate completed actions with the dedicated decision model.
+            order = ["ollama_decision", "ollama"]
         elif self._is_complex_task(system, user):
-            # For coding, modelling and other demanding work, use the secured
-            # OpenRouter proxy first. Local Ollama remains the fallback.
+            # Cloud reasoning first; specialist local coder, then main model.
             order = self.complex_task_provider_order
         else:
             order = self.provider_order
@@ -1399,6 +1412,8 @@ class AIProvider:
                     "provider": provider, "outcome": "success",
                     "elapsed_ms": elapsed_ms, "model": (
                         self.model if provider == "ollama" else
+                        self.coding_model if provider == "ollama_coder" else
+                        self.decision_model if provider == "ollama_decision" else
                         self.openai_model if provider == "openai" else
                         self.anthropic_model if provider == "anthropic" else
                         self.openrouter_assist_model
