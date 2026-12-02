@@ -149,6 +149,14 @@ def load_config(path=None):
         or len(set(provider_order)) != len(provider_order)
     ):
         raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
+    complex_order = config["ai_fallback"].get("complex_task_provider_order")
+    if (
+        not isinstance(complex_order, list) or not complex_order
+        or len(complex_order) > 3
+        or any(provider not in ("ollama", "openai", "anthropic") for provider in complex_order)
+        or len(set(complex_order)) != len(complex_order)
+    ):
+        raise ValueError("ai_fallback.complex_task_provider_order must contain unique supported providers.")
     timeout_seconds = config["ai_fallback"].get("timeout_seconds")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 5 <= timeout_seconds <= 180:
         raise ValueError("ai_fallback.timeout_seconds must be between 5 and 180.")
