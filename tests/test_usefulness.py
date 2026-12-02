@@ -10,6 +10,39 @@ import kxko
 
 
 class UsefulnessFixesTests(unittest.TestCase):
+    def test_roblox_owner_task_replaces_invalid_or_stale_model_actions(self):
+        message = [(7, "conversation", "message",
+                    "Stop the Blender project. Research Roblox game design and start building in Roblox Studio. Make this the highest-priority active goal.")]
+        decision = {"summary": "retry"}
+        action = kxko.apply_owner_task_action_fallback(
+            {"type": "create_robx_game", "details": {"train_model": "stale"}},
+            decision, True, message, [],
+        )
+        self.assertEqual(action["type"], "create_project_plan")
+        self.assertEqual(action["name"], "Roblox game development")
+        self.assertEqual(len(action["tasks"]), 4)
+
+    def test_roblox_owner_task_moves_to_desktop_observation_after_plan_exists(self):
+        message = [(7, "conversation", "message",
+                    "Stop the Blender project. Research Roblox game design and start building in Roblox Studio. Make this the highest-priority active goal.")]
+        decision = {"summary": "retry"}
+        action = kxko.apply_owner_task_action_fallback(
+            {"type": "browser_search", "query": "Roblox games"},
+            decision, True, message,
+            [{"name": "Roblox game development", "status": "active"}],
+        )
+        self.assertEqual(action, {"type": "observe_desktop"})
+        self.assertIn("Inspect Roblox Studio", decision["summary"])
+
+    def test_roblox_fallback_does_not_override_unrelated_tasks(self):
+        message = [(7, "conversation", "message", "What do you think about Roblox?")]
+        original = {"type": "browser_search", "query": "Roblox games"}
+        decision = {"summary": "answer"}
+        action = kxko.apply_owner_task_action_fallback(
+            original, decision, True, message, [],
+        )
+        self.assertEqual(action, original)
+
     def test_strips_harmless_extra_fields_and_coerces_ids(self):
         action = kxko.coerce_model_action({
             "type": "list_files",
