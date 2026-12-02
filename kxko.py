@@ -3893,29 +3893,34 @@ def autonomous_cycle(run_deadline=None):
     else:
         context["instruction"] = project_work_instruction([])
 
-    # Keep an explicit .blend continuation request as the active task across
-    # cycles, even after its original phone message has been acknowledged.
-    active_blender_goal = next(
+    # The current task is derived from the newest active owner goal/message.
+    # No project-specific task is pinned in code: new owner requests replace the
+    # active goal through the normal inbox/goal lifecycle, and complete_goal clears it.
+    active_goal = next(
         (
             goal for goal in goals
             if len(goal) >= 3 and goal[2] == "active"
-            and (".blend" in str(goal[1]).casefold() or "koploper" in str(goal[1]).casefold())
         ),
         None,
     )
-    if active_blender_goal:
-        goal_messages = [(None, None, None, str(active_blender_goal[1]))]
-        blend_filename = workspace_blend_filename_from_message(goal_messages)
-        if blend_filename:
-            context["preferred_blender_file"] = blend_filename
-            context["instruction"] = (
-                "HIGHEST PRIORITY PERSISTENT OWNER GOAL: continue improving the owner's existing "
-                "Blender file " + blend_filename + ". Do not return to the website project. "
-                "Use previous_blender_inspection if it contains this file's current object inventory "
-                "and render review; otherwise inspect_blender_file first. Then make a meaningful, "
-                "specific improvement with add_blender_objects_to_file. Preserve the existing model "
-                "and create a backup before saving changes."
-            )
+    if phone_messages:
+        context["instruction"] = (
+            "CURRENT TASK: follow the newest actionable owner message in phone_messages. "
+            "Treat it as the source of truth; update the active goal if the request changes. "
+            "Do not continue an older task when it conflicts with the newest message."
+        )
+    elif active_goal:
+        context["instruction"] = (
+            "CURRENT TASK: continue the active owner goal shown in active_and_previous_goals. "
+            "Use recent activity and project state to choose the next useful step. "
+            "When the goal's completion criteria are genuinely met, use complete_goal. "
+            "Do not keep working on a completed goal."
+        )
+    else:
+        context["instruction"] = (
+            "There is no active owner task. Choose a useful next step only if one is justified "
+            "by the owner's latest messages and existing project context."
+        )
 
     print("\n" + "=" * 45)
     print("WHAT KXKO KNOWS")
