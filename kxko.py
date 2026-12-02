@@ -1231,7 +1231,7 @@ class AIProvider:
             remaining = budget.begin_model_call()
         else:
             remaining = execution_limits(self.config)["model_call_timeout_seconds"]
-        configured = self.remote_timeout if provider != "ollama" else self.local_timeout
+        configured = self.local_timeout if str(provider).startswith("ollama") else self.remote_timeout
         return max(1, min(int(configured), remaining))
 
     def _request_json(self, url, payload, headers, timeout):
