@@ -723,6 +723,7 @@ def owner_task_replaces_active_work(messages):
         "do not resume the old",
         "replace the active goal",
         "make this the active goal",
+        "before you do that",
     ))
 
 
@@ -1622,6 +1623,60 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     )
     return {"type": "observe_desktop"}
 
+
+
+def owner_task_model_failure_fallback(messages):
+    """Build a safe first-step plan when Ollama cannot return JSON for a website/diary task."""
+    if not messages or not owner_message_requires_action(messages):
+        return None
+    body = " ".join(
+        str(row[3]) for row in messages if len(row) > 3
+    ).casefold()
+    asks_for_activity_diary_site = (
+        "website" in body
+        and (
+            "diary" in body
+            or "what you're doing" in body
+            or "what you are doing" in body
+            or "what you did" in body
+        )
+    )
+    if not asks_for_activity_diary_site:
+        return None
+    return {
+        "goal": "Build Kxko's activity and diary website",
+        "summary": "Create a persistent project plan for a website showing live activity, diary entries, and completed work.",
+        "action": {
+            "type": "create_project_plan",
+            "name": "Kxko activity and diary website",
+            "description": (
+                "Build a website for the owner that makes Kxko's current work visible, "
+                "keeps its own diary, and shows a reliable history of completed work."
+            ),
+            "completion_criteria": (
+                "A working website displays current activity, diary entries, completed work, "
+                "and relevant generated artifacts, using the existing Kxko data safely."
+            ),
+            "tasks": [
+                {
+                    "title": "Inspect the existing web app and data",
+                    "description": "Review the current Kxko dashboard, activity feed, diary storage, and artifact records before changing anything."
+                },
+                {
+                    "title": "Design the activity and diary experience",
+                    "description": "Plan clear views for what Kxko is doing now, its diary, completed work history, and generated artifacts."
+                },
+                {
+                    "title": "Implement live activity and history",
+                    "description": "Connect the website to existing activity and diary data, with reliable refresh or realtime updates and clear timestamps."
+                },
+                {
+                    "title": "Verify the website end to end",
+                    "description": "Test that new activity, diary entries, completed tasks, and artifacts appear correctly without exposing private data."
+                }
+            ]
+        }
+    }
 
 def coerce_model_action(action):
     """Drop harmless extra keys and coerce numeric strings so a small model can act."""
@@ -2627,44 +2682,49 @@ def autonomous_cycle(run_deadline=None):
             remember("model_error", "Decision generation failed: " + error_text)
             print("\nDECISION GENERATION FAILED:", error)
 
-            if phone_messages:
-                source_message_id = str(phone_messages[-1][0])
-                conversation_id = str(phone_messages[-1][1])
+            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages)
+            if deterministic_fallback is not None:
+                decision = deterministic_fallback
+                print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision["summary"])
+            else:
+                if phone_messages:
+                    source_message_id = str(phone_messages[-1][0])
+                    conversation_id = str(phone_messages[-1][1])
 
-                failure_id = str(uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    "kxko-decision-error:" + source_message_id
-                ))
+                    failure_id = str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        "kxko-decision-error:" + source_message_id
+                    ))
 
-                queue_phone_command(
-                    "message",
-                    {
-                        "id": failure_id,
-                        "conversation_id": conversation_id,
-                        "body": (
-                            "I received your request, but my local AI model "
-                            "returned an error. I have not carried out the "
-                            "requested action. Your request is still queued "
-                            "and I will retry in a later cycle."
-                        ),
-                        "message_type": "message",
-                    },
-                    event_id="message:decision-error:" + source_message_id,
+                    queue_phone_command(
+                        "message",
+                        {
+                            "id": failure_id,
+                            "conversation_id": conversation_id,
+                            "body": (
+                                "I received your request, but my local AI model "
+                                "returned an error. I have not carried out the "
+                                "requested action. Your request is still queued "
+                                "and I will retry in a later cycle."
+                            ),
+                            "message_type": "message",
+                        },
+                        event_id="message:decision-error:" + source_message_id,
+                    )
+
+                    activity_source = "decision-error:" + source_message_id
+                else:
+                    activity_source = "decision-error:cycle:" + str(cycle_number)
+
+                record_phone_activity(
+                    {"type": "decision_generation"},
+                    "Decision generation failed: " + error_text,
+                    "failed",
+                    source_event_id=activity_source,
                 )
 
-                activity_source = "decision-error:" + source_message_id
-            else:
-                activity_source = "decision-error:cycle:" + str(cycle_number)
-
-            record_phone_activity(
-                {"type": "decision_generation"},
-                "Decision generation failed: " + error_text,
-                "failed",
-                source_event_id=activity_source,
-            )
-
-            sync_phone_outbox()
-            return False
+                sync_phone_outbox()
+                return False
         finally:
             decision_time += time.perf_counter() - decision_start
 
