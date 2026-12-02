@@ -6,6 +6,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const setting = (name: string, fallback: string) => (Deno.env.get(name) ?? fallback).trim();
+const MAX_PROMPT_CHARS = 40000;
 
 function constantTimeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -51,8 +52,13 @@ Deno.serve(async (req) => {
   const allowed = new Set(["complex_work", ...configuredTasks]);
 
   if (!allowed.has(task)) return json(403, { error: "task not allowed" });
-  if (!prompt.trim() || prompt.length > 20000) {
-    return json(400, { error: "prompt missing or too long" });
+  if (!prompt.trim()) return json(400, { error: "prompt missing" });
+  if (prompt.length > MAX_PROMPT_CHARS) {
+    return json(413, {
+      error: "prompt too long",
+      max_chars: MAX_PROMPT_CHARS,
+      received_chars: prompt.length,
+    });
   }
 
   // This is the same server-side key name used by the existing quiz integration.
