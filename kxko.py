@@ -1427,8 +1427,19 @@ class AIProvider:
             # Evaluate completed actions locally with the specialist decision model first.
             # Keep cloud evaluation and the main local model as fallbacks.
             order = ["ollama_decision", "openrouter_decision", "ollama"]
+        elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
+            # The specialist local model makes every autonomous action decision first.
+            # Cloud reasoning is a fallback for complex work, not the default planner.
+            fallback_order = (
+                self.complex_task_provider_order
+                if self._is_complex_task(system, user)
+                else self.provider_order
+            )
+            order = list(dict.fromkeys(["ollama_decision"] + [
+                provider for provider in fallback_order if provider != "ollama_decision"
+            ]))
         elif self._is_complex_task(system, user):
-            # Cloud reasoning first; specialist local coder, then main model.
+            # Cloud reasoning first for substantive work outside the planner decision.
             order = self.complex_task_provider_order
         else:
             order = self.provider_order
