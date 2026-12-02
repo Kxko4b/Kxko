@@ -2161,6 +2161,9 @@ def application_action(action):
             focused = application_manager.focus_application(existing["process_id"])
             if focused:
                 application_manager.close_owned_applications(except_name=app["name"])
+                # Remember the exact app Kxko selected. Screenshot capture can
+                # target its window directly even when another app is foreground.
+                LAST_KXKO_APP_NAME = app["name"]
                 TRACKED_PROCESS_IDS.add(existing["process_id"])
                 return "Reusing and focusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
             print("APPLICATION REUSE FAILED: existing window could not be focused; trying a fresh instance.")
@@ -3231,12 +3234,25 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     "error": "The active Blender task has no visible Blender window to capture yet.",
                 }
         else:
-            foreground = get_foreground_application()
-            if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
-                return {"success": False, "error": "No Kxko-owned active application window is available for a progress screenshot."}
-            target_title = active_window()
-            target_application = foreground.get("application", "")
-            target_window = None
+            # Prefer the exact application Kxko most recently selected for work.
+            # This also supports an owner-opened app that Kxko safely reused:
+            # screenshot permission does not depend on desktop-input ownership
+            # or on that window being the foreground window.
+            selected_window = (
+                application_manager.find_running_application(LAST_KXKO_APP_NAME)
+                if LAST_KXKO_APP_NAME else None
+            )
+            if selected_window and selected_window.get("hwnd") is not None:
+                target_window = selected_window["hwnd"]
+                target_title = selected_window.get("window_title", LAST_KXKO_APP_NAME)
+                target_application = selected_window.get("executable", LAST_KXKO_APP_NAME)
+            else:
+                foreground = get_foreground_application()
+                if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
+                    return {"success": False, "error": "No Kxko-selected or Kxko-owned application window is available for a progress screenshot."}
+                target_title = active_window()
+                target_application = foreground.get("application", "")
+                target_window = None
 
         if any(word in target_title.casefold() for word in BLOCKED_WINDOW_WORDS):
             return {"success": False, "error": "Screenshot sharing refused because the target window may contain sensitive information."}
@@ -4672,19 +4688,9 @@ def watch_progress_screenshots(stop_event, interval_seconds=300):
         action = {"type": "share_desktop_screenshot", "title": "Kxko progress snapshot",
                   "description": "Automatic five-minute snapshot of Kxko's current desktop work."}
         try:
-            # The owner may already have Blender open. Permit that specific
-            # foreground instance for the active .blend task without claiming
-            # ownership or allowing it to be closed by Kxko.
-            from desktop_vision import get_foreground_application
-            foreground = get_foreground_application()
-            active_blend = any(
-                isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
-                and ".blend" in str(goal[1]).casefold()
-                for goal in get_goals()
-            )
-            if (active_blend and foreground.get("success")
-                    and "blender" in str(foreground.get("application", "")).casefold()):
-                TRACKED_PROCESS_IDS.add(foreground["process_id"])
+            # Screenshot selection is handled by execute_action using the
+            # currently selected app or the active Blender-file task. Do not
+            # add owner-opened processes to the desktop-input allowlist here.
             result = execute_action(action)
             succeeded = isinstance(result, dict) and result.get("success") is True
             record_phone_activity(action, result, "succeeded" if succeeded else "failed",
