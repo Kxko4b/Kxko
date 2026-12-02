@@ -278,10 +278,16 @@ def main() -> int:
         while True:
             try:
                 updated = sync_once(push_local=args.push_local)
-                if updated and args.manage_agent and agent is not None and agent.poll() is None:
-                    stop_agent(agent)
-                    agent = start_agent()
-                    logging.info("Kxko restarted with the newly pulled GitHub version.")
+                if args.manage_agent:
+                    if updated:
+                        if agent is not None and agent.poll() is None:
+                            stop_agent(agent)
+                        agent = start_agent()
+                        logging.info("Kxko restarted with the newly pulled GitHub version.")
+                    elif agent is None or agent.poll() is not None:
+                        # Recover if Kxko exited before a later GitHub update arrived.
+                        logging.warning("Managed Kxko process is not running; starting it again.")
+                        agent = start_agent()
             except Exception:
                 logging.exception("Sync check failed; will retry.")
             if args.once:
