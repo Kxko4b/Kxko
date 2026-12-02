@@ -114,5 +114,113 @@ class BlenderExecutionTests(unittest.TestCase):
                 run.assert_not_called()
 
 
+class ExistingBlenderFileTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.blend = self.workspace / "Koploper.blend"
+        self.blend.write_bytes(b"original blend")
+        self.executable = self.root / "blender.exe"
+        self.executable.write_bytes(b"fake blender")
+
+    def test_inspects_existing_blend_and_returns_inventory_and_render(self):
+        def fake_run(command, **kwargs):
+            render_path = Path(command[command.index("--") + 1])
+            result_path = Path(command[command.index("--") + 2])
+            render_path.write_bytes(b"png")
+            result_path.write_text(json.dumps({
+                "scene": "Koploper",
+                "object_count": 2,
+                "objects": [{"name": "Body", "type": "MESH", "dimensions": [20, 3, 4]}],
+                "render_file": str(render_path),
+            }), encoding="utf-8")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch.object(blender_tools.subprocess, "run", side_effect=fake_run) as run:
+            result = blender_tools.inspect_existing_file(
+                "Koploper.blend", self.workspace,
+                blender_executable=self.executable, timeout_seconds=30,
+            )
+        self.assertEqual(result["status"], "inspected")
+        self.assertEqual(result["object_count"], 2)
+        self.assertTrue((self.workspace / result["render_file"]).is_file())
+        self.assertEqual(self.blend.read_bytes(), b"original blend")
+        self.assertFalse(run.call_args.kwargs["shell"])
+        self.assertIn(str(self.blend), run.call_args.args[0])
+
+    def test_add_objects_updates_same_blend_and_keeps_recovery_backup(self):
+        def fake_run(command, cwd, timeout, progress_file, progress_callback):
+            args = command[command.index("--") + 1:]
+            scene_path, blend_path, render_path, result_path = map(Path, args[:4])
+            payload = json.loads(scene_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["objects"][0]["name"], "Nose detail")
+            blend_path.write_bytes(b"updated blend")
+            render_path.write_bytes(b"png")
+            result_path.write_text(json.dumps({
+                "details": "Updated existing scene.",
+                "object_count": 3,
+            }), encoding="utf-8")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch.object(blender_tools, "_run_with_progress", side_effect=fake_run):
+            result = blender_tools.add_objects_to_file(
+                "Koploper.blend",
+                [{"name": "Nose detail", "type": "cube", "location": [1, 0, 0]}],
+                self.workspace,
+                blender_executable=self.executable,
+                timeout_seconds=30,
+            )
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(self.blend.read_bytes(), b"updated blend")
+        backup = self.workspace / result["backup_file"]
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_bytes(), b"original blend")
+        self.assertTrue((self.workspace / result["render_file"]).is_file())
+        self.assertEqual(result["object_count_after_update"], 3)
+
+    def test_failed_add_restores_original_blend_and_retains_backup(self):
+        def fake_run(command, cwd, timeout, progress_file, progress_callback):
+            args = command[command.index("--") + 1:]
+            blend_path = Path(args[1])
+            blend_path.write_bytes(b"partially modified")
+            return type("Completed", (), {
+                "returncode": 1, "stdout": "", "stderr": "simulated Blender failure"
+            })()
+
+        with patch.object(blender_tools, "_run_with_progress", side_effect=fake_run):
+            with self.assertRaises(RuntimeError):
+                blender_tools.add_objects_to_file(
+                    "Koploper.blend",
+                    [{"name": "Nose detail", "type": "cube"}],
+                    self.workspace,
+                    blender_executable=self.executable,
+                    timeout_seconds=30,
+                )
+        self.assertEqual(self.blend.read_bytes(), b"original blend")
+        backups = list(self.workspace.glob("Koploper_kxko_backup_*.blend"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), b"original blend")
+
+    def test_existing_blend_helpers_reject_traversal_and_non_blend_files(self):
+        outside = self.root / "outside.blend"
+        outside.write_bytes(b"not allowed")
+        for path in ("../outside.blend", "Koploper.txt", "missing.blend"):
+            with self.subTest(path=path), self.assertRaises((ValueError, FileNotFoundError)):
+                blender_tools.inspect_existing_file(
+                    path, self.workspace, blender_executable=self.executable
+                )
+        with self.assertRaises(ValueError):
+            blender_tools.add_objects_to_file(
+                "../outside.blend",
+                [{"name": "Part", "type": "cube"}],
+                self.workspace,
+                blender_executable=self.executable,
+            )
+        self.assertEqual(outside.read_bytes(), b"not allowed")
+
+
 if __name__ == "__main__":
     unittest.main()
