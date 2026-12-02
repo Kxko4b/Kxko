@@ -789,32 +789,8 @@ def owner_message_attempts(message_id, increment=False):
 
 
 def owner_task_replaces_active_work(messages):
-    """Detect explicit instructions that pause or replace the current work."""
-    if not messages:
-        return False
-    body = str(messages[-1][3] or "").casefold()
-    body = re.sub(r"\bu\b", "you", body)
-    explicit_phrases = (
-        "highest-priority active goal",
-        "highest priority active goal",
-        "no longer my active task",
-        "stop the blender",
-        "do not resume the old",
-        "replace the active goal",
-        "make this the active goal",
-        "before you do that",
-    )
-    if any(phrase in body for phrase in explicit_phrases):
-        return True
-    if ".blend" in body and re.search(
-        r"\b(?:continue|resume|improve|edit|update|work on)\b.*\b(?:model|modeling|modelling|blender)\b",
-        body,
-    ):
-        return True
-    return bool(re.search(
-        r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
-        body,
-    ))
+    """Every new actionable owner message becomes the current task."""
+    return owner_message_requires_action(messages)
 
 def recover_unactivated_replacement_task():
     """Recover a replacement request already acknowledged before the code fix was installed."""
