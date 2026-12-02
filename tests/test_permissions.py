@@ -15,6 +15,7 @@ class ActionValidationTests(unittest.TestCase):
         examples = {
             "write_file": {"path": "note.txt", "content": "text"},
             "edit_file": {"path": "note.txt", "content": "updated"},
+            "preview_website": {},
             "read_file": {"path": "note.txt"}, "list_files": {},
             "diary": {"content": "entry"}, "create_goal": {"description": "goal"},
             "update_goal": {"id": 1, "description": "goal"}, "complete_goal": {"id": 1},
@@ -106,6 +107,82 @@ class WorkspacePermissionTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 kxko.execute_action({"type": "write_file", "path": "notes/one.txt", "content": "replacement"})
             self.assertEqual((Path(temp) / "notes" / "one.txt").read_text(encoding="utf-8"), "first")
+
+    def test_preview_website_starts_loopback_server_and_reuses_it(self):
+        class FakeSocket:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def bind(self, address):
+                self.address = address
+            def getsockname(self):
+                return ("127.0.0.1", 8765)
+
+        class FakeResponse:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, limit):
+                return b"<!doctype html><html><head></head><body>Preview</body></html>"
+
+        class FakeOpener:
+            def open(self, url, timeout):
+                self.url = url
+                return FakeResponse()
+
+        fake_process = unittest.mock.Mock()
+        fake_process.pid = 4242
+        fake_process.poll.return_value = None
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "index.html").write_text("<html>Preview</html>", encoding="utf-8")
+            database_path = root / "memory" / "kxko.db"
+            opener = FakeOpener()
+
+            with patch.object(kxko, "WORKSPACE", workspace), \
+                 patch.object(kxko, "DB", database_path), \
+                 patch.object(kxko.socket, "socket", return_value=FakeSocket()), \
+                 patch.object(kxko.subprocess, "Popen", return_value=fake_process) as process, \
+                 patch.object(kxko.urllib.request, "build_opener", return_value=opener), \
+                 patch.object(kxko.webbrowser, "open", return_value=True) as browser, \
+                 patch.object(kxko.os, "kill") as process_check, \
+                 patch.object(kxko.time, "sleep"):
+                first = kxko.execute_action({"type": "preview_website"})
+                self.assertTrue(first["success"])
+                self.assertEqual(first["binding"], "127.0.0.1 only")
+                self.assertEqual(first["url"], "http://127.0.0.1:8765/")
+                self.assertEqual(first["server_status"], "started")
+
+                second = kxko.execute_action({"type": "preview_website"})
+                self.assertTrue(second["success"])
+                self.assertEqual(second["server_status"], "already_running")
+                self.assertEqual(process.call_count, 1)
+                self.assertEqual(process_check.call_count, 1)
+                self.assertEqual(browser.call_count, 2)
+
+                command = process.call_args.args[0]
+                self.assertIn("--bind", command)
+                self.assertEqual(command[command.index("--bind") + 1], "127.0.0.1")
+                self.assertIn(str(workspace.resolve()), command)
+                self.assertTrue(database_path.parent.joinpath("website_preview.json").is_file())
+
+    def test_preview_website_requires_workspace_index(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            with patch.object(kxko, "WORKSPACE", workspace), \
+                 patch.object(kxko, "DB", root / "memory" / "kxko.db"), \
+                 patch.object(kxko.subprocess, "Popen") as process:
+                result = kxko.execute_action({"type": "preview_website"})
+            self.assertFalse(result["success"])
+            process.assert_not_called()
 
     def test_edit_file_updates_existing_workspace_text_and_write_file_stays_create_only(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)):
