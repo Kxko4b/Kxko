@@ -3207,13 +3207,40 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         from desktop_tools import TRACKED_PROCESS_IDS, BLOCKED_WINDOW_WORDS, STOP_FLAG
         if STOP_FLAG.exists():
             return {"success": False, "error": "Desktop stop flag is active."}
-        foreground = get_foreground_application()
-        if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
-            return {"success": False, "error": "Screenshot sharing is limited to an application launched and tracked by Kxko."}
-        window_title = active_window()
-        if any(word in window_title.casefold() for word in BLOCKED_WINDOW_WORDS):
-            return {"success": False, "error": "Screenshot sharing refused because the active window may contain sensitive information."}
-        image_bytes, image_size = capture_screen()
+
+        # If Kxko is working on the owner's existing Blender file, capture
+        # Blender's own window directly. Do not require it to be foreground
+        # or falsely mark an owner-launched process as Kxko-owned.
+        active_blend = any(
+            isinstance(goal, (list, tuple)) and len(goal) > 2
+            and goal[2] == "active" and ".blend" in str(goal[1]).casefold()
+            for goal in get_goals()
+        )
+        target_window = None
+        target_title = ""
+        target_application = ""
+        if active_blend:
+            blender_window = application_manager.find_running_application("Blender")
+            if blender_window and blender_window.get("hwnd") is not None:
+                target_window = blender_window["hwnd"]
+                target_title = blender_window.get("window_title", "Blender")
+                target_application = blender_window.get("executable", "Blender")
+            else:
+                return {
+                    "success": False,
+                    "error": "The active Blender task has no visible Blender window to capture yet.",
+                }
+        else:
+            foreground = get_foreground_application()
+            if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
+                return {"success": False, "error": "No Kxko-owned active application window is available for a progress screenshot."}
+            target_title = active_window()
+            target_application = foreground.get("application", "")
+            target_window = None
+
+        if any(word in target_title.casefold() for word in BLOCKED_WINDOW_WORDS):
+            return {"success": False, "error": "Screenshot sharing refused because the target window may contain sensitive information."}
+        image_bytes, image_size = capture_screen(window_handle=target_window)
         screenshot_dir = WORKSPACE / "shared_artifacts"
         screenshot_dir.mkdir(parents=True, exist_ok=True)
         screenshot_path = screenshot_dir / ("desktop_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".png")
@@ -3231,7 +3258,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             "desktop-photo:" + screenshot_path.stem,
         )
         sync_phone_outbox()
-        return {"success": True, "artifact": uploaded, "image_size": list(image_size), "application": foreground.get("application"), "local_file": str(screenshot_path.relative_to(WORKSPACE))}
+        return {
+            "success": True, "artifact": uploaded, "image_size": list(image_size),
+            "application": target_application, "window_title": target_title,
+            "local_file": str(screenshot_path.relative_to(WORKSPACE)),
+        }
 
     if kind == "observe_desktop":
         remaining = (
