@@ -425,7 +425,7 @@ class ExistingFeatureTests(unittest.TestCase):
              patch.object(kxko, "WORKSPACE", Path(temp)), \
              patch.object(kxko, "phone_enabled", return_value=True), \
              patch.object(kxko, "get_goals", return_value=[]), \
-             patch.object(kxko, "LAST_KXKO_APP_NAME", "Blender 5.1"), \
+             patch.object(kxko, "CURRENT_WORK_APP_NAME", "Blender 5.1"), \
              patch("desktop_tools.STOP_FLAG", Path(temp) / "desktop_stop.flag"), \
              patch.object(kxko.application_manager, "find_running_application", return_value=selected) as find_app, \
              patch.object(kxko.desktop_vision, "capture_screen", return_value=(b"png", (640, 480))) as capture, \
@@ -458,14 +458,14 @@ class ExistingFeatureTests(unittest.TestCase):
              patch.object(kxko.application_manager, "focus_application", return_value=True), \
              patch.object(kxko.application_manager, "close_owned_applications"), \
              patch.object(kxko, "TRACKED_PROCESS_IDS", tracked), \
-             patch.object(kxko, "LAST_KXKO_APP_NAME", None):
+             patch.object(kxko, "CURRENT_WORK_APP_NAME", None):
             result = kxko.execute_action({
                 "type": "open_application",
                 "name": "Editor",
                 "reason": "Continue editing",
             })
             self.assertIn("Reusing and focusing", result)
-            self.assertEqual(kxko.LAST_KXKO_APP_NAME, "Editor")
+            self.assertEqual(kxko.CURRENT_WORK_APP_NAME, "Editor")
             self.assertIn(654, tracked)
 
 
