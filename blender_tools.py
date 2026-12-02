@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -286,6 +287,160 @@ def create_scene(scene, workspace, *, blender_executable=None, timeout_seconds=N
         "blend_file": str(blend_file.relative_to(workspace)),
         "render_file": str(render_file.relative_to(workspace)),
         "details": result.get("details", "Scene saved and rendered."),
+    }
+
+
+def _existing_workspace_blend(relative_path, workspace):
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise ValueError("A workspace-relative Blender filename is required.")
+    candidate = Path(relative_path)
+    if candidate.is_absolute():
+        raise ValueError("Use a workspace-relative .blend path.")
+    root = Path(workspace).resolve()
+    target = (root / candidate).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Blender file path escapes the approved workspace.")
+    if target.suffix.casefold() != ".blend":
+        raise ValueError("Only existing .blend files can be inspected or updated.")
+    if not target.is_file():
+        raise FileNotFoundError("The requested .blend file does not exist in the workspace.")
+    return root, target
+
+
+def inspect_existing_file(relative_path, workspace, *, blender_executable=None, timeout_seconds=None):
+    """Inspect an existing workspace .blend file and render a preview without saving it."""
+    root, blend_file = _existing_workspace_blend(relative_path, workspace)
+    executable = Path(blender_executable or BLENDER_EXECUTABLE)
+    if not executable.is_file():
+        raise FileNotFoundError(f"Blender was not found at: {executable}")
+    runner = Path(__file__).resolve().with_name("blender_file_inspector.py")
+    if not runner.is_file():
+        raise FileNotFoundError("The trusted Blender file inspector is missing.")
+
+    output_dir = root / "blender_inspections"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if not output_dir.resolve().is_relative_to(root):
+        raise ValueError("Inspection output resolves outside the workspace.")
+    token = uuid.uuid4().hex[:10]
+    render_file = output_dir / (blend_file.stem + "_inspection_" + token + ".png")
+    result_file = output_dir / (blend_file.stem + "_inspection_" + token + ".json")
+    timeout = min(
+        float(MAX_SCENE_SECONDS),
+        max(0.1, float(timeout_seconds if timeout_seconds is not None else MAX_SCENE_SECONDS))
+    )
+    command = [
+        str(executable), "--background", str(blend_file),
+        "--python", str(runner), "--", str(render_file), str(result_file)
+    ]
+    completed = subprocess.run(
+        command, cwd=str(root), capture_output=True, text=True,
+        timeout=timeout, shell=False, check=False
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "No Blender inspection output.")[-4000:]
+        raise RuntimeError("Blender file inspection failed: " + detail)
+    if not result_file.is_file():
+        detail = (completed.stderr or completed.stdout or "No inspection report was created.")[-2000:]
+        raise RuntimeError("Blender did not produce an inspection report. " + detail)
+    try:
+        inspection = json.loads(result_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Blender produced an invalid inspection report.") from error
+    inspection["status"] = "inspected"
+    inspection["blend_file"] = str(blend_file.relative_to(root))
+    inspection["render_file"] = (
+        str(render_file.relative_to(root)) if render_file.is_file() else None
+    )
+    inspection["inspection_file"] = str(result_file.relative_to(root))
+    return inspection
+
+
+def add_objects_to_file(relative_path, objects, workspace, *, blender_executable=None,
+                        timeout_seconds=None, progress_callback=None):
+    """Append validated geometry to an existing workspace .blend, retaining a recovery backup."""
+    root, blend_file = _existing_workspace_blend(relative_path, workspace)
+    if not isinstance(objects, list) or not 1 <= len(objects) <= MAX_OBJECTS:
+        raise ValueError(f"objects must contain between 1 and {MAX_OBJECTS} entries.")
+    clean_objects = validate_scene({
+        "name": "Kxko incremental validation",
+        "objects": objects,
+        "camera": {},
+        "lights": [],
+        "render": {},
+    })["objects"]
+
+    executable = Path(blender_executable or BLENDER_EXECUTABLE)
+    if not executable.is_file():
+        raise FileNotFoundError(f"Blender was not found at: {executable}")
+    runner = Path(__file__).resolve().with_name(RUNNER_FILENAME)
+    if not runner.is_file():
+        raise FileNotFoundError("The trusted Blender scene runner is missing.")
+
+    output_dir = root / "blender_inspections"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if not output_dir.resolve().is_relative_to(root):
+        raise ValueError("Blender output directory resolves outside the workspace.")
+
+    token = uuid.uuid4().hex[:10]
+    backup_file = blend_file.with_name(
+        blend_file.stem + "_kxko_backup_" + token + blend_file.suffix
+    )
+    shutil.copy2(blend_file, backup_file)
+
+    payload = {
+        "name": "Incremental update",
+        "objects": clean_objects,
+        "camera": {"location": [8, -10, 7], "rotation": [63, 0, 38], "lens": 50},
+        "lights": [],
+        "world_color": [0.035, 0.035, 0.045],
+        "render": {"resolution_x": 1200, "resolution_y": 900, "samples": 24},
+    }
+    scene_path = output_dir / ("update_" + token + ".json")
+    render_file = output_dir / (blend_file.stem + "_updated_" + token + ".png")
+    result_file = output_dir / ("update_result_" + token + ".json")
+    progress_file = output_dir / ("progress_" + token + ".json")
+    scene_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    timeout = min(
+        float(MAX_SCENE_SECONDS),
+        max(0.1, float(timeout_seconds if timeout_seconds is not None else MAX_SCENE_SECONDS))
+    )
+    command = [
+        str(executable), "--background", str(blend_file),
+        "--python", str(runner), "--",
+        str(scene_path), str(blend_file), str(render_file),
+        str(result_file), "append", "--progress-file", str(progress_file),
+    ]
+    try:
+        completed = _run_with_progress(
+            command, root, timeout, progress_file, progress_callback
+        )
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "No Blender update output.")[-4000:]
+            raise RuntimeError("Blender failed to update the existing file: " + detail)
+        if not blend_file.is_file() or not render_file.is_file() or not result_file.is_file():
+            raise RuntimeError("Blender update did not produce the expected model, render and result files.")
+        try:
+            report = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise RuntimeError("Blender produced an invalid update report.") from error
+    except Exception:
+        # Keep the backup for recovery and restore the original file if the update
+        # did not complete successfully.
+        shutil.copy2(backup_file, blend_file)
+        raise
+    finally:
+        scene_path.unlink(missing_ok=True)
+        progress_file.unlink(missing_ok=True)
+
+    return {
+        "status": "updated",
+        "blend_file": str(blend_file.relative_to(root)),
+        "backup_file": str(backup_file.relative_to(root)),
+        "render_file": str(render_file.relative_to(root)),
+        "objects_added": len(clean_objects),
+        "object_count_after_update": report.get("object_count"),
+        "details": report.get("details", "Existing Blender file updated and rendered."),
     }
 
 
