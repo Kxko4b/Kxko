@@ -40,6 +40,46 @@ class OwnerTaskPriorityTests(unittest.TestCase):
         )
         self.assertEqual(result, {"type": "observe_desktop"})
 
+    def test_pause_and_continue_blender_file_request_is_an_action_and_replacement(self):
+        message = [(
+            "koploper-message",
+            "conversation-id",
+            "message",
+            'Hi. Could u pause what you\'re doing and try to continue modeling in this file: '
+            '"C:\\Users\\halea\\Kxko\\workspace\\Koploper.ICMm3_17460_autosave.blend". '
+            "Make the model better. You can research the ICMm3 to see what it looks like.",
+        )]
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+    def test_blender_owner_task_fallback_inspects_exact_workspace_file(self):
+        import tempfile
+        from pathlib import Path
+        message = [(
+            "koploper-message",
+            "conversation-id",
+            "message",
+            'Could u pause what you\'re doing and continue modeling in '
+            '"C:\\Users\\halea\\Kxko\\workspace\\Koploper.ICMm3_17460_autosave.blend".',
+        )]
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "Koploper.ICMm3_17460_autosave.blend").write_bytes(b"blend")
+            with __import__("unittest").mock.patch.object(kxko, "WORKSPACE", Path(temp)):
+                self.assertEqual(
+                    kxko.workspace_blend_filename_from_message(message),
+                    "Koploper.ICMm3_17460_autosave.blend",
+                )
+                decision = {"summary": "try terminal"}
+                result = kxko.apply_owner_task_action_fallback(
+                    {"type": "launch_program", "name": "PowerShell", "reason": "run blender command"},
+                    decision, True, message, [],
+                )
+        self.assertEqual(result, {
+            "type": "inspect_blender_file",
+            "path": "Koploper.ICMm3_17460_autosave.blend",
+        })
+        self.assertIn("Inspect the exact existing Blender file", decision["summary"])
+
     def test_unrelated_task_does_not_trigger_roblox_guard(self):
         action = {"type": "open_application", "name": "Blender"}
         result = kxko.apply_owner_task_action_fallback(
