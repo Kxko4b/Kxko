@@ -54,6 +54,7 @@
     const jobs = [loadNotifications()];
     if (kxkoPane === 'conversation') jobs.push(loadConversation());
     if (kxkoPane === 'thoughts') jobs.push(loadThoughts());
+    if (kxkoPane === 'diary') jobs.push(loadDiary());
     if (kxkoPane === 'activity') jobs.push(loadActivity());
     if (kxkoPane === 'permissions') jobs.push(loadPermissions());
     await Promise.allSettled(jobs);
@@ -81,9 +82,17 @@
   async function loadThoughts() {
     const box = $('#kxko-thoughts');
     try {
-      const rows = await api().call('/rest/v1/kxko_thoughts?select=id,category,body,source_kind,created_at&order=created_at.desc&limit=100');
+      const rows = await api().call('/rest/v1/kxko_thoughts?select=id,category,body,source_kind,created_at&category=neq.diary&order=created_at.desc&limit=100');
       box.innerHTML = rows.length ? rows.map((row) => `<article class="kxko-record"><strong>${esc(row.category)}</strong><span class="muted small">${row.source_kind === 'recorded' ? 'Recorded entry' : 'Generated summary'} · ${fmt(row.created_at)}</span><p>${esc(row.body)}</p></article>`).join('') : '<p>No saved thoughts yet.</p>';
     } catch (err) { box.textContent = `Could not load thoughts: ${err.message}`; }
+  }
+
+  async function loadDiary() {
+    const box = $('#kxko-diary');
+    try {
+      const rows = await api().call('/rest/v1/kxko_thoughts?select=id,body,created_at&category=eq.diary&order=created_at.desc&limit=100');
+      box.innerHTML = rows.length ? rows.map((row) => `<article class="kxko-record"><strong>Diary entry</strong><span class="muted small">${fmt(row.created_at)}</span><p>${esc(row.body)}</p></article>`).join('') : '<p>No diary entries yet. Kxko will add entries after meaningful work and discoveries.</p>';
+    } catch (err) { box.textContent = `Could not load diary: ${err.message}`; }
   }
 
   async function loadActivity() {
