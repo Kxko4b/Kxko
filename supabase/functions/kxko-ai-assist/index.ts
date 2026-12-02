@@ -65,31 +65,43 @@ Deno.serve(async (req) => {
   const apiKey = Deno.env.get("OPENROUTER_API_KEY") ?? "";
   if (!apiKey) return json(503, { error: "OpenRouter key not configured" });
 
-  const model = task === "decision_eval"
+  const primaryModel = task === "decision_eval"
     ? setting("AI_DECISION_MODEL", "openrouter/free")
     : setting("AI_ASSIST_MODEL", "openrouter/free");
-  let upstream: Response;
-  try {
-    upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-  } catch {
-    return json(502, { error: "OpenRouter connection failed" });
+  // Match the quiz function's existing free-model fallback when the primary
+  // OpenRouter route is rate-limited. Never retry the same model twice.
+  const models = [...new Set([
+    primaryModel,
+    "nvidia/nemotron-3.5-lightning:free",
+  ])];
+  let upstream: Response | null = null;
+  let data: any = {};
+  let selectedModel = primaryModel;
+  for (const model of models) {
+    selectedModel = model;
+    try {
+      upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+        }),
+      });
+    } catch {
+      return json(502, { error: "OpenRouter connection failed" });
+    }
+    data = await upstream.json().catch(() => ({}));
+    if (upstream.ok || upstream.status !== 429) break;
   }
 
-  const data = await upstream.json().catch(() => ({}));
-  if (!upstream.ok) {
-    return json(upstream.status === 429 ? 429 : 502, {
+  if (!upstream || !upstream.ok) {
+    return json(upstream?.status === 429 ? 429 : 502, {
       error: "upstream error",
-      status: upstream.status,
+      status: upstream?.status ?? 502,
       detail: data?.error?.message ?? null,
     });
   }
@@ -102,5 +114,5 @@ Deno.serve(async (req) => {
     : "";
   if (!text.trim()) return json(502, { error: "OpenRouter returned no text" });
 
-  return json(200, { task, model: data?.model ?? model, text });
+  return json(200, { task, model: data?.model ?? selectedModel, text });
 });
