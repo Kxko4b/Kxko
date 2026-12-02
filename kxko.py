@@ -1110,6 +1110,7 @@ class AIProvider:
             "provider_order", ["ollama", "openai", "anthropic"]
         )
         self.remote_timeout = fallback.get("timeout_seconds", 45)
+        self.local_timeout = fallback.get("local_timeout_seconds", 120)
         self.openai_model = fallback.get("openai_model", "gpt-6.2-sol")
         self.anthropic_model = fallback.get("anthropic_model", "claude-sonnet-4-6")
 
@@ -1158,9 +1159,7 @@ class AIProvider:
             remaining = budget.begin_model_call()
         else:
             remaining = execution_limits(self.config)["model_call_timeout_seconds"]
-        configured = self.remote_timeout if provider != "ollama" else self.config.get(
-            "execution_limits", {}
-        ).get("model_call_timeout_seconds", 600)
+        configured = self.remote_timeout if provider != "ollama" else self.local_timeout
         return max(1, min(int(configured), remaining))
 
     def _request_json(self, url, payload, headers, timeout):
@@ -1194,7 +1193,10 @@ class AIProvider:
                 return self._validate_result(json.loads(content), required_fields)
             except BudgetExceeded:
                 raise
-            except (json.JSONDecodeError, KeyError, ValueError, urllib.error.URLError, TimeoutError, OSError) as error:
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                # A transport timeout should immediately hand off to the next provider.
+                raise RuntimeError("Ollama request timed out or failed: " + str(error)[:250]) from error
+            except (json.JSONDecodeError, KeyError, ValueError) as error:
                 last_error = error
                 if attempt < 2:
                     messages.append({
