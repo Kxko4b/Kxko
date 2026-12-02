@@ -120,6 +120,11 @@ class UsefulnessFixesTests(unittest.TestCase):
         self.assertNotIn('"action": {"type": "list_files"}', kxko.SYSTEM)
         self.assertIn("move_mouse", kxko.SYSTEM)
 
+    def test_system_prompt_exposes_local_preview_action(self):
+        self.assertIn('"type":"preview_website"', kxko.SYSTEM)
+        self.assertIn("127.0.0.1", kxko.SYSTEM)
+        self.assertIn("no shell command is executed", kxko.SYSTEM)
+
     def test_system_prompt_exposes_existing_file_edit_action(self):
         self.assertIn('"type":"edit_file"', kxko.SYSTEM)
         self.assertIn("Use write_file only for a new file", kxko.SYSTEM)
