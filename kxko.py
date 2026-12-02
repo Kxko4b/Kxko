@@ -832,12 +832,12 @@ def owner_task_replaces_active_work(messages):
     """Only an actual new instruction replaces the current goal; corrections add context."""
     if not messages:
         return False
-    body = re.sub(r"\\bu\\b", "you", str(messages[-1][3] or "").strip().casefold())
+    body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
     new_task_patterns = (
-        r"^\\s*(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
-        r"\\b(?:i want you to|i need you to|your task is to)\\b",
-        r"\\b(?:new task|instead,?\\s+(?:do|make|build|create|work)|forget that,?\\s+(?:do|make|build|create))\\b",
-        r"\\b(?:pause|stop)\\s+(?:what|whatever)\\s+(?:you(?:'re| are))\\s+doing\\b",
+        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on)\b",
+        r"\b(?:i want you to|i need you to|your task is to)\b",
+        r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
+        r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
 
@@ -912,12 +912,12 @@ def owner_message_requires_action(messages):
     # Corrections and desktop/context updates are work-relevant even when phrased
     # as statements rather than imperative commands.
     contextual_patterns = (
-        r"\\b(?:you're|you are)\\s+(?:talking about|thinking of|looking at|using)\\b",
-        r"\\b(?:that's|that is|this is|it is|it's)\\s+(?:not|actually|a|an|the)\\b",
-        r"\\b(?:i mean|what i meant|to clarify|for context|just so you know|correction)\\b",
-        r"\\b(?:i have|i've got)\\s+.{0,80}\\b(?:open|opened|running|loaded)\\b",
-        r"\\b(?:i moved|i changed|i opened|i closed|i selected|i put|i loaded)\\b",
-        r"\\b(?:the model|the file|the program|the programme|blender)\\s+(?:is|has|already)\\b",
+        r"\b(?:you're|you are)\s+(?:talking about|thinking of|looking at|using)\b",
+        r"\b(?:that's|that is|this is|it is|it's)\s+(?:not|actually|a|an|the)\b",
+        r"\b(?:i mean|what i meant|to clarify|for context|just so you know|correction)\b",
+        r"\b(?:i have|i've got)\s+.{0,80}\b(?:open|opened|running|loaded)\b",
+        r"\b(?:i moved|i changed|i opened|i closed|i selected|i put|i loaded)\b",
+        r"\b(?:the model|the file|the program|the programme|blender)\s+(?:is|has|already)\b",
     )
     if any(re.search(pattern, body) for pattern in contextual_patterns):
         return True
@@ -3951,9 +3951,10 @@ def autonomous_cycle(run_deadline=None):
     )
     if phone_messages:
         context["instruction"] = (
-            "CURRENT TASK: follow the newest actionable owner message in phone_messages. "
-            "Treat it as the source of truth; update the active goal if the request changes. "
-            "Do not continue an older task when it conflicts with the newest message."
+            "CURRENT TASK: interpret the newest owner message using recent_phone_conversation. "
+            "A clear new instruction replaces the active goal; a correction or context update "
+            "refines the existing goal without replacing it. Carry forward corrected facts and "
+            "desktop state. Do not treat each message as an unrelated standalone command."
         )
     elif active_goal:
         context["instruction"] = (
