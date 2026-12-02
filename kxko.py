@@ -1272,7 +1272,7 @@ def resolve_application(applications, requested):
         # A trailing version is metadata, not part of the product name:
         # "Blender 5.1" can satisfy a request for "Blender".
         base_name = re.sub(
-            r"\\s+v?\\d+(?:[._-]\\d+)*$",
+            r"\s+v?\d+(?:[._-]\d+)*$",
             "",
             name,
             flags=re.IGNORECASE,
@@ -1440,7 +1440,7 @@ def application_action(action):
             return "Rejected: application name missing."
 
         apps = discover_applications()
-        app = apps.get(requested.lower())
+        app = resolve_application(apps, requested)
 
         if not app:
             return (
