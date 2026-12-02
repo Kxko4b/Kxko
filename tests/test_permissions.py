@@ -51,6 +51,10 @@ class ActionValidationTests(unittest.TestCase):
                 "project_id": "scene_0123456789ab",
                 "objects": [{"type": "cube"}]
             },
+            "inspect_blender_file": {"path": "existing.blend"},
+            "add_blender_objects_to_file": {
+                "path": "existing.blend", "objects": [{"type": "cube"}]
+            },
         }
         self.assertEqual(set(examples), set(kxko.ACTION_FIELDS))
         for kind, fields in examples.items():
