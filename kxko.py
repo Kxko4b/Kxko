@@ -933,6 +933,8 @@ def get_recent_failed_actions(limit=30):
 
 
 def action_result_failed(result):
+    if isinstance(result, dict):
+        return result.get("success") is False
     if not isinstance(result, str):
         return False
     failure_prefixes = (
