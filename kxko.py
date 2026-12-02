@@ -307,6 +307,7 @@ PHONE = PhoneBridge()
 STOP_EVENT = threading.Event()
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
 LAST_KXKO_APP_NAME = None
+CURRENT_WORK_APP_NAME = None
 
 
 class ExecutionBudget:
@@ -2113,7 +2114,7 @@ def watch_windows_input(stop_watcher, poll_seconds=0.1):
 
 
 def application_action(action):
-    global LAST_KXKO_APP_NAME
+    global LAST_KXKO_APP_NAME, CURRENT_WORK_APP_NAME
     kind = action.get("type")
 
     if kind == "open_application" and time.monotonic() < APP_BLOCK_UNTIL:
@@ -2163,7 +2164,7 @@ def application_action(action):
                 application_manager.close_owned_applications(except_name=app["name"])
                 # Remember the exact app Kxko selected. Screenshot capture can
                 # target its window directly even when another app is foreground.
-                LAST_KXKO_APP_NAME = app["name"]
+                CURRENT_WORK_APP_NAME = app["name"]
                 TRACKED_PROCESS_IDS.add(existing["process_id"])
                 return "Reusing and focusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
             print("APPLICATION REUSE FAILED: existing window could not be focused; trying a fresh instance.")
@@ -3239,13 +3240,13 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             # screenshot permission does not depend on desktop-input ownership
             # or on that window being the foreground window.
             selected_window = (
-                application_manager.find_running_application(LAST_KXKO_APP_NAME)
-                if LAST_KXKO_APP_NAME else None
+                application_manager.find_running_application(CURRENT_WORK_APP_NAME)
+                if CURRENT_WORK_APP_NAME else None
             )
             if selected_window and selected_window.get("hwnd") is not None:
                 target_window = selected_window["hwnd"]
-                target_title = selected_window.get("window_title", LAST_KXKO_APP_NAME)
-                target_application = selected_window.get("executable", LAST_KXKO_APP_NAME)
+                target_title = selected_window.get("window_title", CURRENT_WORK_APP_NAME)
+                target_application = selected_window.get("executable", CURRENT_WORK_APP_NAME)
             else:
                 foreground = get_foreground_application()
                 if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
