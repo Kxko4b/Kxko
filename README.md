@@ -22,3 +22,15 @@ Several `patch_*.py`, `upgrade_*.py`, and `apply_*.py` scripts sit in the projec
 ## Privacy
 
 Event content is redacted before storage. Browser page text is treated as untrusted data. Do not commit secrets: the Kxko agent secret and any Supabase service-role or Firebase keys belong in the environment, not in the repository.
+
+## Automatic GitHub updates
+
+To have the local agent pick up changes pushed to `main`, start it through the managed sync service instead of launching `kxko.py` directly:
+
+```powershell
+py .\sync_service.py --manage-agent --interval 60
+```
+
+The service checks GitHub once per minute, fetches updates, and applies only safe fast-forward updates after creating a local Git bundle backup. When a new commit is successfully pulled, it asks the managed Kxko process to stop cleanly and launches it again using the updated files. Local uncommitted changes, staged changes, and divergent branches are not overwritten automatically; those conditions are logged for manual handling.
+
+Keep this sync-service window running while you want automatic updates. Stop both the service and its managed agent with Ctrl+C in that window. Do not also launch a separate `kxko.py --loop` process, or two agent instances may run at once.
