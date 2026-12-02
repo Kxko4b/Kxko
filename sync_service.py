@@ -163,6 +163,11 @@ def push_local_changes() -> bool:
     return True
 
 
+def managed_agent_needs_start(agent: subprocess.Popen | None) -> bool:
+    """Return whether the manager must launch or relaunch its child agent."""
+    return agent is None or agent.poll() is not None
+
+
 def sync_once(push_local: bool = False) -> bool:
     if not (ROOT / ".git").exists():
         raise RuntimeError(f"No Git repository found at {ROOT}")
@@ -284,7 +289,7 @@ def main() -> int:
                             stop_agent(agent)
                         agent = start_agent()
                         logging.info("Kxko restarted with the newly pulled GitHub version.")
-                    elif agent is None or agent.poll() is not None:
+                    elif managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
                         logging.warning("Managed Kxko process is not running; starting it again.")
                         agent = start_agent()
