@@ -1268,7 +1268,14 @@ class AIProvider:
             payload = {
                 "model": selected_model, "messages": messages, "stream": False,
                 "format": self._response_schema(required_fields),
-                "options": {"temperature": 0.3, "num_predict": self.max_tokens},
+                # The default Ollama context is 4096 tokens, but Kxko's
+                # decision prompt can exceed that before generation starts.
+                # 6144 leaves room for the current prompt plus a useful JSON answer.
+                "options": {
+                    "temperature": 0.3,
+                    "num_predict": self.max_tokens,
+                    "num_ctx": 6144,
+                },
                 "keep_alive": "5m"
             }
             try:
