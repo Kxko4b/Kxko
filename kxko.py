@@ -308,6 +308,42 @@ STOP_EVENT = threading.Event()
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
 LAST_KXKO_APP_NAME = None
 CURRENT_WORK_APP_NAME = None
+CURRENT_WORK_APP_FILE = ROOT / "memory" / "current_work_app.json"
+
+
+def save_current_work_app(name):
+    """Persist the app selected for work so screenshot monitoring survives restarts."""
+    global CURRENT_WORK_APP_NAME
+    if not isinstance(name, str) or not name.strip():
+        return False
+    CURRENT_WORK_APP_NAME = name.strip()
+    try:
+        CURRENT_WORK_APP_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = CURRENT_WORK_APP_FILE.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"name": CURRENT_WORK_APP_NAME, "updated_at": now()}),
+            encoding="utf-8",
+        )
+        temporary.replace(CURRENT_WORK_APP_FILE)
+        return True
+    except OSError as error:
+        print("Could not persist screenshot target:", error)
+        return False
+
+
+def load_current_work_app():
+    """Restore the selected work app after an agent restart."""
+    global CURRENT_WORK_APP_NAME
+    if CURRENT_WORK_APP_NAME:
+        return CURRENT_WORK_APP_NAME
+    try:
+        saved = json.loads(CURRENT_WORK_APP_FILE.read_text(encoding="utf-8"))
+        name = saved.get("name") if isinstance(saved, dict) else None
+        if isinstance(name, str) and name.strip():
+            CURRENT_WORK_APP_NAME = name.strip()
+    except (OSError, ValueError, TypeError):
+        pass
+    return CURRENT_WORK_APP_NAME
 
 
 class ExecutionBudget:
@@ -2164,9 +2200,12 @@ def application_action(action):
                 application_manager.close_owned_applications(except_name=app["name"])
                 # Remember the exact app Kxko selected. Screenshot capture can
                 # target its window directly even when another app is foreground.
-                CURRENT_WORK_APP_NAME = app["name"]
+                save_current_work_app(app["name"])
                 TRACKED_PROCESS_IDS.add(existing["process_id"])
                 return "Reusing and focusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
+            # Even if Windows refuses to focus the reused window, it remains the
+            # selected work target and can be captured directly by HWND.
+            save_current_work_app(app["name"])
             print("APPLICATION REUSE FAILED: existing window could not be focused; trying a fresh instance.")
 
         # Close previous Kxko-owned apps before switching. Reused owner-owned
@@ -2178,6 +2217,7 @@ def application_action(action):
             return "Launch failed or process could not be tracked: " + str(launch_result.get("error", "unknown error"))
 
         LAST_KXKO_APP_NAME = app["name"]
+        save_current_work_app(app["name"])
         application_manager.register_owned_application(launch_result["process_id"], app["name"])
 
         remember(
@@ -3217,9 +3257,34 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         # or falsely mark an owner-launched process as Kxko-owned.
         active_blend = any(
             isinstance(goal, (list, tuple)) and len(goal) > 2
-            and goal[2] == "active" and ".blend" in str(goal[1]).casefold()
+            and goal[2] == "active"
+            and (".blend" in str(goal[1]).casefold() or "blender" in str(goal[1]).casefold())
             for goal in get_goals()
         )
+        # Project tasks are the primary work tracker in newer Kxko versions;
+        # they were not included in the old goal-only Blender screenshot check.
+        if not active_blend:
+            try:
+                for project in get_projects():
+                    if project.get("status") != "active":
+                        continue
+                    project_text = " ".join([
+                        str(project.get("name", "")),
+                        str(project.get("description", "")),
+                    ]).casefold()
+                    active_tasks = [
+                        task for task in project.get("tasks", [])
+                        if task.get("status") in ("in_progress", "active")
+                    ]
+                    task_text = " ".join(
+                        str(task.get("title", "")) + " " + str(task.get("description", ""))
+                        for task in active_tasks
+                    ).casefold()
+                    if "blender" in project_text + " " + task_text or ".blend" in project_text + " " + task_text:
+                        active_blend = True
+                        break
+            except Exception as error:
+                print("Could not inspect active project for screenshot target:", error)
         target_window = None
         target_title = ""
         target_application = ""
@@ -3239,14 +3304,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             # This also supports an owner-opened app that Kxko safely reused:
             # screenshot permission does not depend on desktop-input ownership
             # or on that window being the foreground window.
+            selected_app_name = load_current_work_app()
             selected_window = (
-                application_manager.find_running_application(CURRENT_WORK_APP_NAME)
-                if CURRENT_WORK_APP_NAME else None
+                application_manager.find_running_application(selected_app_name)
+                if selected_app_name else None
             )
             if selected_window and selected_window.get("hwnd") is not None:
                 target_window = selected_window["hwnd"]
-                target_title = selected_window.get("window_title", CURRENT_WORK_APP_NAME)
-                target_application = selected_window.get("executable", CURRENT_WORK_APP_NAME)
+                target_title = selected_window.get("window_title", selected_app_name)
+                target_application = selected_window.get("executable", selected_app_name)
             else:
                 foreground = get_foreground_application()
                 if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
