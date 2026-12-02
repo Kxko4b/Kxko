@@ -147,6 +147,7 @@ class ExistingBlenderFileTests(unittest.TestCase):
         self.assertEqual(result["status"], "inspected")
         self.assertEqual(result["object_count"], 2)
         self.assertTrue((self.workspace / result["render_file"]).is_file())
+        self.assertTrue(Path(result["render_file"]).parent.name.startswith("scene_"))
         self.assertEqual(self.blend.read_bytes(), b"original blend")
         self.assertFalse(run.call_args.kwargs["shell"])
         self.assertIn(str(self.blend), run.call_args.args[0])
@@ -179,6 +180,7 @@ class ExistingBlenderFileTests(unittest.TestCase):
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.read_bytes(), b"original blend")
         self.assertTrue((self.workspace / result["render_file"]).is_file())
+        self.assertTrue(Path(result["render_file"]).parent.name.startswith("scene_"))
         self.assertEqual(result["object_count_after_update"], 3)
 
     def test_failed_add_restores_original_blend_and_retains_backup(self):
