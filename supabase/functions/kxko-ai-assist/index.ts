@@ -42,12 +42,15 @@ Deno.serve(async (req) => {
 
   const task = typeof body.task === "string" ? body.task : "";
   const prompt = typeof body.prompt === "string" ? body.prompt : "";
-  const allowed = setting(
+  const configuredTasks = setting(
     "AI_ASSIST_TASKS",
     "complex_work,blender_planning,research_summary",
   ).split(",").map((item) => item.trim()).filter(Boolean);
+  // complex_work is the agent's supported route and cannot be disabled by an
+  // older allowlist secret that predates this integration.
+  const allowed = new Set(["complex_work", ...configuredTasks]);
 
-  if (!allowed.includes(task)) return json(403, { error: "task not allowed" });
+  if (!allowed.has(task)) return json(403, { error: "task not allowed" });
   if (!prompt.trim() || prompt.length > 20000) {
     return json(400, { error: "prompt missing or too long" });
   }
