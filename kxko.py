@@ -2152,11 +2152,12 @@ def application_action(action):
         # Reuse an existing window before creating another process.
         existing = application_manager.find_running_application(requested)
         if existing:
-            application_manager.close_owned_applications(except_name=app["name"])
-            TRACKED_PROCESS_IDS.add(existing["process_id"])
             focused = application_manager.focus_application(existing["process_id"])
-            return ("Reusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
-                    + (" Focused its existing window." if focused else " Existing window found; focus request was not confirmed."))
+            if focused:
+                application_manager.close_owned_applications(except_name=app["name"])
+                TRACKED_PROCESS_IDS.add(existing["process_id"])
+                return "Reusing and focusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
+            print("APPLICATION REUSE FAILED: existing window could not be focused; trying a fresh instance.")
 
         # Close previous Kxko-owned apps before switching. Reused owner-owned
         # instances are never in this registry and are therefore left untouched.
