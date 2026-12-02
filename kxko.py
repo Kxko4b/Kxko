@@ -710,8 +710,24 @@ def owner_message_attempts(message_id, increment=False):
     return count
 
 
+def owner_message_requires_action(messages):
+    """Detect explicit work requests so they reach the action planner, not the chat-only responder."""
+    if not messages:
+        return False
+    body = str(messages[-1][3] or "").strip().casefold()
+    if not body:
+        return False
+    task_patterns = (
+        r"^\\s*(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
+        r"\\b(?:can|could|would)\\s+you\\s+(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
+        r"\\b(?:i want you to|i'd like you to|your task is to|i need you to)\\s+(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
+        r"\\b(?:then|now)\\s+(?:please\\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\\b",
+    )
+    return any(re.search(pattern, body) for pattern in task_patterns)
+
+
 def answer_owner_messages(messages):
-    """Answer pending owner messages directly, without choosing a work action."""
+    """Answer conversational owner messages that do not request work."""
     goals = [
         {"id": row[0], "description": str(row[1])[:240], "status": row[2]}
         for row in get_goals()[:10] if row[2] == "active"
@@ -2188,10 +2204,12 @@ def autonomous_cycle(run_deadline=None):
 
     phone_messages = pending_phone_messages()
 
-    if phone_messages:
+    if phone_messages and not owner_message_requires_action(phone_messages):
         answer_owner_messages(phone_messages)
         sync_phone_outbox()
         return True
+    if phone_messages:
+        print("\\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     files = execute_action({"type": "list_files"}, budget=budget)
     goals = get_goals()
@@ -2339,10 +2357,20 @@ def autonomous_cycle(run_deadline=None):
         item for item in active_project_focus if not item.get("all_tasks_finished")
     ]
     if phone_messages:
-        context["instruction"] = (
-            "Owner message is highest priority. Choose one action that advances it. "
-            "Do not abandon an active project unless the owner asked to."
-        )
+        if owner_message_requires_action(phone_messages):
+            context["active_project_focus"] = []
+            context["instruction"] = (
+                "HIGHEST PRIORITY: the newest owner message is an explicit work request. "
+                "Treat its exact requested outcome as the active task and choose one real "
+                "action that directly advances it. This request overrides unrelated older "
+                "goals, previous decisions, and active project tasks. Do not continue the "
+                "Blender/train or any other previous project unless the newest message asks for it. "
+                "Do not merely acknowledge the request; begin the requested work now."
+            )
+        else:
+            context["instruction"] = (
+                "Owner message is highest priority. Choose one action that advances it."
+            )
     elif unfinished_focus:
         context["instruction"] = project_work_instruction(unfinished_focus)
     else:
