@@ -34,6 +34,8 @@ py .\sync_service.py --manage-agent --interval 60
 
 After that, keep the managed sync service running instead of launching `kxko.py` directly.
 
-The service checks GitHub once per minute, fetches updates, and applies only safe fast-forward updates after creating a local Git bundle backup. When a new commit is successfully pulled, it asks the managed Kxko process to stop cleanly and launches it again using the updated files. Local uncommitted changes, staged changes, and divergent branches are not overwritten automatically; those conditions are logged for manual handling.
+The service checks GitHub once per minute, fetches updates, and applies only safe fast-forward updates after creating a local Git bundle backup. When a new commit is successfully pulled, it asks the managed Kxko process to stop cleanly and launches it again using the updated files. If Kxko has already exited, the manager starts it again on the next check. Local uncommitted changes, staged changes, and divergent branches are not overwritten automatically; those conditions are logged for manual handling.
+
+The manager updates the local Python agent only. Supabase Edge Function code is deployed separately; see the OpenRouter assist deployment steps in `CONFIGURATION.md`.
 
 Keep this sync-service window running while you want automatic updates. Stop both the service and its managed agent with Ctrl+C in that window. Do not also launch a separate `kxko.py --loop` process, or two agent instances may run at once.
