@@ -1955,6 +1955,7 @@ def external_path_target(action):
 # the listed operations and fields; it cannot supply or change permission rules.
 ACTION_FIELDS = {
     "write_file": {"path", "content"},
+    "edit_file": {"path", "content"},
     "read_file": {"path"},
     "list_files": set(),
     "diary": {"content"},
@@ -2280,8 +2281,9 @@ def project_work_instruction(focus_items):
         "Use previous_evaluations and recent_actions to avoid repeating work or advice. "
         "If research has already answered a question, stop researching and make a concrete "
         "artifact or implementation step. For an existing website/diary project, prefer "
-        "creating or editing the actual local HTML/CSS/JavaScript files over repeatedly "
-        "researching drag-and-drop website builders. "
+        "creating new files with write_file and updating existing text files with edit_file. "
+        "Use read_file to inspect source, then edit_file to replace its complete content; "
+        "write_file is only for new paths and never overwrites existing files. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
@@ -2650,6 +2652,39 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             file.write(content)
         return "Successfully wrote " + str(action["path"])
 
+    if kind == "edit_file":
+        path = safe_path(action["path"], approved_path)
+        if not path.is_relative_to(WORKSPACE.resolve()):
+            raise ValueError("Editing is restricted to files inside Kxko's workspace.")
+
+        editable_extensions = {
+            ".html", ".htm", ".css", ".js", ".mjs", ".json",
+            ".md", ".txt", ".py", ".xml", ".svg", ".yml",
+            ".yaml", ".toml", ".ini", ".sql", ".csv",
+        }
+        if path.suffix.casefold() not in editable_extensions:
+            raise ValueError("This file type is not editable through edit_file.")
+        if not path.is_file():
+            return "File does not exist."
+        if path.stat().st_size > MAX_FILE_SIZE:
+            return "File exceeds editing limit."
+
+        content = action["content"]
+        if len(content.encode("utf-8")) > MAX_FILE_SIZE:
+            raise ValueError("Updated file exceeds the editing size limit.")
+
+        # Replace atomically so an interrupted write cannot leave a partial source file.
+        temporary_path = path.with_name(
+            path.name + ".kxko-tmp-" + uuid.uuid4().hex
+        )
+        try:
+            with temporary_path.open("x", encoding="utf-8", newline="") as file:
+                file.write(content)
+            os.replace(temporary_path, path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        return "Successfully updated " + str(action["path"])
+
     if kind == "read_file":
         path = safe_path(action["path"], approved_path)
 
@@ -2837,8 +2872,10 @@ You can use the computer as a workspace, not just write code or research. Discov
 Treat the tools as a broad capability set: research, coding, file work, planning, learning, creative work, app usage, and desktop navigation are all valid. Do not limit yourself to Blender, web research, or notes. The workspace listing is available in context, but list_files is available when genuinely useful. Bookkeeping actions are valid when they meaningfully support your work.
 
 AVAILABLE ACTIONS (use exact JSON fields):
-- write_file: {"type":"write_file","path":"relative/path","content":"..."}
+- write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
+- edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
 - read_file: {"type":"read_file","path":"relative/path"}
+Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
 - list_files: {"type":"list_files"}
 - diary: {"type":"diary","content":"A concise entry about meaningful work, learning, and next direction."}
 - create_goal: {"type":"create_goal","description":"..."}
@@ -2926,8 +2963,18 @@ def autonomous_cycle(run_deadline=None):
 
     files = execute_action({"type": "list_files"}, budget=budget)
     consolidate_website_projects()
-    goals = get_goals()
-    projects = link_existing_blender_projects(get_projects(), WORKSPACE)
+    # Only active records belong in the planner context. Paused, merged and
+    # superseded work remains in SQLite for history, but must not compete with
+    # the owner's currently active project.
+    goals = [
+        goal for goal in get_goals()
+        if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
+    ]
+    all_projects = link_existing_blender_projects(get_projects(), WORKSPACE)
+    projects = [
+        project for project in all_projects
+        if isinstance(project, dict) and project.get("status") == "active"
+    ]
     memory = get_memory(30)
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
@@ -2961,6 +3008,28 @@ def autonomous_cycle(run_deadline=None):
 
     recent_actions = []
     failed_actions = get_recent_failed_actions()
+    previous_file_read = None
+
+    # Keep the actual contents of the last successful file read available to
+    # the planner. The normal memory summary intentionally truncates events,
+    # which otherwise makes the model re-read the same file every cycle.
+    if previous_decisions:
+        try:
+            latest_decision = json.loads(previous_decisions[0][0])
+            latest_action = latest_decision.get("action", {})
+            if isinstance(latest_action, dict) and latest_action.get("type") == "read_file":
+                latest_result = next(
+                    (item[2] for item in memory if len(item) >= 3 and item[1] == "result"),
+                    None,
+                )
+                if isinstance(latest_result, str) and not action_result_failed(latest_result):
+                    previous_file_read = {
+                        "path": latest_action.get("path", ""),
+                        "content": latest_result[:12000],
+                        "truncated": len(latest_result) > 12000,
+                    }
+        except (ValueError, TypeError, IndexError):
+            previous_file_read = None
 
     for row in previous_decisions:
         try:
@@ -3007,6 +3076,7 @@ def autonomous_cycle(run_deadline=None):
         "recent_history": compact_memory(memory),
         "previous_evaluations": [str(row[0])[:300] for row in previous_evaluations[:3]],
         "recent_actions": recent_actions[-6:],
+        "previous_file_read": previous_file_read,
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -3332,6 +3402,22 @@ def autonomous_cycle(run_deadline=None):
         if signature in recent_actions:
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
+
+            if kind == "read_file":
+                cached_read = context.get("previous_file_read")
+                if not isinstance(cached_read, dict) or cached_read.get("path") != action.get("path"):
+                    # The prior read may have been interrupted before its result
+                    # was stored. Permit one fresh read; a successful result is
+                    # then carried forward in previous_file_read.
+                    print("REPEATED READ HAS NO CACHED RESULT; allowing one fresh read.")
+                    break
+                context["instruction"] = (
+                    "This exact file was already read successfully. Its contents are "
+                    "provided in previous_file_read. Do not repeat read_file. Use "
+                    "edit_file to make the required change to the existing text file, "
+                    "or choose a different implementation or verification action."
+                )
+                continue
 
             # A small local model can get stuck repeating browser_search even
             # after being told to choose another action. Recover deterministically
