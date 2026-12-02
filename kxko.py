@@ -749,6 +749,41 @@ def pending_phone_messages(limit=20):
         ).fetchall()
 
 
+def recent_phone_conversation(conversation_id, limit=16):
+    """Return a chronological transcript of recent owner and Kxko messages."""
+    with database_connection() as con:
+        inbound = con.execute(
+            "SELECT created_at, 'owner' AS speaker, body FROM phone_inbox "
+            "WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
+            (conversation_id, limit)
+        ).fetchall()
+        outbound = con.execute(
+            "SELECT created_at, payload FROM phone_outbox "
+            "WHERE command='message' AND sent_at IS NOT NULL ORDER BY created_at DESC LIMIT ?",
+            (limit * 3,)
+        ).fetchall()
+
+    transcript = [
+        {"time": row[0], "speaker": row[1], "text": str(row[2])[:1600]}
+        for row in inbound
+    ]
+    for created_at, payload in outbound:
+        try:
+            item = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(item, dict):
+            continue
+        if item.get("conversation_id") != conversation_id:
+            continue
+        body = item.get("body")
+        if isinstance(body, str) and body.strip():
+            transcript.append({"time": created_at, "speaker": "kxko", "text": body[:1600]})
+
+    transcript.sort(key=lambda item: item["time"])
+    return transcript[-limit:]
+
+
 def mark_phone_messages_processed(message_ids):
     if not message_ids:
         return
@@ -764,6 +799,11 @@ MESSAGE_ATTEMPT_LIMIT = 3
 ANSWER_SYSTEM = (
     'You are Kxko, an autonomous assistant on a local computer, answering your owner by phone. '
     'Answer the latest owner message directly, briefly and truthfully, in the language the owner used. '
+    'Use the recent_phone_conversation as the authoritative dialogue context. Resolve pronouns, '
+    'corrections, short follow-ups and references like "that" or "what I said" from the transcript. '
+    'If the owner corrects a misunderstanding, explicitly acknowledge the correction and update your '
+    'understanding; do not repeat the old mistaken assumption. Do not list project statuses unless asked. '
+    'Never answer a different question from the one asked. '
     'Use only the context provided. Never claim that you did work, opened something, or finished a task '
     'unless recent_activity shows it. If the owner asks you to do something, say you have noted it and '
     'have not started it yet. Return JSON with goal (short text), summary (short text) and phone_reply (your answer).'
@@ -789,8 +829,17 @@ def owner_message_attempts(message_id, increment=False):
 
 
 def owner_task_replaces_active_work(messages):
-    """Every new actionable owner message becomes the current task."""
-    return owner_message_requires_action(messages)
+    """Only an actual new instruction replaces the current goal; corrections add context."""
+    if not messages:
+        return False
+    body = re.sub(r"\\bu\\b", "you", str(messages[-1][3] or "").strip().casefold())
+    new_task_patterns = (
+        r"^\\s*(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
+        r"\\b(?:i want you to|i need you to|your task is to)\\b",
+        r"\\b(?:new task|instead,?\\s+(?:do|make|build|create|work)|forget that,?\\s+(?:do|make|build|create))\\b",
+        r"\\b(?:pause|stop)\\s+(?:what|whatever)\\s+(?:you(?:'re| are))\\s+doing\\b",
+    )
+    return any(re.search(pattern, body) for pattern in new_task_patterns)
 
 def recover_unactivated_replacement_task():
     """Recover a replacement request already acknowledged before the code fix was installed."""
@@ -860,6 +909,19 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
+    # Corrections and desktop/context updates are work-relevant even when phrased
+    # as statements rather than imperative commands.
+    contextual_patterns = (
+        r"\\b(?:you're|you are)\\s+(?:talking about|thinking of|looking at|using)\\b",
+        r"\\b(?:that's|that is|this is|it is|it's)\\s+(?:not|actually|a|an|the)\\b",
+        r"\\b(?:i mean|what i meant|to clarify|for context|just so you know|correction)\\b",
+        r"\\b(?:i have|i've got)\\s+.{0,80}\\b(?:open|opened|running|loaded)\\b",
+        r"\\b(?:i moved|i changed|i opened|i closed|i selected|i put|i loaded)\\b",
+        r"\\b(?:the model|the file|the program|the programme|blender)\\s+(?:is|has|already)\\b",
+        r"\\bdo you understand what i said\\b",
+    )
+    if any(re.search(pattern, body) for pattern in contextual_patterns):
+        return True
     task_patterns = (
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
         r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
@@ -889,6 +951,7 @@ def answer_owner_messages(messages):
                 ANSWER_SYSTEM,
                 {
                     "owner_message": body,
+                    "recent_phone_conversation": recent_phone_conversation(conversation_id),
                     "active_goals": goals,
                     "projects": projects,
                     "recent_activity": recent,
@@ -3780,6 +3843,10 @@ def autonomous_cycle(run_deadline=None):
             {"message_id": row[0], "conversation_id": row[1], "type": row[2], "text": row[3]}
             for row in owner_task_messages
         ],
+        "recent_phone_conversation": (
+            recent_phone_conversation(owner_task_messages[-1][1])
+            if owner_task_messages else []
+        ),
         "instruction": (
             "Owner messages pending. Do the next real work step for the newest message."
             if phone_messages else
@@ -3848,10 +3915,14 @@ def autonomous_cycle(run_deadline=None):
         if owner_message_requires_action(owner_task_messages):
             context["active_project_focus"] = []
             context["instruction"] = (
-                "HIGHEST PRIORITY: the newest owner message is an explicit work request. "
-                "Treat its exact requested outcome as the active task and choose one real "
-                "action that directly advances it. This request overrides unrelated older "
-                "goals, previous decisions, and active project tasks. Do not continue the "
+                "OWNER MESSAGE CONTEXT: interpret the newest message together with "
+                "recent_phone_conversation, not as an isolated command. It may be a new task, "
+                "a correction to your understanding, or a desktop/context update. Corrections "
+                "and context updates refine the existing task; they do NOT create a new goal "
+                "or replace it. A genuinely new instruction replaces the prior goal. If the "
+                "owner corrects a factual misunderstanding, acknowledge it in your reasoning "
+                "and use the corrected fact from then on. Do not repeat a disproven assumption. "
+                "Choose one action that advances the resulting current task. "
                 "Blender/train or any other previous project unless the newest message asks for it. "
                 "Do not merely acknowledge the request; begin the requested work now. "
                 "Only use action types listed in AVAILABLE ACTIONS. There is no create_roblox_game or "
