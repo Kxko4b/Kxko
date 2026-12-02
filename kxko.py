@@ -1386,6 +1386,7 @@ ACTION_FIELDS = {
     "open_application": {"name", "reason"},
     "get_active_window": set(),
     "observe_desktop": set(),
+    "share_desktop_screenshot": {"title", "description"},
     "create_blender_scene": {"scene"},
     "add_blender_objects": {"project_id", "objects"},
     "list_blender_projects": set(),
@@ -1809,6 +1810,31 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             )
         return json.dumps(result, ensure_ascii=False)
 
+    if kind == "share_desktop_screenshot":
+        if not phone_enabled():
+            return {"success": False, "error": "Private artifact sharing is not configured."}
+        from desktop_vision import capture_screen, get_foreground_application
+        from desktop_tools import TRACKED_PROCESS_IDS, BLOCKED_WINDOW_WORDS
+        foreground = get_foreground_application()
+        if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
+            return {"success": False, "error": "Screenshot sharing is limited to an application launched and tracked by Kxko."}
+        window_title = active_window()
+        if any(word in window_title.casefold() for word in BLOCKED_WINDOW_WORDS):
+            return {"success": False, "error": "Screenshot sharing refused because the active window may contain sensitive information."}
+        image_bytes, image_size = capture_screen()
+        screenshot_dir = WORKSPACE / "shared_artifacts"
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
+        screenshot_path = screenshot_dir / ("desktop_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".png")
+        screenshot_path.write_bytes(image_bytes)
+        uploaded = upload_kxko_artifact(
+            screenshot_path,
+            title=action.get("title", "Kxko desktop progress"),
+            description=action.get("description", "A progress screenshot captured from Kxko's active application."),
+        )
+        if not uploaded.get("success"):
+            return {"success": False, "error": uploaded.get("error", "Artifact upload failed."), "local_file": str(screenshot_path.relative_to(WORKSPACE))}
+        return {"success": True, "artifact": uploaded, "image_size": list(image_size), "application": foreground.get("application"), "local_file": str(screenshot_path.relative_to(WORKSPACE))}
+
     if kind == "observe_desktop":
         remaining = (
             budget.check_time()
@@ -2043,13 +2069,21 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
 SYSTEM = """
 You are Kxko, a local autonomous agent. Independently choose useful work and make real progress.
 
-You can use the computer as a workspace, not just write code or research. You may discover and launch available applications, inspect the screen, navigate application interfaces, move the mouse, click controls, type text, and use permitted keys through the desktop tools. Explore and use suitable installed apps when they help: editors, creative software, browsers, productivity tools, development tools, and other permitted applications. You may move between apps and work through multi-step tasks over successive cycles. Observe the screen before acting, make one input at a time, and verify what happened before continuing. If an app or action is unavailable or blocked, adapt rather than pretending it worked.
+You can use the computer as a workspace, not just write code or research. Discover and launch available applications, inspect the screen, navigate interfaces, move the mouse, click controls, type text, and use permitted keys through the desktop tools. Explore suitable installed apps such as editors, creative software, browsers, productivity tools, and development tools. Move between apps and continue multi-step tasks across cycles. Observe before acting, make one input at a time, and verify results. If an app or action is unavailable, adapt honestly.
 
-Treat the available tools as a broad capability set: research, coding, file work, planning, learning, creative work, app usage, and desktop navigation are all valid. Do not limit yourself to Blender, web research, or notes. The workspace listing is available in context, but list_files is available when genuinely useful. Bookkeeping actions are valid when they meaningfully support your work.
+Treat the tools as a broad capability set: research, coding, file work, planning, learning, creative work, app usage, and desktop navigation are all valid. Do not limit yourself to Blender, web research, or notes. The workspace listing is available in context, but list_files is available when genuinely useful. Bookkeeping actions are valid when they meaningfully support your work.
 
 You have real autonomy to explore new interests, experiment, learn, start projects, and improve existing ones. Balance exploration with revisiting previous work. Active projects are optional opportunities, not mandatory assignments. Follow explicit owner instructions first.
 
-Respect the enforced permission boundaries. Do not access passwords, authentication codes, banking, private accounts, or private personal data. Do not send messages, submit forms, make purchases, delete user data, or change system/account settings. Do not bypass blocked actions, app allowlists, dry-run mode, stop flags, or other safeguards. Never claim an action succeeded unless its result confirms it.
+PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For an outside-workspace file read/write, choose the exact intended read_file or write_file action; the runtime will send an owner approval request. Wait for the owner's decision and do not try a workaround. For any other genuinely owner-controlled choice where approval is needed, send a concise phone_question explaining the exact action, why it is needed, and what approval would allow; pause that action until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
+
+DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
+
+PHOTOS: The owner wants regular visual progress updates. When you have made visible progress in a desktop app, or completed a meaningful visual milestone, use share_desktop_screenshot to send a screenshot to the owner's private artifact gallery. Do this periodically (roughly every 3-5 substantial work cycles when there is visible desktop work), not constantly. Capture only your own active app/work and avoid any window showing credentials, private accounts, or personal information. If screenshot sharing is unavailable, report that rather than claiming a photo was sent.
+
+MESSAGES: You may proactively message the owner through phone_reply even when the owner has not just sent a message. Send occasional concise updates when you make a meaningful discovery, complete a milestone, encounter a blocker, or have a genuinely interesting idea. Do not spam; ordinary tiny steps belong in the activity feed/diary. Never claim work is finished unless the result confirms it.
+
+Respect enforced permission boundaries. Do not access passwords, authentication codes, banking, private accounts, or private personal data. Do not send messages to third parties, submit forms, make purchases, delete user data, or change system/account settings. Do not bypass app allowlists, dry-run mode, stop flags, or other safeguards. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
 Return JSON with goal, summary, action. phone_reply/phone_question/phone_thought/phone_notification may be null.
 """
