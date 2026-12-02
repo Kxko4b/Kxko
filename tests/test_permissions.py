@@ -414,6 +414,61 @@ class ExistingFeatureTests(unittest.TestCase):
             self.assertEqual(kxko.execute_action({"type": "get_active_window"}), "Notes - Editor")
 
 
+    def test_screenshot_targets_the_selected_reused_app_window_not_the_foreground(self):
+        selected = {
+            "hwnd": 555,
+            "process_id": 1234,
+            "window_title": "Koploper model - Blender",
+            "executable": "blender.exe",
+        }
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(kxko, "WORKSPACE", Path(temp)), \
+             patch.object(kxko, "phone_enabled", return_value=True), \
+             patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "LAST_KXKO_APP_NAME", "Blender 5.1"), \
+             patch("desktop_tools.STOP_FLAG", Path(temp) / "desktop_stop.flag"), \
+             patch.object(kxko.application_manager, "find_running_application", return_value=selected) as find_app, \
+             patch.object(kxko.desktop_vision, "capture_screen", return_value=(b"png", (640, 480))) as capture, \
+             patch.object(kxko, "upload_kxko_artifact", return_value={"success": True, "id": "artifact-1"}), \
+             patch.object(kxko, "queue_phone_notification"), \
+             patch.object(kxko, "sync_phone_outbox"):
+            result = kxko.execute_action({
+                "type": "share_desktop_screenshot",
+                "title": "Progress",
+                "description": "Current work",
+            })
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["application"], "blender.exe")
+        self.assertEqual(result["window_title"], "Koploper model - Blender")
+        find_app.assert_called_once_with("Blender 5.1")
+        capture.assert_called_once_with(window_handle=555)
+
+    def test_reusing_an_existing_app_remembers_it_as_screenshot_target(self):
+        apps = {"editor": {"name": "Editor", "path": "editor.lnk"}}
+        existing = {
+            "hwnd": 321,
+            "process_id": 654,
+            "window_title": "Notes - Editor",
+            "executable": "editor.exe",
+        }
+        tracked = set()
+        with patch.object(kxko, "discover_applications", return_value=apps), \
+             patch.object(kxko.application_manager, "find_running_application", return_value=existing), \
+             patch.object(kxko.application_manager, "focus_application", return_value=True), \
+             patch.object(kxko.application_manager, "close_owned_applications"), \
+             patch.object(kxko, "TRACKED_PROCESS_IDS", tracked), \
+             patch.object(kxko, "LAST_KXKO_APP_NAME", None):
+            result = kxko.execute_action({
+                "type": "open_application",
+                "name": "Editor",
+                "reason": "Continue editing",
+            })
+            self.assertIn("Reusing and focusing", result)
+            self.assertEqual(kxko.LAST_KXKO_APP_NAME, "Editor")
+            self.assertIn(654, tracked)
+
+
 if __name__ == "__main__":
     unittest.main()
 
