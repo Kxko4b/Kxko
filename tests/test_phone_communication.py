@@ -62,6 +62,25 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertEqual(self.phone.sent[0][0], "message")
         self.assertIn("stopped autonomous work", self.phone.sent[0][1]["body"])
 
+    def test_approved_local_browser_open_runs_exact_url_once(self):
+        from types import SimpleNamespace
+        action = {"type": "browser_open", "url": "http://127.0.0.1:56986/"}
+        self.phone.permission = {
+            "claimed": True,
+            "action": action,
+            "action_hash": kxko.action_failure_signature(action),
+        }
+        request = {"id": "local-browser-approval-1", "status": "approved"}
+        budget = SimpleNamespace(begin_selected_action=lambda: None)
+
+        with patch.object(kxko.webbrowser, "open", return_value=True) as open_browser:
+            result = kxko.run_approved_phone_action([request], budget)
+
+        self.assertTrue(result)
+        self.assertEqual(self.phone.claimed, ["local-browser-approval-1"])
+        open_browser.assert_called_once_with(action["url"], new=2, autoraise=True)
+        self.assertTrue(any(command == "activity" for command, _ in self.phone.sent))
+
     def test_physical_input_watcher_remains_disabled(self):
         pause_file = Path(self.temp.name) / "owner_pause.flag"
         watcher = __import__("threading").Event()
