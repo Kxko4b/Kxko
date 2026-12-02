@@ -1,5 +1,8 @@
 import json
 import sqlite3
+import socket
+import sys
+import webbrowser
 import urllib.request
 import urllib.error
 import argparse
@@ -1956,6 +1959,7 @@ def external_path_target(action):
 ACTION_FIELDS = {
     "write_file": {"path", "content"},
     "edit_file": {"path", "content"},
+    "preview_website": set(),
     "read_file": {"path"},
     "list_files": set(),
     "diary": {"content"},
@@ -2685,6 +2689,111 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             temporary_path.unlink(missing_ok=True)
         return "Successfully updated " + str(action["path"])
 
+    if kind == "preview_website":
+        website_index = (WORKSPACE / "index.html").resolve()
+        workspace_root = WORKSPACE.resolve()
+        if not website_index.is_relative_to(workspace_root) or not website_index.is_file():
+            return {"success": False, "error": "Workspace index.html does not exist."}
+
+        state_path = DB.parent / "website_preview.json"
+        log_path = DB.parent / "website_preview.log"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+
+        def website_is_served(port):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open("http://127.0.0.1:" + str(port) + "/", timeout=1.5) as response:
+                    page = response.read(50000).lower()
+                    return response.status == 200 and b"<html" in page
+            except Exception:
+                return False
+
+        preview_port = None
+        server_pid = None
+        if state_path.is_file():
+            try:
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                stored_port = state.get("port")
+                stored_pid = state.get("pid")
+                if (
+                    isinstance(stored_port, int) and 1024 <= stored_port <= 65535
+                    and isinstance(stored_pid, int) and stored_pid > 0
+                ):
+                    os.kill(stored_pid, 0)
+                    if website_is_served(stored_port):
+                        preview_port = stored_port
+                        server_pid = stored_pid
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
+
+        if preview_port is None:
+            # Ask the OS for an unused local port. The server is bound strictly
+            # to loopback; it is not exposed to the LAN or the public internet.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as port_socket:
+                port_socket.bind(("127.0.0.1", 0))
+                preview_port = int(port_socket.getsockname()[1])
+
+            command = [
+                sys.executable, "-m", "http.server", str(preview_port),
+                "--bind", "127.0.0.1", "--directory", str(workspace_root),
+            ]
+            creation_flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            with log_path.open("a", encoding="utf-8") as server_log:
+                server_process = subprocess.Popen(
+                    command,
+                    cwd=str(ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=server_log,
+                    stderr=subprocess.STDOUT,
+                    close_fds=True,
+                    creationflags=creation_flags,
+                )
+            server_pid = server_process.pid
+
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and not website_is_served(preview_port):
+                if server_process.poll() is not None:
+                    return {
+                        "success": False,
+                        "error": "The local preview server exited before it became ready. See memory/website_preview.log.",
+                    }
+                time.sleep(0.2)
+            if not website_is_served(preview_port):
+                try:
+                    server_process.terminate()
+                    server_process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                return {
+                    "success": False,
+                    "error": "The local preview server did not respond within six seconds.",
+                }
+
+            state_path.write_text(
+                json.dumps({
+                    "pid": server_pid,
+                    "port": preview_port,
+                    "url": "http://127.0.0.1:" + str(preview_port) + "/",
+                    "started_at": now(),
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+        preview_url = "http://127.0.0.1:" + str(preview_port) + "/"
+        browser_opened = bool(webbrowser.open(preview_url, new=2, autoraise=True))
+        return {
+            "success": True,
+            "url": preview_url,
+            "server_pid": server_pid,
+            "server_status": "already_running" if state_path.is_file() and preview_port == state.get("port") if 'state' in locals() else "started",
+            "browser_open_requested": browser_opened,
+            "binding": "127.0.0.1 only",
+        }
+
     if kind == "read_file":
         path = safe_path(action["path"], approved_path)
 
@@ -2874,6 +2983,7 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 AVAILABLE ACTIONS (use exact JSON fields):
 - write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
 - edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
+- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and open it in the default browser; no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
 - list_files: {"type":"list_files"}
