@@ -1585,10 +1585,10 @@ class AIProvider:
                 failures.append(provider + ": unsupported provider")
                 continue
             selected_model = (
-                self.decision_model if provider in ("ollama_decision", "openrouter_decision") else
+                self.decision_model if provider == "ollama_decision" else
                 self.coding_model if provider == "ollama_coder" else
                 self.model if provider == "ollama" else
-                self.openrouter_assist_model if provider in ("openrouter_assist", "openrouter_decision") else
+                "supabase_gateway" if provider in ("openrouter_assist", "openrouter_decision") else
                 self.openai_model if provider == "openai" else
                 self.anthropic_model if provider == "anthropic" else
                 "unknown"
@@ -1605,10 +1605,10 @@ class AIProvider:
                         self.model if provider == "ollama" else
                         self.coding_model if provider == "ollama_coder" else
                         self.decision_model if provider == "ollama_decision" else
-                        self.decision_model if provider == "openrouter_decision" else
+                        "supabase_gateway" if provider in ("openrouter_assist", "openrouter_decision") else
                         self.openai_model if provider == "openai" else
                         self.anthropic_model if provider == "anthropic" else
-                        self.openrouter_assist_model
+                        "unknown"
                     )
                 })
                 if provider.startswith("ollama"):
