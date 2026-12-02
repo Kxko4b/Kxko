@@ -832,15 +832,25 @@ def run_approved_phone_action(permissions, budget):
             validate_action(action)
             authorized_path = external_path_target(action)
             approved_launch = action.get("type") == "launch_program"
-            if authorized_path is None and not approved_launch:
-                raise ValueError("This permission is not for an eligible one-time action.")
-            budget.begin_selected_action()
-            result = execute_action(
-                action, budget=budget,
-                approved_path=str(authorized_path) if authorized_path is not None else None,
-                approved_permission=approved_launch,
-            )
-            outcome = "failed" if action_result_failed(result) else "succeeded"
+            approved_interaction = action.get("type") == "external_interaction"
+            if approved_interaction:
+                result = (
+                    "OWNER APPROVED ONCE: " + json.dumps(action, ensure_ascii=False)
+                    + ". This approval is limited to this exact account creation or exact message. "
+                    + "Carry it out once, then record the result. Do not reuse it."
+                )
+                remember("permission_granted_once", result)
+                outcome = "succeeded"
+            else:
+                if authorized_path is None and not approved_launch:
+                    raise ValueError("This permission is not for an eligible one-time action.")
+                budget.begin_selected_action()
+                result = execute_action(
+                    action, budget=budget,
+                    approved_path=str(authorized_path) if authorized_path is not None else None,
+                    approved_permission=approved_launch,
+                )
+                outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
             result = "Action failed: " + str(error)
             outcome = "failed"
@@ -1396,6 +1406,7 @@ ACTION_FIELDS = {
     "observe_desktop": set(),
     "share_desktop_screenshot": {"title", "description"},
     "request_permission": {"action", "summary", "reason"},
+    "external_interaction": {"kind", "service", "recipient", "message", "purpose"},
     "create_blender_scene": {"scene"},
     "add_blender_objects": {"project_id", "objects"},
     "list_blender_projects": set(),
@@ -1604,7 +1615,7 @@ def validate_action(action):
             raise ValueError("Field '" + coord + "' must be an integer.")
     for field in expected - {"type", "id", "x", "y"}:
         value = action[field]
-        if field in {"scene", "objects", "tasks", "task_id", "project_db_id"}:
+        if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action"}:
             continue
         if not isinstance(value, str):
             raise ValueError("Field '" + field + "' must be a string.")
@@ -1629,6 +1640,14 @@ def validate_action(action):
             raise ValueError(
                 "Field '" + integer_field + "' must be a positive integer."
             )
+
+    if kind == "external_interaction":
+        if action["kind"] not in {"create_account", "contact_person"}:
+            raise ValueError("External interaction kind must be create_account or contact_person.")
+        if action["kind"] == "create_account" and action["recipient"] != "Kxko":
+            raise ValueError("Kxko may create only its own clearly identified account.")
+        if action["kind"] == "contact_person" and (not action["recipient"].strip() or not action["message"].strip()):
+            raise ValueError("A specific recipient and exact message are required for contact approval.")
 
     if kind == "create_project_plan":
         tasks = action["tasks"]
@@ -2114,13 +2133,19 @@ AVAILABLE ACTIONS (use exact JSON fields):
 - get_active_window: {"type":"get_active_window"}
 - observe_desktop: {"type":"observe_desktop"}
 - share_desktop_screenshot: {"type":"share_desktop_screenshot","title":"Progress update","description":"What this screenshot shows"}
-- request_permission: {"type":"request_permission","action":{"type":"launch_program","name":"Program name","reason":"why"},"summary":"What needs approval","reason":"Why it is needed"}
+- request_permission: {"type":"request_permission","action":{"type":"external_interaction","kind":"create_account","service":"Service name","recipient":"Kxko","message":"Proposed Kxko identity and required account details","purpose":"Why the account is useful"},"summary":"Create a Kxko account on this service","reason":"Why it is needed"} (for messages use kind="contact_person", exact recipient and exact message)
 - Desktop input actions are also available: move_mouse {"type":"move_mouse","x":100,"y":200}; click {"type":"click","x":100,"y":200,"button":"left"}; type_text {"type":"type_text","text":"..."}; press_key {"type":"press_key","key":"enter"}; launch_program {"type":"launch_program","name":"Program name","reason":"why"}.
 
 
 You have real autonomy to explore new interests, experiment, learn, start projects, and improve existing ones. Balance exploration with revisiting previous work. Active projects are optional opportunities, not mandatory assignments. Follow explicit owner instructions first.
 
-PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For launching an installed app that is not on the configured allowlist, choose request_permission with the exact launch_program action and a clear reason; the owner can approve that exact launch once. If desktop.dry_run is enabled, explain that the owner must disable dry-run in config.json; do not request approval as though it would override dry-run. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. For other genuinely owner-controlled choices, send a concise phone_question explaining the exact action and why it is needed; pause until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
+PERMISSIONS AND PRIVACY: You may use the owner's computer and installed apps for your work. Do not access, sign into, or use the owner's personal accounts, email, social profiles, payment accounts, or credentials. Do not disclose, upload, or share the owner's personal information or private files. Do not use personal details found on the computer to create accounts or fill forms.
+
+ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but BEFORE creating it, request one-time owner approval with an external_interaction action specifying kind="create_account", service, recipient="Kxko", message describing the proposed account identity/required fields, and purpose. Use only a clearly disclosed Kxko identity; never impersonate a human or the owner. Do not bypass age limits, identity checks, service rules, or terms. If a service requires the owner's personal details, an owner's account, payment, or a human identity that Kxko cannot truthfully provide, stop and explain.
+
+REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
+
+Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -2128,7 +2153,7 @@ PHOTOS: The owner wants regular visual progress updates. When you have made visi
 
 MESSAGES: You may proactively message the owner through phone_reply even when the owner has not just sent a message. Send occasional concise updates when you make a meaningful discovery, complete a milestone, encounter a blocker, or have a genuinely interesting idea. Do not spam; ordinary tiny steps belong in the activity feed/diary. Never claim work is finished unless the result confirms it.
 
-Respect enforced permission boundaries. Do not access passwords, authentication codes, banking, private accounts, or private personal data. Do not send messages to third parties, submit forms, make purchases, delete user data, or change system/account settings. Do not bypass dry-run mode, stop flags, or other safeguards. An app outside the allowlist may be launched only through the exact one-time owner approval workflow. Never claim an action succeeded unless its result confirms it.
+Respect privacy and the exact one-time approval rules above. Do not use the owner’s accounts or reveal the owner’s personal information. You may otherwise use the computer and apps to pursue useful work, while respecting the stop flag, technical safeguards, laws, age limits, and service terms. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
 Return JSON with goal, summary, action. phone_reply/phone_question/phone_thought/phone_notification may be null.
 """
@@ -2457,9 +2482,24 @@ def autonomous_cycle(run_deadline=None):
             except (ValueError, TypeError) as error:
                 context["instruction"] = "The requested action is invalid: " + str(error)[:200]
                 continue
-            if requested_action.get("type") != "launch_program":
-                context["instruction"] = "One-time permission requests currently support launching an installed program only. Outside-workspace file actions already trigger their own approval request."
+            permission_kind = requested_action.get("type")
+            if permission_kind not in {"launch_program", "external_interaction"}:
+                context["instruction"] = "One-time permission requests support app launches, Kxko account creation, and exact messages to real people. Outside-workspace file actions already trigger their own approval request."
                 continue
+            if permission_kind == "external_interaction":
+                try:
+                    validate_action(requested_action)
+                except (ValueError, TypeError) as error:
+                    context["instruction"] = "The external interaction request is invalid: " + str(error)[:200]
+                    continue
+                if requested_action["kind"] == "create_account":
+                    if not requested_action["service"].strip():
+                        context["instruction"] = "Specify the exact service before requesting account-creation permission."
+                        continue
+                elif requested_action["kind"] == "contact_person":
+                    if not requested_action["recipient"].strip() or not requested_action["message"].strip():
+                        context["instruction"] = "Specify the exact recipient and message before requesting permission to contact someone."
+                        continue
             if not phone_enabled():
                 context["instruction"] = "Owner approval is unavailable because the phone bridge is not configured."
                 continue
