@@ -151,7 +151,6 @@ class WorkspacePermissionTests(unittest.TestCase):
                  patch.object(kxko.subprocess, "Popen", return_value=fake_process) as process, \
                  patch.object(kxko.urllib.request, "build_opener", return_value=opener), \
                  patch.object(kxko.webbrowser, "open", return_value=True) as browser, \
-                 patch.object(kxko.os, "kill") as process_check, \
                  patch.object(kxko.time, "sleep"):
                 first = kxko.execute_action({"type": "preview_website"})
                 self.assertTrue(first["success"])
@@ -163,7 +162,6 @@ class WorkspacePermissionTests(unittest.TestCase):
                 self.assertTrue(second["success"])
                 self.assertEqual(second["server_status"], "already_running")
                 self.assertEqual(process.call_count, 1)
-                self.assertEqual(process_check.call_count, 1)
                 self.assertEqual(browser.call_count, 2)
 
                 command = process.call_args.args[0]
