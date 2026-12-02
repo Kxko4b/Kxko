@@ -418,13 +418,12 @@ class ExistingFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             state_file = Path(temp) / "memory" / "current_work_app.json"
             with patch.object(kxko, "CURRENT_WORK_APP_FILE", state_file), \
-                 patch.object(kxko, "CURRENT_WORK_APP_NAME", None), \\\n             patch.object(kxko, "CURRENT_WORK_APP_FILE", Path(temp) / "current_work_app.json"):
+                 patch.object(kxko, "CURRENT_WORK_APP_NAME", None):
                 self.assertTrue(kxko.save_current_work_app("Blender 5.1"))
                 self.assertEqual(kxko.CURRENT_WORK_APP_NAME, "Blender 5.1")
                 kxko.CURRENT_WORK_APP_NAME = None
                 self.assertEqual(kxko.load_current_work_app(), "Blender 5.1")
                 self.assertTrue(state_file.is_file())
-
     def test_screenshot_targets_the_selected_reused_app_window_not_the_foreground(self):
         selected = {
             "hwnd": 555,
@@ -464,12 +463,13 @@ class ExistingFeatureTests(unittest.TestCase):
             "executable": "editor.exe",
         }
         tracked = set()
-        with patch.object(kxko, "discover_applications", return_value=apps), \
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(kxko, "discover_applications", return_value=apps), \
              patch.object(kxko.application_manager, "find_running_application", return_value=existing), \
              patch.object(kxko.application_manager, "focus_application", return_value=True), \
              patch.object(kxko.application_manager, "close_owned_applications"), \
              patch.object(kxko, "TRACKED_PROCESS_IDS", tracked), \
-             patch.object(kxko, "CURRENT_WORK_APP_NAME", None), \\
+             patch.object(kxko, "CURRENT_WORK_APP_NAME", None), \
              patch.object(kxko, "CURRENT_WORK_APP_FILE", Path(temp) / "current_work_app.json"):
             result = kxko.execute_action({
                 "type": "open_application",
@@ -479,7 +479,6 @@ class ExistingFeatureTests(unittest.TestCase):
             self.assertIn("Reusing and focusing", result)
             self.assertEqual(kxko.CURRENT_WORK_APP_NAME, "Editor")
             self.assertIn(654, tracked)
-
 
 if __name__ == "__main__":
     unittest.main()
