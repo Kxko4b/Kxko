@@ -1790,7 +1790,10 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         "list_blender_projects", "browser_search",
     } or (
         action_type == "open_application"
-        and "roblox" in str(action.get("name", "")).casefold()
+        and (
+            "roblox" in str(action.get("name", "")).casefold()
+            or "blender" in str(action.get("name", "")).casefold()
+        )
     )
 
     if not stale_or_looping_action:
