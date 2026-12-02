@@ -165,8 +165,11 @@ class WorkspacePermissionTests(unittest.TestCase):
                 second = kxko.execute_action({"type": "preview_website"})
                 self.assertTrue(second["success"])
                 self.assertEqual(second["server_status"], "already_running")
+                self.assertFalse(first["browser_open_requested"])
+                self.assertFalse(second["browser_open_requested"])
+                self.assertIn("one-time owner approval", first["next_step"])
                 self.assertEqual(process.call_count, 1)
-                self.assertEqual(browser.call_count, 2)
+                browser.assert_not_called()
 
                 command = process.call_args.args[0]
                 self.assertIn("--bind", command)
