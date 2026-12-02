@@ -1,5 +1,8 @@
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import kxko
@@ -107,6 +110,24 @@ class AIProviderRoutingTests(unittest.TestCase):
                     "system", {"task": "Implement a complex feature"},
                     required_fields=("goal", "summary")
                 )
+
+    def test_existing_default_provider_orders_migrate_to_openrouter(self):
+        old_fallback = {
+            "provider_order": ["ollama", "openai", "anthropic"],
+            "complex_task_provider_order": ["openai", "anthropic", "ollama"],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config_path.write_text(
+                json.dumps({"ai_fallback": old_fallback}),
+                encoding="utf-8"
+            )
+            loaded = kxko.load_config(config_path)
+        self.assertEqual(loaded["ai_fallback"]["provider_order"], ["ollama"])
+        self.assertEqual(
+            loaded["ai_fallback"]["complex_task_provider_order"],
+            ["openrouter_assist", "ollama"]
+        )
 
     def test_disabled_fallback_uses_only_primary_provider(self):
         config = self.config()
