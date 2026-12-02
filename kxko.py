@@ -897,8 +897,7 @@ def answer_owner_messages(messages):
             text = reply.get("phone_reply")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("The answer was empty.")
-            answer = redact_sensitive(text).strip()[:4000]
-            if not answer:
+            answer = redact_sensitive(text).strip()[:4000]            if not answer:
                 raise ValueError("The answer was empty after redaction.")        except Exception as error:            attempts = owner_message_attempts(message_id, increment=True)
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
@@ -1164,7 +1163,7 @@ class AIProvider:
         self.provider = config["provider"]
         self.model = config["model"]
         self.coding_model = config.get("coding_model", "mimo-v2.6")
-        self.decision_model = config.get("decision_model", "autotrust-jev")
+        self.decision_model = config.get("decision_model", "openrouter/free")
         self.endpoint = config["endpoint"].rstrip("/")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 1200)
@@ -1797,8 +1796,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     )
     # Listing installed applications is only a discovery step. For this explicit
     # owner task, the activity log already confirmed the exact Start Menu name.
-    # Do not let a small model spend another cycle repeating the inventory.
-    if action_type == "list_applications":        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
+    # Do not let a small model spend another cycle repeating the inventory.    if action_type == "list_applications":        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
             "type": "open_application",
             "name": "Roblox Studio",
             "reason": "to research Roblox game design and begin building the owner's requested game",
@@ -2697,8 +2695,7 @@ def autonomous_cycle(run_deadline=None):
         memory = [
             item for item in memory
             if item[1] not in {"decision", "evaluation", "result", "action_failure", "blocked_action"}
-        ]    disabled_categories = memory_settings()["disabled_categories"]
-    with database_connection() as con:
+        ]    disabled_categories = memory_settings()["disabled_categories"]    with database_connection() as con:
         if owner_task_active or "decision" in disabled_categories:
             previous_decisions = []
         else:
@@ -3563,5 +3560,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
