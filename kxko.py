@@ -70,6 +70,7 @@ DEFAULT_CONFIG = {
         "local_timeout_seconds": 120,
         "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
+        "complex_task_provider_order": ["openai", "anthropic", "ollama"],
     },
     "cycle_interval": 30,
     "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
@@ -1099,7 +1100,21 @@ def action_failure_signature(action):
 # ---------------- AI PROVIDER ----------------
 
 class AIProvider:
-    """Local-first provider router with OpenAI and Anthropic API fallbacks."""
+    """Routes routine work locally and demanding work to cloud reasoning models."""
+
+    COMPLEX_TASK_PATTERNS = (
+        r"\b(code|coding|programming|debug|debugging|refactor|software|implement|implementation|architecture|api|database|sql|build an app|build a website|develop|deployment|blender|3d model|3d modeling|3d modelling|modeling|modelling|mesh|rigging|roblox studio|game development|complex research|technical design)\b",
+    )
+
+    def _is_complex_task(self, system, user):
+        """Detect substantive engineering/3D work from the current model input."""
+        try:
+            payload = json.dumps(user, ensure_ascii=False, default=str)
+        except Exception:
+            payload = str(user)
+        haystack = (str(system) + " " + payload).lower()
+        return any(re.search(pattern, haystack, re.IGNORECASE)
+                   for pattern in self.COMPLEX_TASK_PATTERNS)
 
     def __init__(self, config):
         self.config = config
@@ -1117,6 +1132,9 @@ class AIProvider:
         self.local_timeout = fallback.get("local_timeout_seconds", 120)
         self.openai_model = fallback.get("openai_model", "gpt-6.2-sol")
         self.anthropic_model = fallback.get("anthropic_model", "claude-sonnet-4-6")
+        self.complex_task_provider_order = fallback.get(
+            "complex_task_provider_order", ["openai", "anthropic", "ollama"]
+        )
 
     def _response_schema(self, required_fields):
         properties = {}
@@ -1286,7 +1304,14 @@ class AIProvider:
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
         }
-        order = self.provider_order if self.fallback_enabled else [self.provider]
+        if not self.fallback_enabled:
+            order = [self.provider]
+        elif self._is_complex_task(system, user):
+            # For engineering and 3D work, prefer cloud reasoning models.
+            # Ollama remains the final fallback if both cloud providers fail.
+            order = self.complex_task_provider_order
+        else:
+            order = self.provider_order
         failures = []
         for provider in order:
             handler = handlers.get(provider)
