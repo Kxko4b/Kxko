@@ -49,7 +49,7 @@ Deno.serve(async (req) => {
   ).split(",").map((item) => item.trim()).filter(Boolean);
   // complex_work is the agent's supported route and cannot be disabled by an
   // older allowlist secret that predates this integration.
-  const allowed = new Set(["complex_work", ...configuredTasks]);
+  const allowed = new Set(["complex_work", "decision_eval", ...configuredTasks]);
 
   if (!allowed.has(task)) return json(403, { error: "task not allowed" });
   if (!prompt.trim()) return json(400, { error: "prompt missing" });
@@ -65,7 +65,9 @@ Deno.serve(async (req) => {
   const apiKey = Deno.env.get("OPENROUTER_API_KEY") ?? "";
   if (!apiKey) return json(503, { error: "OpenRouter key not configured" });
 
-  const model = setting("AI_ASSIST_MODEL", "openrouter/free");
+  const model = task === "decision_eval"
+    ? setting("AI_DECISION_MODEL", "openrouter/free")
+    : setting("AI_ASSIST_MODEL", "openrouter/free");
   let upstream: Response;
   try {
     upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
