@@ -5,8 +5,11 @@ Kxko-owned and are never closed automatically. Kxko-owned windows receive
 WM_CLOSE only; the OS/application can still prompt to save unsaved work.
 """
 import ctypes
+import csv
+import io
 import json
 import os
+import subprocess
 from ctypes import wintypes
 from pathlib import Path
 
@@ -77,12 +80,33 @@ def find_running_application(requested):
         title_key = _compact(window["window_title"])
         if exe_key == key or title_key == key or key in title_key:
             candidates.append(window)
-    if not candidates:
-        return None
-    # Prefer an exact executable match, then the most recently foregrounded
-    # matching window (EnumWindows order is top-to-bottom z-order).
-    candidates.sort(key=lambda item: 0 if _compact(os.path.splitext(item["executable"])[0]) == key else 1)
-    return candidates[0]
+    if candidates:
+        # Prefer an exact executable match, then the topmost matching window.
+        candidates.sort(key=lambda item: 0 if _compact(os.path.splitext(item["executable"])[0]) == key else 1)
+        return candidates[0]
+
+    # Also detect a process that is still starting and has not created a
+    # visible window yet. This is especially important for slow app startups:
+    # never spawn another Blender while the first process is still alive.
+    if os.name == "nt":
+        try:
+            output = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=5, check=True,
+            ).stdout
+            for row in csv.reader(io.StringIO(output)):
+                if len(row) >= 2 and _compact(os.path.splitext(row[0])[0]) == key:
+                    try:
+                        pid = int(row[1].replace(",", ""))
+                    except ValueError:
+                        continue
+                    return {
+                        "hwnd": None, "process_id": pid, "window_title": "",
+                        "executable": row[0],
+                    }
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
 
 
 def focus_application(process_id):
