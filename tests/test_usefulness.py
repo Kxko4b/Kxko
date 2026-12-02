@@ -22,6 +22,17 @@ class UsefulnessFixesTests(unittest.TestCase):
         self.assertEqual(action["name"], "Roblox game development")
         self.assertEqual(len(action["tasks"]), 4)
 
+    def test_roblox_owner_task_launches_studio_instead_of_listing_apps(self):
+        message = [(7, "conversation", "message",
+                    "Stop the Blender project. It is no longer my active task. Research how to make a good Roblox game, then start building one in Roblox Studio. Make this the highest-priority active goal.")]
+        decision = {"summary": "retry"}
+        action = kxko.apply_owner_task_action_fallback(
+            {"type": "list_applications"},
+            decision, True, message, [],
+        )
+        self.assertEqual(action["type"], "open_application")
+        self.assertEqual(action["name"], "Roblox Studio")
+
     def test_roblox_owner_task_moves_to_desktop_observation_after_plan_exists(self):
         message = [(7, "conversation", "message",
                     "Stop the Blender project. It is no longer my active task. Research how to make a good Roblox game, then start building one in Roblox Studio. Make this the highest-priority active goal.")]
