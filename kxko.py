@@ -126,9 +126,11 @@ def load_config(path=None):
 
     config = dict(DEFAULT_CONFIG)
     config.update(stored)
-    # Replace the previous bundled default without overriding a deliberately chosen model.
-    if stored.get("model") == "qwen2.5:3b":
-        config["model"] = "deepseek-r1"
+    # Use the previously installed lightweight model on this low-power machine.
+    # deepseek-r1 was repeatedly timing out on the owner's 4-core / 16 GB PC.
+    # qwen2.5:3b was the known working local model before that default changed.
+    if stored.get("model") in ("qwen2.5:3b", "deepseek-r1"):
+        config["model"] = "qwen2.5:3b"
     config.setdefault("coding_model", "mimo-v2.6")
     config.setdefault("decision_model", "openrouter/free")
     if stored.get("decision_model") == "autotrust-jev":
