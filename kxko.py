@@ -1799,7 +1799,10 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     )
     # Listing installed applications is only a discovery step. For this explicit
     # owner task, the activity log already confirmed the exact Start Menu name.
-    # Do not let a small model spend another cycle repeating the inventory.    if action_type == "list_applications":        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
+    # Do not let a small model spend another cycle repeating the inventory.
+    if action_type == "list_applications":
+        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."
+        return {
             "type": "open_application",
             "name": "Roblox Studio",
             "reason": "to research Roblox game design and begin building the owner's requested game",
