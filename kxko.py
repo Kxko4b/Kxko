@@ -2432,7 +2432,7 @@ def autonomous_cycle(run_deadline=None):
                 context["instruction"] = "Owner approval is unavailable because the phone bridge is not configured."
                 continue
             reason = redact_sensitive(str(action.get("reason", "")))[:1000]
-            summary_text = redact_sensitive(str(action.get("summary", "Launch an installed application once."))[:200]
+            summary_text = redact_sensitive(str(action.get("summary", "Launch an installed application once.")))[:200]
             action_hash = action_failure_signature(requested_action)
             queue_phone_command(
                 "permission_request",
