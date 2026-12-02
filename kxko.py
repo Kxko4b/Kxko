@@ -63,6 +63,13 @@ DEFAULT_CONFIG = {
     "endpoint": "http://localhost:11434",
     "temperature": 0.7,
     "max_tokens": 1200,
+    "ai_fallback": {
+        "enabled": True,
+        "provider_order": ["ollama", "openai", "anthropic"],
+        "timeout_seconds": 45,
+        "openai_model": "gpt-6.2-sol",
+        "anthropic_model": "claude-sonnet-4-6",
+    },
     "cycle_interval": 30,
     "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
     "memory": dict(DEFAULT_MEMORY_SETTINGS),
@@ -124,6 +131,29 @@ def load_config(path=None):
         merged = dict(defaults)
         merged.update(saved_section)
         config[section] = merged
+
+    ai_fallback = stored.get("ai_fallback", {})
+    if not isinstance(ai_fallback, dict):
+        raise ValueError("ai_fallback must be a JSON object.")
+    fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
+    config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
+    if type(config["ai_fallback"].get("enabled")) is not bool:
+        raise ValueError("ai_fallback.enabled must be a boolean.")
+    provider_order = config["ai_fallback"].get("provider_order")
+    if (
+        not isinstance(provider_order, list) or not provider_order
+        or len(provider_order) > 3
+        or any(provider not in ("ollama", "openai", "anthropic") for provider in provider_order)
+        or len(set(provider_order)) != len(provider_order)
+    ):
+        raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
+    timeout_seconds = config["ai_fallback"].get("timeout_seconds")
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 5 <= timeout_seconds <= 180:
+        raise ValueError("ai_fallback.timeout_seconds must be between 5 and 180.")
+    for model_key in ("openai_model", "anthropic_model"):
+        model_name = config["ai_fallback"].get(model_key)
+        if not isinstance(model_name, str) or not model_name.strip() or len(model_name) > 200:
+            raise ValueError("ai_fallback." + model_key + " must be a non-empty model name.")
 
     communication = stored.get("communication", {})
     if not isinstance(communication, dict):
