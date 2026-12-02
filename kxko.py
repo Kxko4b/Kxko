@@ -1116,11 +1116,23 @@ class AIProvider:
 
     def _is_complex_task(self, system, user):
         """Detect substantive engineering/3D work from the current model input."""
-        try:
-            payload = json.dumps(user, ensure_ascii=False, default=str)
-        except Exception:
-            payload = str(user)
-        haystack = (str(system) + " " + payload).lower()
+        relevant = []
+        task_keys = {"owner_message", "instruction", "task", "goal", "description",
+                     "objective", "request", "current_task", "project_goal"}
+        def collect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if str(key).lower() in task_keys and isinstance(item, (str, int, float)):
+                        relevant.append(str(item))
+                    elif isinstance(item, (dict, list, tuple)):
+                        collect(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    collect(item)
+        collect(user)
+        if not relevant:
+            relevant = [str(user)]
+        haystack = " ".join(relevant).lower()
         return any(re.search(pattern, haystack, re.IGNORECASE)
                    for pattern in self.COMPLEX_TASK_PATTERNS)
 
