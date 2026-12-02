@@ -788,11 +788,12 @@ def owner_message_attempts(message_id, increment=False):
 
 
 def owner_task_replaces_active_work(messages):
-    """Detect explicit owner instructions to replace, stop, or reprioritize active work."""
+    """Detect explicit instructions that pause or replace the current work."""
     if not messages:
         return False
     body = str(messages[-1][3] or "").casefold()
-    return any(phrase in body for phrase in (
+    body = re.sub(r"\bu\b", "you", body)
+    explicit_phrases = (
         "highest-priority active goal",
         "highest priority active goal",
         "no longer my active task",
@@ -801,8 +802,13 @@ def owner_task_replaces_active_work(messages):
         "replace the active goal",
         "make this the active goal",
         "before you do that",
+    )
+    if any(phrase in body for phrase in explicit_phrases):
+        return True
+    return bool(re.search(
+        r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        body,
     ))
-
 
 def recover_unactivated_replacement_task():
     """Recover a replacement request already acknowledged before the code fix was installed."""
@@ -865,17 +871,21 @@ def activate_replacement_owner_task(messages):
 
 
 def owner_message_requires_action(messages):
-    """Detect explicit work requests so they reach the action planner, not the chat-only responder."""
+    """Detect work requests, including conversational phrasing and shorthand."""
     if not messages:
         return False
     body = str(messages[-1][3] or "").strip().casefold()
+    body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
     task_patterns = (
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
         r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
         r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\b",
+        r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|remove|test|run|continue|finish|complete)\b",
+        r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        r"\b(?:continue|resume)\s+(?:modeling|modelling|working|building)\b",
+        r"\b(?:continue|resume)\s+(?:to\s+)?(?:model|build|work)\b",
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
 
@@ -1986,6 +1996,8 @@ ACTION_FIELDS = {
     "external_interaction": {"kind", "service", "recipient", "message", "purpose"},
     "create_blender_scene": {"scene"},
     "add_blender_objects": {"project_id", "objects"},
+    "inspect_blender_file": {"path"},
+    "add_blender_objects_to_file": {"path", "objects"},
     "list_blender_projects": set(),
 }
 
@@ -1998,6 +2010,23 @@ DANGEROUS_ACTION_FIELDS = {
 }
 
 
+def workspace_blend_filename_from_message(messages, workspace=None):
+    """Resolve a .blend filename mentioned by the owner to a file in the workspace root."""
+    if not messages:
+        return None
+    body = str(messages[-1][3] or "")
+    matches = re.findall(r"([A-Za-z0-9_. -]+\\.blend)", body, flags=re.IGNORECASE)
+    root = Path(workspace or WORKSPACE).resolve()
+    for raw in matches:
+        filename = raw.replace("\\\\", "/").rsplit("/", 1)[-1].strip()
+        if not filename or not re.fullmatch(r"[A-Za-z0-9_. -]+\\.blend", filename, re.IGNORECASE):
+            continue
+        candidate = (root / filename).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return filename
+    return None
+
+
 def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_task_messages, projects):
     """Keep the explicit Roblox task moving when a small model emits invalid or looping actions."""
     if not owner_task_active or not owner_message_requires_action(owner_task_messages):
@@ -2006,10 +2035,23 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     owner_text = " ".join(
         str(row[3]) for row in owner_task_messages if len(row) > 3
     ).casefold()
-    if "roblox" not in owner_text:
+    action_type = action.get("type") if isinstance(action, dict) else ""
+
+    blend_filename = workspace_blend_filename_from_message(owner_task_messages)
+    if blend_filename and (
+        "model" in owner_text or "modelling" in owner_text
+        or "modeling" in owner_text or "blender" in owner_text
+    ):
+        if action_type not in {"inspect_blender_file", "add_blender_objects_to_file"}:
+            decision["summary"] = (
+                "Inspect the exact existing Blender file requested by the owner before changing it."
+            )
+            return {"type": "inspect_blender_file", "path": blend_filename}
+        action["path"] = blend_filename
         return action
 
-    action_type = action.get("type") if isinstance(action, dict) else ""
+    if "roblox" not in owner_text:
+        return action
     roblox_project_exists = any(
         isinstance(project, dict)
         and "roblox" in str(project.get("name", "")).casefold()
@@ -2503,6 +2545,38 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         budget.check_time()
     validate_action(action)
     kind = action.get("type")
+
+    if kind == "inspect_blender_file":
+        result = blender_tools.inspect_existing_file(
+            action["path"], WORKSPACE, timeout_seconds=budget.check_time() if budget else None
+        )
+        if result.get("render_file"):
+            result["visual_inspection"] = vision_tools.inspect_render(
+                result["render_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            )
+            result["artifact_upload"] = upload_kxko_artifact(
+                result["render_file"],
+                title="Existing Blender model inspection",
+                description="Preview of the owner's existing Blender project.",
+            )
+        return json.dumps(result, ensure_ascii=False)
+
+    if kind == "add_blender_objects_to_file":
+        result = blender_tools.add_objects_to_file(
+            action["path"], action["objects"], WORKSPACE,
+            timeout_seconds=budget.check_time() if budget else None,
+            progress_callback=progress_callback,
+        )
+        if result.get("render_file"):
+            result["visual_inspection"] = vision_tools.inspect_render(
+                result["render_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            )
+            result["artifact_upload"] = upload_kxko_artifact(
+                result["render_file"],
+                title="Koploper Blender model progress",
+                description="Updated render after adding geometry to the owner's existing Blender file.",
+            )
+        return json.dumps(result, ensure_ascii=False)
 
     if kind == "list_blender_projects":
         return json.dumps(discover_blender_projects(WORKSPACE), ensure_ascii=False)
@@ -3003,6 +3077,9 @@ For Roblox development: Roblox is spelled exactly "Roblox". There is no create_r
 - list_blender_projects: {"type":"list_blender_projects"}
 - create_blender_scene: {"type":"create_blender_scene","scene":{"name":"Study","objects":[{"name":"Form","type":"uv_sphere","location":[0,0,0],"dimensions":[2,2,2],"color":[0.8,0.2,0.08,1]}],"camera":{"location":[8,-10,7],"rotation":[63,0,38],"lens":50},"lights":[{"type":"AREA","location":[4,-4,7],"energy":1200,"color":[1,1,1],"size":5}],"render":{"resolution_x":900,"resolution_y":700,"samples":32}}}
 - add_blender_objects: {"type":"add_blender_objects","project_id":"scene_0123456789ab","objects":[{"name":"Part","type":"cube","location":[0,0,0],"dimensions":[1,1,1],"color":[0.8,0.2,0.08,1]}]}
+- inspect_blender_file: {"type":"inspect_blender_file","path":"existing-model.blend"} (inspect a .blend file inside the workspace and render a preview)
+- add_blender_objects_to_file: {"type":"add_blender_objects_to_file","path":"existing-model.blend","objects":[{"name":"Part","type":"cube","location":[0,0,0],"dimensions":[1,1,1],"color":[0.8,0.2,0.08,1]}]} (safely back up, append geometry to, and save an existing workspace .blend file)
+For an owner request to continue an existing .blend file, inspect that exact file first, use its object inventory and visual inspection to plan improvements, then add meaningful geometry to the same file. Do not create a replacement scene.
 - browser_search: {"type":"browser_search","query":"..."}
 - browser_open: {"type":"browser_open","url":"https://example.com"}
 - list_applications: {"type":"list_applications"}
@@ -3122,6 +3199,7 @@ def autonomous_cycle(run_deadline=None):
     recent_actions = []
     failed_actions = get_recent_failed_actions()
     previous_file_read = None
+    previous_blender_inspection = None
 
     # Keep the actual contents of the last successful file read available to
     # the planner. The normal memory summary intentionally truncates events,
@@ -3143,6 +3221,24 @@ def autonomous_cycle(run_deadline=None):
                     }
         except (ValueError, TypeError, IndexError):
             previous_file_read = None
+
+    if previous_decisions:
+        try:
+            latest_decision = json.loads(previous_decisions[0][0])
+            latest_action = latest_decision.get("action", {})
+            if isinstance(latest_action, dict) and latest_action.get("type") == "inspect_blender_file":
+                latest_result = next(
+                    (item[2] for item in memory if len(item) >= 3 and item[1] == "result"),
+                    None,
+                )
+                if isinstance(latest_result, str) and not action_result_failed(latest_result):
+                    previous_blender_inspection = {
+                        "path": latest_action.get("path", ""),
+                        "result": latest_result[:16000],
+                        "truncated": len(latest_result) > 16000,
+                    }
+        except (ValueError, TypeError, IndexError):
+            previous_blender_inspection = None
 
     for row in previous_decisions:
         try:
@@ -3190,6 +3286,7 @@ def autonomous_cycle(run_deadline=None):
         "previous_evaluations": [str(row[0])[:300] for row in previous_evaluations[:3]],
         "recent_actions": recent_actions[-6:],
         "previous_file_read": previous_file_read,
+        "previous_blender_inspection": previous_blender_inspection,
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -3286,6 +3383,30 @@ def autonomous_cycle(run_deadline=None):
         context["instruction"] = project_work_instruction(unfinished_focus)
     else:
         context["instruction"] = project_work_instruction([])
+
+    # Keep an explicit .blend continuation request as the active task across
+    # cycles, even after its original phone message has been acknowledged.
+    active_blender_goal = next(
+        (
+            goal for goal in goals
+            if len(goal) >= 3 and goal[2] == "active"
+            and (".blend" in str(goal[1]).casefold() or "koploper" in str(goal[1]).casefold())
+        ),
+        None,
+    )
+    if active_blender_goal:
+        goal_messages = [(None, None, None, str(active_blender_goal[1]))]
+        blend_filename = workspace_blend_filename_from_message(goal_messages)
+        if blend_filename:
+            context["preferred_blender_file"] = blend_filename
+            context["instruction"] = (
+                "HIGHEST PRIORITY PERSISTENT OWNER GOAL: continue improving the owner's existing "
+                "Blender file " + blend_filename + ". Do not return to the website project. "
+                "Use previous_blender_inspection if it contains this file's current object inventory "
+                "and render review; otherwise inspect_blender_file first. Then make a meaningful, "
+                "specific improvement with add_blender_objects_to_file. Preserve the existing model "
+                "and create a backup before saving changes."
+            )
 
     print("\n" + "=" * 45)
     print("WHAT KXKO KNOWS")
@@ -3515,6 +3636,16 @@ def autonomous_cycle(run_deadline=None):
         if signature in recent_actions:
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
+
+            if kind == "inspect_blender_file":
+                cached_inspection = context.get("previous_blender_inspection")
+                if isinstance(cached_inspection, dict) and cached_inspection.get("path") == action.get("path"):
+                    context["instruction"] = (
+                        "This exact Blender file was already inspected. Use the object inventory "
+                        "and visual review in previous_blender_inspection to plan a concrete change. "
+                        "Do not inspect it again; use add_blender_objects_to_file on the same path."
+                    )
+                    continue
 
             if kind == "read_file":
                 cached_read = context.get("previous_file_read")
