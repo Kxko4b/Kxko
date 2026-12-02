@@ -1083,6 +1083,148 @@ def get_projects():
         return output
 
 
+def consolidate_website_projects():
+    """
+    Merge the two known overlapping website projects without deleting history.
+    Task rows keep their IDs, statuses, results, timestamps and completion data.
+    The old project row and its original plan are retained with status='merged'.
+    """
+    canonical_name = "Daily Activities Showcase Website"
+    legacy_name = "Website and Diary Project"
+
+    with database_connection() as con:
+        matches = con.execute(
+            "SELECT id, name, description, status FROM projects "
+            "WHERE LOWER(name) IN (?, ?)",
+            (canonical_name.casefold(), legacy_name.casefold())
+        ).fetchall()
+
+        canonical = [row for row in matches if row[1].casefold() == canonical_name.casefold()]
+        legacy = [row for row in matches if row[1].casefold() == legacy_name.casefold()]
+        if len(canonical) != 1 or len(legacy) != 1:
+            return False
+
+        canonical_id, _, canonical_description, canonical_status = canonical[0]
+        legacy_id, _, legacy_description, legacy_status = legacy[0]
+        if canonical_id == legacy_id or legacy_status == "merged":
+            return False
+        if canonical_status != "active":
+            print("PROJECT CONSOLIDATION SKIPPED: canonical website project is not active.")
+            return False
+
+        canonical_plan = con.execute(
+            "SELECT completion_criteria, blender_project_id FROM project_plans WHERE project_id=?",
+            (canonical_id,)
+        ).fetchone()
+        legacy_plan = con.execute(
+            "SELECT completion_criteria, blender_project_id FROM project_plans WHERE project_id=?",
+            (legacy_id,)
+        ).fetchone()
+
+        canonical_criteria = canonical_plan[0] if canonical_plan else ""
+        legacy_criteria = legacy_plan[0] if legacy_plan else ""
+        criteria_parts = []
+        for value in (canonical_criteria, legacy_criteria):
+            value = str(value or "").strip()
+            if value and value not in criteria_parts:
+                criteria_parts.append(value)
+        merged_criteria = " Also: ".join(criteria_parts)
+
+        retained_blender_id = (
+            (canonical_plan[1] if canonical_plan else None)
+            or (legacy_plan[1] if legacy_plan else None)
+        )
+        timestamp = now()
+        if canonical_plan:
+            con.execute(
+                "UPDATE project_plans SET completion_criteria=?, blender_project_id=?, updated=? "
+                "WHERE project_id=?",
+                (merged_criteria, retained_blender_id, timestamp, canonical_id)
+            )
+        elif legacy_plan:
+            con.execute(
+                "INSERT INTO project_plans(project_id, completion_criteria, blender_project_id, updated) "
+                "VALUES (?, ?, ?, ?)",
+                (canonical_id, merged_criteria, retained_blender_id, timestamp)
+            )
+
+        # Re-parent task records instead of recreating/deleting them. IDs and
+        # task progress fields remain intact; only project_id and display order change.
+        con.execute(
+            "UPDATE project_tasks SET project_id=? WHERE project_id=?",
+            (canonical_id, legacy_id)
+        )
+        tasks = con.execute(
+            "SELECT id, title, sequence FROM project_tasks WHERE project_id=?",
+            (canonical_id,)
+        ).fetchall()
+
+        preferred_order = [
+            "Research website design and development",
+            "Design website layout and user interface",
+            "Create basic website structure",
+            "Create Home Page",
+            "Create Diary Entries Page",
+            "Link Diary to Home Page",
+            "Develop diary section",
+            "Develop showcase section for daily activities",
+            "Test website",
+        ]
+        ordered_ids = []
+        used_ids = set()
+        for title in preferred_order:
+            for task_id, task_title, _sequence in tasks:
+                if task_title.strip().casefold() == title.casefold() and task_id not in used_ids:
+                    ordered_ids.append(task_id)
+                    used_ids.add(task_id)
+        for task_id, _title, _sequence in sorted(tasks, key=lambda row: (row[2], row[0])):
+            if task_id not in used_ids:
+                ordered_ids.append(task_id)
+                used_ids.add(task_id)
+        for sequence, task_id in enumerate(ordered_ids, start=1):
+            con.execute(
+                "UPDATE project_tasks SET sequence=? WHERE id=? AND project_id=?",
+                (sequence, task_id, canonical_id)
+            )
+
+        combined_description = (
+            (canonical_description or "").strip()
+            + " Includes the home page and diary-page requirements from the merged "
+            + "Website and Diary Project."
+        ).strip()
+        con.execute(
+            "UPDATE projects SET name=?, description=? WHERE id=?",
+            ("Daily Activities & Diary Website", combined_description, canonical_id)
+        )
+        con.execute(
+            "UPDATE projects SET status='merged' WHERE id=?",
+            (legacy_id,)
+        )
+        con.execute(
+            "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+            (
+                timestamp,
+                "project_consolidation",
+                json.dumps({
+                    "canonical_project_id": canonical_id,
+                    "merged_project_id": legacy_id,
+                    "retained_task_ids": ordered_ids,
+                    "retained_task_count": len(ordered_ids),
+                    "legacy_description_retained": bool(legacy_description),
+                    "legacy_project_row_retained": True,
+                    "legacy_project_plan_retained": bool(legacy_plan),
+                }, ensure_ascii=False)
+            )
+        )
+
+    print(
+        "WEBSITE PROJECTS CONSOLIDATED:",
+        str(legacy_id), "->", str(canonical_id),
+        "| retained", len(ordered_ids), "task records and their progress."
+    )
+    return True
+
+
 def get_recent_failed_actions(limit=30):
     settings = memory_settings()
     if "action_failure" in settings["disabled_categories"]:
@@ -1172,7 +1314,7 @@ class AIProvider:
         self.provider = config["provider"]
         self.model = config["model"]
         self.coding_model = config.get("coding_model", "mimo-v2.6")
-        self.decision_model = config.get("decision_model", "openrouter/free")
+        self.decision_model = config.get("decision_model", "mesta/mantra:4b")
         self.endpoint = config["endpoint"].rstrip("/")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 1200)
@@ -1442,6 +1584,17 @@ class AIProvider:
             if handler is None:
                 failures.append(provider + ": unsupported provider")
                 continue
+            selected_model = (
+                self.decision_model if provider in ("ollama_decision", "openrouter_decision") else
+                self.coding_model if provider == "ollama_coder" else
+                self.model if provider == "ollama" else
+                self.openrouter_assist_model if provider in ("openrouter_assist", "openrouter_decision") else
+                self.openai_model if provider == "openai" else
+                self.anthropic_model if provider == "anthropic" else
+                "unknown"
+            )
+            if provider.startswith("ollama"):
+                print("AI LOCAL FALLBACK START:", provider, selected_model)
             started = time.monotonic()
             try:
                 parsed = handler(system, user, budget, required_fields)
@@ -1458,7 +1611,10 @@ class AIProvider:
                         self.openrouter_assist_model
                     )
                 })
-                print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
+                if provider.startswith("ollama"):
+                    print("AI LOCAL FALLBACK SUCCEEDED:", provider, selected_model, "(" + str(elapsed_ms) + " ms).")
+                else:
+                    print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
                 return parsed
             except BudgetExceeded:
                 raise
@@ -1495,6 +1651,8 @@ class AIProvider:
                             print("AI API KEY UNSUPPORTED:", str(unsupported))
                     except Exception as log_error:
                         print("AI API ATTEMPT LOG PARSE FAILED:", redact_sensitive(str(log_error))[:160])
+                if provider.startswith("ollama"):
+                    print("AI LOCAL FALLBACK FAILED:", provider, selected_model, safe_error)
                 print("AI PROVIDER FAILED:", provider, safe_error)
         message = "All configured AI providers failed. " + " | ".join(failures)
         remember("model_error", message)
@@ -2767,6 +2925,7 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     files = execute_action({"type": "list_files"}, budget=budget)
+    consolidate_website_projects()
     goals = get_goals()
     projects = link_existing_blender_projects(get_projects(), WORKSPACE)
     memory = get_memory(30)
