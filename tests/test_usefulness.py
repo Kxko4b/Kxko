@@ -120,6 +120,11 @@ class UsefulnessFixesTests(unittest.TestCase):
         self.assertNotIn('"action": {"type": "list_files"}', kxko.SYSTEM)
         self.assertIn("move_mouse", kxko.SYSTEM)
 
+    def test_system_prompt_exposes_existing_blender_file_workflow(self):
+        self.assertIn('"type":"inspect_blender_file"', kxko.SYSTEM)
+        self.assertIn('"type":"add_blender_objects_to_file"', kxko.SYSTEM)
+        self.assertIn("Do not create a replacement scene", kxko.SYSTEM)
+
     def test_system_prompt_exposes_local_preview_action(self):
         self.assertIn('"type":"preview_website"', kxko.SYSTEM)
         self.assertIn("127.0.0.1", kxko.SYSTEM)
