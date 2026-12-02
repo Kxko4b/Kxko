@@ -294,6 +294,8 @@ DESKTOP_ACTION_FIELDS = {
 DESKTOP_PROMPT = """
 DESKTOP CONTROL (guarded; dry run may be active):
 
+Use the computer to do real work in suitable installed applications. You may discover and launch allowlisted apps, inspect the active window, and navigate interfaces using mouse movement, clicks, text entry, and permitted keys. You may switch between applications and continue multi-step work over multiple cycles. Always observe first, act once, and verify the result. If a tool reports a restriction, do not pretend it worked; adapt or ask the owner when the restriction is genuinely an owner-controlled permission.
+
 move_mouse: {"type":"move_mouse","x":100,"y":200}
 click: {"type":"click","x":100,"y":200,"button":"left"}
 type_text: {"type":"type_text","text":"text to type"}
@@ -302,6 +304,7 @@ launch_program: {"type":"launch_program","name":"Program name","reason":"why"}  
 
 Rules:
 - Only type into windows that are clearly meant for you.
+- Treat owner-controlled access requests as a reason to ask, not as a reason to silently abandon useful work.
 - Never enter passwords, codes or personal data.
 - Never send messages, submit forms, buy, delete or change settings.
 - Use one input action at a time and check the result before the next.
