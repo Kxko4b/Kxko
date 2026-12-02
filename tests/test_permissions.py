@@ -414,6 +414,17 @@ class ExistingFeatureTests(unittest.TestCase):
             self.assertEqual(kxko.execute_action({"type": "get_active_window"}), "Notes - Editor")
 
 
+    def test_selected_work_application_survives_agent_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state_file = Path(temp) / "memory" / "current_work_app.json"
+            with patch.object(kxko, "CURRENT_WORK_APP_FILE", state_file), \
+                 patch.object(kxko, "CURRENT_WORK_APP_NAME", None), \\\n             patch.object(kxko, "CURRENT_WORK_APP_FILE", Path(temp) / "current_work_app.json"):
+                self.assertTrue(kxko.save_current_work_app("Blender 5.1"))
+                self.assertEqual(kxko.CURRENT_WORK_APP_NAME, "Blender 5.1")
+                kxko.CURRENT_WORK_APP_NAME = None
+                self.assertEqual(kxko.load_current_work_app(), "Blender 5.1")
+                self.assertTrue(state_file.is_file())
+
     def test_screenshot_targets_the_selected_reused_app_window_not_the_foreground(self):
         selected = {
             "hwnd": 555,
