@@ -103,15 +103,18 @@ def get_foreground_application():
         kernel32.CloseHandle(handle)
 
 
-def capture_screen():
+def capture_screen(window_handle=None):
     if os.name != "nt":
-        raise RuntimeError("Foreground-window screenshots are only available on Windows.")
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    hwnd = user32.GetForegroundWindow()
+        raise RuntimeError("Application-window screenshots are only available on Windows.")
+    if window_handle is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+    else:
+        hwnd = wintypes.HWND(int(window_handle))
     if not hwnd:
-        raise RuntimeError("No foreground application window is available.")
-    # Capture only the active application window, never the entire desktop.
+        raise RuntimeError("No target application window is available.")
+    # Capture only the selected application window, never the entire desktop.
     image = ImageGrab.grab(window=int(hwnd))
     image.thumbnail(MAX_IMAGE_SIZE)
 
