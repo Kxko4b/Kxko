@@ -227,13 +227,45 @@ def sync_once(push_local: bool = False) -> bool:
     return False
 
 
+def start_agent() -> subprocess.Popen:
+    """Start Kxko as a child so a pulled code update can restart it safely."""
+    command = [sys.executable, str(ROOT / "kxko.py"), "--loop"]
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    process = subprocess.Popen(command, cwd=ROOT, creationflags=flags)
+    logging.info("Started Kxko agent (PID %s).", process.pid)
+    return process
+
+
+def stop_agent(process: subprocess.Popen) -> None:
+    """Ask the agent to stop cleanly before falling back to termination."""
+    if process.poll() is not None:
+        return
+    logging.info("Requesting a clean Kxko restart for the GitHub update.")
+    try:
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.send_signal(signal.SIGINT)
+        process.wait(timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        logging.warning("Kxko did not stop cleanly; terminating its managed process.")
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Safe Kxko GitHub sync service")
     parser.add_argument("--once", action="store_true", help="Run one sync check and exit")
     parser.add_argument("--push-local", action="store_true",
                         help="Allow safe source/documentation changes to be committed and pushed")
+    parser.add_argument("--manage-agent", action="store_true",
+                        help="Launch Kxko and restart it after successfully pulling GitHub updates")
     parser.add_argument("--interval", type=int, default=INTERVAL_SECONDS,
-                        help="Polling interval in seconds (default: 30)")
+                        help="Polling interval in seconds (default: 60)")
     args = parser.parse_args()
     if args.interval < 10:
         parser.error("--interval must be at least 10 seconds")
@@ -241,10 +273,15 @@ def main() -> int:
     setup_logging()
     logging.info("Kxko sync service started. Project: %s", ROOT)
     logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
+    agent = start_agent() if args.manage_agent else None
     try:
         while True:
             try:
-                sync_once(push_local=args.push_local)
+                updated = sync_once(push_local=args.push_local)
+                if updated and args.manage_agent and agent is not None and agent.poll() is None:
+                    stop_agent(agent)
+                    agent = start_agent()
+                    logging.info("Kxko restarted with the newly pulled GitHub version.")
             except Exception:
                 logging.exception("Sync check failed; will retry.")
             if args.once:
@@ -252,6 +289,9 @@ def main() -> int:
             time.sleep(args.interval)
     except KeyboardInterrupt:
         logging.info("Stopped by user.")
+    finally:
+        if agent is not None and agent.poll() is None:
+            stop_agent(agent)
     return 0
 
 
