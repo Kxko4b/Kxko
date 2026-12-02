@@ -831,10 +831,15 @@ def run_approved_phone_action(permissions, budget):
         try:
             validate_action(action)
             authorized_path = external_path_target(action)
-            if authorized_path is None:
-                raise ValueError("This permission is not for an outside-workspace file action.")
+            approved_launch = action.get("type") == "launch_program"
+            if authorized_path is None and not approved_launch:
+                raise ValueError("This permission is not for an eligible one-time action.")
             budget.begin_selected_action()
-            result = execute_action(action, budget=budget, approved_path=str(authorized_path))
+            result = execute_action(
+                action, budget=budget,
+                approved_path=str(authorized_path) if authorized_path is not None else None,
+                approved_permission=approved_launch,
+            )
             outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
             result = "Action failed: " + str(error)
@@ -1387,6 +1392,7 @@ ACTION_FIELDS = {
     "get_active_window": set(),
     "observe_desktop": set(),
     "share_desktop_screenshot": {"title", "description"},
+    "request_permission": {"action", "summary", "reason"},
     "create_blender_scene": {"scene"},
     "add_blender_objects": {"project_id", "objects"},
     "list_blender_projects": set(),
@@ -1745,7 +1751,7 @@ def upload_kxko_artifact(render_file, title="Kxko render", description=""):
         return {"success": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
 
-def execute_action(action, budget=None, approved_path=None, progress_callback=None):
+def execute_action(action, budget=None, approved_path=None, progress_callback=None, approved_permission=False):
     if budget is not None:
         budget.check_time()
     validate_action(action)
@@ -1862,7 +1868,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return application_action(action)
 
     if kind in DESKTOP_ACTION_FIELDS:
-        result = desktop_action(action, CONFIG, DESKTOP_BUDGET)
+        result = desktop_action(action, CONFIG, DESKTOP_BUDGET, approved_permission=approved_permission)
         if result is not None:
             return result
 
@@ -2082,7 +2088,7 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 
 You have real autonomy to explore new interests, experiment, learn, start projects, and improve existing ones. Balance exploration with revisiting previous work. Active projects are optional opportunities, not mandatory assignments. Follow explicit owner instructions first.
 
-PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For an outside-workspace file read/write, choose the exact intended read_file or write_file action; the runtime will send an owner approval request. Wait for the owner's decision and do not try a workaround. For any other genuinely owner-controlled choice where approval is needed, send a concise phone_question explaining the exact action, why it is needed, and what approval would allow; pause that action until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
+PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For launching an installed app that is not on the configured allowlist, choose request_permission with the exact launch_program action and a clear reason; the owner can approve that exact launch once. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. For other genuinely owner-controlled choices, send a concise phone_question explaining the exact action and why it is needed; pause until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -2408,6 +2414,37 @@ def autonomous_cycle(run_deadline=None):
                 + "). Choose another action that does not overwrite an existing file."
             )
             continue
+
+        if kind == "request_permission":
+            requested_action = action.get("action")
+            if not isinstance(requested_action, dict):
+                context["instruction"] = "Permission request needs an exact action object."
+                continue
+            try:
+                validate_action(requested_action)
+            except (ValueError, TypeError) as error:
+                context["instruction"] = "The requested action is invalid: " + str(error)[:200]
+                continue
+            if requested_action.get("type") != "launch_program":
+                context["instruction"] = "One-time permission requests currently support launching an installed program only. Outside-workspace file actions already trigger their own approval request."
+                continue
+            if not phone_enabled():
+                context["instruction"] = "Owner approval is unavailable because the phone bridge is not configured."
+                continue
+            reason = redact_sensitive(str(action.get("reason", "")))[:1000]
+            summary_text = redact_sensitive(str(action.get("summary", "Launch an installed application once."))[:200]
+            action_hash = action_failure_signature(requested_action)
+            queue_phone_command(
+                "permission_request",
+                {"action": requested_action, "action_hash": action_hash,
+                 "summary": summary_text, "reason": reason},
+                event_id="permission:" + action_hash,
+                sensitive=True,
+            )
+            sync_phone_outbox()
+            remember("permission_pending", json.dumps({"action_hash": action_hash, "summary": summary_text}))
+            print("Action paused for one-time owner approval in Kxko-brief.")
+            return False
 
         if requested_external_path is not None:
             if not phone_enabled():
