@@ -726,6 +726,26 @@ def owner_task_replaces_active_work(messages):
     ))
 
 
+def recover_unactivated_replacement_task():
+    """Recover a replacement request already acknowledged before the code fix was installed."""
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT id, conversation_id, message_type, body FROM phone_inbox "
+            "WHERE processed_at IS NOT NULL ORDER BY created_at DESC LIMIT 20"
+        ).fetchall()
+    for row in rows:
+        candidate = [row]
+        if owner_message_requires_action(candidate) and owner_task_replaces_active_work(candidate):
+            state_key = "replacement_owner_task:" + str(row[0])
+            with database_connection() as con:
+                exists = con.execute(
+                    "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
+                ).fetchone()
+            if not exists:
+                return candidate
+    return []
+
+
 def activate_replacement_owner_task(messages):
     """Persist an explicit replacement task exactly once and pause unrelated active projects."""
     if not messages or not owner_message_requires_action(messages):
@@ -2257,6 +2277,10 @@ def autonomous_cycle(run_deadline=None):
 
     phone_messages = pending_phone_messages()
     replacement_task = activate_replacement_owner_task(phone_messages)
+    if not phone_messages:
+        recovered_task = recover_unactivated_replacement_task()
+        if recovered_task:
+            replacement_task = activate_replacement_owner_task(recovered_task)
 
     if phone_messages and not owner_message_requires_action(phone_messages):
         answer_owner_messages(phone_messages)
