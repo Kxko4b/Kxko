@@ -255,6 +255,43 @@ class WorkspacePermissionTests(unittest.TestCase):
 
 
 class ExistingFeatureTests(unittest.TestCase):
+    def test_private_and_loopback_browser_urls_require_owner_permission(self):
+        for url in (
+            "http://localhost:56986/",
+            "http://127.0.0.1:56986/",
+            "http://192.168.178.22:56986/",
+            "http://[::1]:56986/",
+            "http://[fd00::1]:56986/",
+            "http://kxko-pc:56986/",
+            "http://kxko-pc.local:56986/",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(kxko.browser_url_requires_owner_permission(url))
+
+        with patch.object(
+            kxko.socket, "getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+        ):
+            self.assertFalse(
+                kxko.browser_url_requires_owner_permission("https://example.com/")
+            )
+
+    def test_local_browser_open_is_blocked_without_approval_and_uses_default_browser_after_approval(self):
+        action = {"type": "browser_open", "url": "http://127.0.0.1:56986/"}
+        with patch.object(kxko.webbrowser, "open", return_value=True) as open_browser, \
+             patch.object(kxko, "browser_action") as research_browser:
+            blocked = kxko.execute_action(action, approved_permission=False)
+            self.assertFalse(blocked["success"])
+            self.assertIn("owner approval", blocked["error"].lower())
+            open_browser.assert_not_called()
+            research_browser.assert_not_called()
+
+            opened = kxko.execute_action(action, approved_permission=True)
+            self.assertTrue(opened["success"])
+            self.assertEqual(opened["method"], "default_browser")
+            open_browser.assert_called_once_with(action["url"], new=2, autoraise=True)
+            research_browser.assert_not_called()
+
     def test_browser_actions_still_delegate_and_invalid_urls_do_not(self):
         with patch.object(kxko, "browser_action", return_value={"content": "page"}) as browser:
             self.assertEqual(kxko.execute_action({"type": "browser_search", "query": "topic"}), {"content": "page"})
