@@ -2720,7 +2720,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     isinstance(stored_port, int) and 1024 <= stored_port <= 65535
                     and isinstance(stored_pid, int) and stored_pid > 0
                 ):
-                    os.kill(stored_pid, 0)
+                    # A successful loopback HTTP check is portable across
+                    # Windows and POSIX; os.kill(pid, 0) is not on Windows.
                     if website_is_served(stored_port):
                         preview_port = stored_port
                         server_pid = stored_pid
