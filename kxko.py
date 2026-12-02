@@ -1538,51 +1538,17 @@ def link_existing_blender_projects(projects, workspace=None):
 
 
 def project_work_instruction(focus_items):
-    if not focus_items:
-        return (
-            "No unfinished project tasks. Choose one concrete useful action: "
-            "research a real topic, write a workspace note, or create a Blender scene. "
-            "Do not call list_files; the workspace listing is already here. "
-            "Do not search the web for missing workspace files."
-        )
-    item = focus_items[0]
-    task = item.get("task") or {}
-    title = str(task.get("title") or "unfinished work")
-    blender_id = item.get("blender_project_id")
-    hint = (
-        "Continue project "
-        + str(item.get("project_name"))
-        + ". Do the actual work for the current task: "
-        + title
-        + ". "
+    """Provide open-ended autonomy guidance without forcing an active project or task."""
+    return (
+        "Choose the next useful action independently using your knowledge, interests, "
+        "recent experience, available tools, and the owner's standing preferences. "
+        "Active projects are optional opportunities, not mandatory assignments. "
+        "You may explore a new subject, experiment, learn a skill, improve an existing "
+        "project, or start a worthwhile new project. Balance exploration with revisiting "
+        "and improving previous work. Follow explicit owner instructions first, and "
+        "respect all tool permissions and safety limits. Do not treat a project title, "
+        "task list, or previous action as a permanent instruction."
     )
-    title_lower = title.casefold()
-    description = str(item.get("project_description") or "") + " " + title
-    is_blender_project = "blender" in description.lower() or "3d" in description.lower()
-    if is_blender_project and ("research" in title_lower or "design" in title_lower):
-        hint += (
-            "This is a research task, not a modelling task. Use browser_search "
-            "to research a real German or Dutch train and establish its appearance. "
-            "Do not call create_blender_scene or add_blender_objects for research. "
-        )
-    elif blender_id:
-        hint += (
-            "Continue the existing Blender project with add_blender_objects using project_id "
-            + str(blender_id)
-            + ". Never create a replacement scene. "
-        )
-    elif is_blender_project:
-        hint += (
-            "No Blender project ID is linked yet. First use list_blender_projects "
-            "to discover and reuse an existing scene. Create a new scene only if "
-            "the discovery result is empty. "
-        )
-    hint += (
-        "Only one action runs this cycle, so do not choose update_project_task, "
-        "list_files, diary, or a status update. Those do not build the work. "
-        "Do not search the web for missing workspace files."
-    )
-    return hint
 
 
 def validate_action(action):
