@@ -2280,10 +2280,12 @@ def autonomous_cycle(run_deadline=None):
 
     phone_messages = pending_phone_messages()
     replacement_task = activate_replacement_owner_task(phone_messages)
+    recovered_task = []
     if not phone_messages:
         recovered_task = recover_unactivated_replacement_task()
         if recovered_task:
             replacement_task = activate_replacement_owner_task(recovered_task)
+    owner_task_messages = phone_messages or recovered_task
 
     if phone_messages and not owner_message_requires_action(phone_messages):
         answer_owner_messages(phone_messages)
@@ -2297,7 +2299,7 @@ def autonomous_cycle(run_deadline=None):
     projects = link_existing_blender_projects(get_projects(), WORKSPACE)
     memory = get_memory(30)
 
-    owner_task_active = bool(phone_messages and owner_message_requires_action(phone_messages))
+    owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
     if owner_task_active:
         # Keep unrelated historical projects and decisions out of the small model's task context.
         goals = [goal for goal in goals if goal[2] == "active"]
@@ -2381,7 +2383,7 @@ def autonomous_cycle(run_deadline=None):
         "workspace": summarize_workspace(files),
         "phone_messages": [
             {"message_id": row[0], "conversation_id": row[1], "type": row[2], "text": row[3]}
-            for row in phone_messages
+            for row in owner_task_messages
         ],
         "instruction": (
             "Owner messages pending. Do the next real work step for the newest message."
@@ -2447,8 +2449,8 @@ def autonomous_cycle(run_deadline=None):
     unfinished_focus = [
         item for item in active_project_focus if not item.get("all_tasks_finished")
     ]
-    if phone_messages:
-        if owner_message_requires_action(phone_messages):
+    if owner_task_active:
+        if owner_message_requires_action(owner_task_messages):
             context["active_project_focus"] = []
             context["instruction"] = (
                 "HIGHEST PRIORITY: the newest owner message is an explicit work request. "
