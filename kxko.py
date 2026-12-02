@@ -2924,13 +2924,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             )
 
         preview_url = "http://127.0.0.1:" + str(preview_port) + "/"
-        browser_opened = bool(webbrowser.open(preview_url, new=2, autoraise=True))
         return {
             "success": True,
             "url": preview_url,
             "server_pid": server_pid,
             "server_status": server_status,
-            "browser_open_requested": browser_opened,
+            "browser_open_requested": False,
+            "next_step": (
+                "Request one-time owner approval for browser_open with this exact URL."
+            ),
             "binding": "127.0.0.1 only",
         }
 
@@ -3123,7 +3125,7 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 AVAILABLE ACTIONS (use exact JSON fields):
 - write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
 - edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
-- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and open it in the default browser; no shell command is executed)
+- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then request one-time owner approval for that exact URL before using browser_open; no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
 - list_files: {"type":"list_files"}
