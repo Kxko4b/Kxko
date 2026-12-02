@@ -300,7 +300,7 @@ move_mouse: {"type":"move_mouse","x":100,"y":200}
 click: {"type":"click","x":100,"y":200,"button":"left"}
 type_text: {"type":"type_text","text":"text to type"}
 press_key: {"type":"press_key","key":"enter"}  (allowed: enter, tab, escape, backspace, space, arrows, home, end, pageup, pagedown)
-launch_program: {"type":"launch_program","name":"Program name","reason":"why"}  (only programs on the owner's list)
+launch_program: {"type":"launch_program","name":"Program name","reason":"why"}  (allowlisted or explicitly approved once by the owner)
 
 Rules:
 - Only type into windows that are clearly meant for you.
