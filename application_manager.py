@@ -155,7 +155,20 @@ def close_owned_applications(except_name=None):
             continue
         matching = [window for window in windows if window["process_id"] == pid]
         if not matching:
-            # The original process may have exited; don't keep stale ownership.
+            # Keep ownership if the process is still starting or running headless;
+            # never forget a live Kxko-launched process just because it has no window.
+            try:
+                check = subprocess.run(
+                    ["tasklist", "/FI", "PID eq " + str(pid), "/FO", "CSV", "/NH"],
+                    capture_output=True, text=True, timeout=5, check=True,
+                ).stdout
+                if any(len(row) >= 2 and row[1].replace(",", "") == str(pid)
+                       for row in csv.reader(io.StringIO(check))):
+                    skipped.append({"process_id": pid, "name": app_name, "reason": "No visible window yet"})
+                    continue
+            except (OSError, subprocess.SubprocessError):
+                skipped.append({"process_id": pid, "name": app_name, "reason": "Could not verify process state"})
+                continue
             registry.pop(pid_text, None)
             continue
         sent = False
