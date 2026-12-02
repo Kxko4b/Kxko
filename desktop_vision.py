@@ -111,11 +111,16 @@ def capture_screen(window_handle=None):
         user32.GetForegroundWindow.restype = wintypes.HWND
         hwnd = user32.GetForegroundWindow()
     else:
-        hwnd = wintypes.HWND(int(window_handle))
-    if not hwnd:
+        # Keep the handle as a ctypes HWND until its numeric value is needed.
+        # int(c_void_p) raises ValueError on current Python versions because
+        # ctypes exposes the pointer's raw bytes; use .value instead.
+        raw_handle = getattr(window_handle, "value", window_handle)
+        hwnd = wintypes.HWND(int(raw_handle))
+    hwnd_value = getattr(hwnd, "value", hwnd)
+    if not hwnd_value:
         raise RuntimeError("No target application window is available.")
     # Capture only the selected application window, never the entire desktop.
-    image = ImageGrab.grab(window=int(hwnd))
+    image = ImageGrab.grab(window=int(hwnd_value))
     image.thumbnail(MAX_IMAGE_SIZE)
 
     buffer = io.BytesIO()
