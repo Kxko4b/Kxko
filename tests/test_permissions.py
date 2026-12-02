@@ -469,7 +469,8 @@ class ExistingFeatureTests(unittest.TestCase):
              patch.object(kxko.application_manager, "focus_application", return_value=True), \
              patch.object(kxko.application_manager, "close_owned_applications"), \
              patch.object(kxko, "TRACKED_PROCESS_IDS", tracked), \
-             patch.object(kxko, "CURRENT_WORK_APP_NAME", None):
+             patch.object(kxko, "CURRENT_WORK_APP_NAME", None), \\
+             patch.object(kxko, "CURRENT_WORK_APP_FILE", Path(temp) / "current_work_app.json"):
             result = kxko.execute_action({
                 "type": "open_application",
                 "name": "Editor",
