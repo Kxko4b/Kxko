@@ -1,0 +1,144 @@
+"""Safe Windows application-instance reuse and owned-app cleanup.
+
+Existing owner-opened applications may be reused, but are never registered as
+Kxko-owned and are never closed automatically. Kxko-owned windows receive
+WM_CLOSE only; the OS/application can still prompt to save unsaved work.
+"""
+import ctypes
+import json
+import os
+from ctypes import wintypes
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+REGISTRY = ROOT / "memory" / "owned_applications.json"
+WM_CLOSE = 0x0010
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _compact(value):
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def _windows():
+    if os.name != "nt":
+        return []
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    found = []
+
+    def callback(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        title_buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title_buffer, length + 1)
+        title = title_buffer.value.strip()
+        if not title:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return True
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        executable = ""
+        if handle:
+            try:
+                size = wintypes.DWORD(1024)
+                buffer = ctypes.create_unicode_buffer(size.value)
+                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                    executable = os.path.basename(buffer.value)
+            finally:
+                kernel32.CloseHandle(handle)
+        found.append({
+            "hwnd": int(hwnd),
+            "process_id": int(pid.value),
+            "window_title": title,
+            "executable": executable,
+        })
+        return True
+
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    callback_ref = callback_type(callback)
+    user32.EnumWindows(callback_ref, 0)
+    return found
+
+
+def find_running_application(requested):
+    key = _compact(requested)
+    if not key:
+        return None
+    candidates = []
+    for window in _windows():
+        exe = os.path.splitext(window["executable"])[0]
+        exe_key = _compact(exe)
+        title_key = _compact(window["window_title"])
+        if exe_key == key or title_key == key or key in title_key:
+            candidates.append(window)
+    if not candidates:
+        return None
+    # Prefer an exact executable match, then the most recently foregrounded
+    # matching window (EnumWindows order is top-to-bottom z-order).
+    candidates.sort(key=lambda item: 0 if _compact(os.path.splitext(item["executable"])[0]) == key else 1)
+    return candidates[0]
+
+
+def focus_application(process_id):
+    if os.name != "nt":
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    for window in _windows():
+        if window["process_id"] == int(process_id):
+            hwnd = wintypes.HWND(window["hwnd"])
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            return bool(user32.SetForegroundWindow(hwnd))
+    return False
+
+
+def _read_registry():
+    try:
+        data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def register_owned_application(process_id, name):
+    registry = _read_registry()
+    registry[str(int(process_id))] = {"name": str(name)[:120]}
+    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+    REGISTRY.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+
+
+def close_owned_applications():
+    """Request graceful closure of Kxko-launched app windows; never force-kill."""
+    if os.name != "nt":
+        return {"requested": [], "skipped": [], "error": "Windows only"}
+    registry = _read_registry()
+    windows = _windows()
+    requested, skipped = [], []
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    for pid_text, metadata in list(registry.items()):
+        try:
+            pid = int(pid_text)
+        except (TypeError, ValueError):
+            skipped.append(pid_text)
+            continue
+        matching = [window for window in windows if window["process_id"] == pid]
+        if not matching:
+            # The original process may have exited; don't keep stale ownership.
+            registry.pop(pid_text, None)
+            continue
+        sent = False
+        for window in matching:
+            if user32.PostMessageW(wintypes.HWND(window["hwnd"]), WM_CLOSE, 0, 0):
+                sent = True
+        (requested if sent else skipped).append({
+            "process_id": pid,
+            "name": metadata.get("name", "Application") if isinstance(metadata, dict) else "Application",
+        })
+    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+    REGISTRY.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    return {"requested": requested, "skipped": skipped}
