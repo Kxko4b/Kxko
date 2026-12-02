@@ -12,7 +12,7 @@ import kxko
 class UsefulnessFixesTests(unittest.TestCase):
     def test_roblox_owner_task_replaces_invalid_or_stale_model_actions(self):
         message = [(7, "conversation", "message",
-                    "Stop the Blender project. Research Roblox game design and start building in Roblox Studio. Make this the highest-priority active goal.")]
+                    "Stop the Blender project. It is no longer my active task. Research how to make a good Roblox game, then start building one in Roblox Studio. Make this the highest-priority active goal.")]
         decision = {"summary": "retry"}
         action = kxko.apply_owner_task_action_fallback(
             {"type": "create_robx_game", "details": {"train_model": "stale"}},
@@ -24,7 +24,7 @@ class UsefulnessFixesTests(unittest.TestCase):
 
     def test_roblox_owner_task_moves_to_desktop_observation_after_plan_exists(self):
         message = [(7, "conversation", "message",
-                    "Stop the Blender project. Research Roblox game design and start building in Roblox Studio. Make this the highest-priority active goal.")]
+                    "Stop the Blender project. It is no longer my active task. Research how to make a good Roblox game, then start building one in Roblox Studio. Make this the highest-priority active goal.")]
         decision = {"summary": "retry"}
         action = kxko.apply_owner_task_action_fallback(
             {"type": "browser_search", "query": "Roblox games"},
