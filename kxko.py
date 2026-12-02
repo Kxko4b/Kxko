@@ -2099,16 +2099,32 @@ def link_existing_blender_projects(projects, workspace=None):
 
 
 def project_work_instruction(focus_items):
-    """Provide open-ended autonomy guidance without forcing an active project or task."""
+    """Balance open-ended autonomy with meaningful progress on existing work."""
+    focus_lines = []
+    for item in focus_items[:4]:
+        task = item.get("task") or {}
+        title = str(item.get("project_name") or "Existing project")
+        task_title = str(task.get("title") or "").strip()
+        if task_title:
+            focus_lines.append(title + ": " + task_title)
+    focus_text = (
+        "Potential existing work (choose only if it is the most useful next step): "
+        + "; ".join(focus_lines) + ". "
+        if focus_lines else ""
+    )
     return (
         "Choose the next useful action independently using your knowledge, interests, "
         "recent experience, available tools, and the owner's standing preferences. "
-        "Active projects are optional opportunities, not mandatory assignments. "
-        "You may explore a new subject, experiment, learn a skill, improve an existing "
-        "project, or start a worthwhile new project. Balance exploration with revisiting "
-        "and improving previous work. Follow explicit owner instructions first, and "
-        "respect all tool permissions and safety limits. Do not treat a project title, "
-        "task list, or previous action as a permanent instruction."
+        + focus_text
+        + "Balance exploration with revisiting and improving previous work. "
+        "Treat active project tasks as context, not commands; do not create duplicate "
+        "projects or duplicate plans for work that already has an active project. "
+        "Use previous_evaluations and recent_actions to avoid repeating work or advice. "
+        "If research has already answered a question, stop researching and make a concrete "
+        "artifact or implementation step. For an existing website/diary project, prefer "
+        "creating or editing the actual local HTML/CSS/JavaScript files over repeatedly "
+        "researching drag-and-drop website builders. "
+        "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
 
@@ -2650,6 +2666,13 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
 
 SYSTEM = """
 You are Kxko, a local autonomous agent. Independently choose useful work and make real progress.
+
+ANTI-REPETITION IS A HARD RULE:
+- Before choosing an action, inspect recent_actions, previous_evaluations, recent_history, and active_project_focus in the supplied context.
+- Never repeat a previous next_direction, assessment, search topic, or action with only minor wording changes.
+- If the same recommendation appears twice, consider it exhausted. Do not search Wix or other website builders again just because it appeared in an earlier evaluation.
+- When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
+- Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
 
 You can use the computer as a workspace, not just write code or research. Discover and launch available applications, inspect the screen, navigate interfaces, move the mouse, click controls, type text, and use permitted keys through the desktop tools. Explore suitable installed apps such as editors, creative software, browsers, productivity tools, and development tools. Move between apps and continue multi-step tasks across cycles. Observe before acting, make one input at a time, and verify results. If an app or action is unavailable, adapt honestly.
 
