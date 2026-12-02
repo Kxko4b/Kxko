@@ -918,7 +918,6 @@ def owner_message_requires_action(messages):
         r"\\b(?:i have|i've got)\\s+.{0,80}\\b(?:open|opened|running|loaded)\\b",
         r"\\b(?:i moved|i changed|i opened|i closed|i selected|i put|i loaded)\\b",
         r"\\b(?:the model|the file|the program|the programme|blender)\\s+(?:is|has|already)\\b",
-        r"\\bdo you understand what i said\\b",
     )
     if any(re.search(pattern, body) for pattern in contextual_patterns):
         return True
