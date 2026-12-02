@@ -104,7 +104,15 @@ def get_foreground_application():
 
 
 def capture_screen():
-    image = ImageGrab.grab()
+    if os.name != "nt":
+        raise RuntimeError("Foreground-window screenshots are only available on Windows.")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        raise RuntimeError("No foreground application window is available.")
+    # Capture only the active application window, never the entire desktop.
+    image = ImageGrab.grab(window=int(hwnd))
     image.thumbnail(MAX_IMAGE_SIZE)
 
     buffer = io.BytesIO()
