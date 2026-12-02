@@ -14,6 +14,7 @@ class ActionValidationTests(unittest.TestCase):
     def test_all_existing_action_types_have_required_fields(self):
         examples = {
             "write_file": {"path": "note.txt", "content": "text"},
+            "edit_file": {"path": "note.txt", "content": "updated"},
             "read_file": {"path": "note.txt"}, "list_files": {},
             "diary": {"content": "entry"}, "create_goal": {"description": "goal"},
             "update_goal": {"id": 1, "description": "goal"}, "complete_goal": {"id": 1},
@@ -105,6 +106,48 @@ class WorkspacePermissionTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 kxko.execute_action({"type": "write_file", "path": "notes/one.txt", "content": "replacement"})
             self.assertEqual((Path(temp) / "notes" / "one.txt").read_text(encoding="utf-8"), "first")
+
+    def test_edit_file_updates_existing_workspace_text_and_write_file_stays_create_only(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)):
+            target = Path(temp) / "index.html"
+            target.write_text("<html><head></head></html>", encoding="utf-8")
+
+            result = kxko.execute_action({
+                "type": "edit_file",
+                "path": "index.html",
+                "content": '<html><head><link rel="stylesheet" href="style.css"></head></html>',
+            })
+            self.assertIn("Successfully updated", result)
+            self.assertIn('href="style.css"', target.read_text(encoding="utf-8"))
+            with self.assertRaises(FileExistsError):
+                kxko.execute_action({
+                    "type": "write_file",
+                    "path": "index.html",
+                    "content": "must not overwrite",
+                })
+
+    def test_edit_file_rejects_binary_and_outside_workspace_targets(self):
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
+            workspace = Path(temp)
+            binary = workspace / "scene.blend"
+            binary.write_bytes(b"not editable")
+            outside_file = Path(outside) / "external.txt"
+            outside_file.write_text("private", encoding="utf-8")
+
+            with patch.object(kxko, "WORKSPACE", workspace):
+                with self.assertRaises(ValueError):
+                    kxko.execute_action({
+                        "type": "edit_file",
+                        "path": "scene.blend",
+                        "content": "replace binary",
+                    })
+                with self.assertRaises(ValueError):
+                    kxko.execute_action({
+                        "type": "edit_file",
+                        "path": str(outside_file),
+                        "content": "replace outside",
+                    })
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "private")
 
     def test_rejects_traversal_absolute_and_workspace_root(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
