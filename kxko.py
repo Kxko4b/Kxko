@@ -898,7 +898,8 @@ def activate_replacement_owner_task(messages):
             "INSERT INTO agent_state(key, value) VALUES (?, ?)",
             (state_key, timestamp)
         )
-    print("OWNER TASK ACTIVATED: previous active work paused; replacement goal persisted.")
+    cleanup = application_manager.close_owned_applications()
+    print("OWNER TASK ACTIVATED: previous active work paused; replacement goal persisted; old Kxko-owned apps cleanup:", cleanup)
     return True
 
 
@@ -971,6 +972,14 @@ def answer_owner_messages(messages):
                 redact_sensitive(str(error))[:200]
             )
             if attempts < MESSAGE_ATTEMPT_LIMIT:
+                queue_phone_command(
+                    "message",
+                    {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-answer-fallback:" + str(message_id))),
+                     "conversation_id": conversation_id,
+                     "body": "I received your message, but my AI service is temporarily unavailable. I’ll retry and send a proper answer as soon as I can.",
+                     "message_type": "message"},
+                    event_id="message:answer-fallback:" + str(message_id),
+                )
                 continue
             answer = (
                 "I could not form an answer to your last message after several tries. "
@@ -2283,8 +2292,6 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
             if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active").casefold()
     persistent_blend_goal = ".blend" in owner_text and any(word in owner_text for word in ("model", "modeling", "modelling", "blender"))
     if not owner_task_active and not persistent_blend_goal:
-        return action
-    if owner_task_active and not owner_message_requires_action(owner_task_messages):
         return action
     action_type = action.get("type") if isinstance(action, dict) else ""
 
@@ -3600,6 +3607,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 (action["status"], int(action["id"]))
             )
 
+        if cursor.rowcount and str(action["status"]).casefold() in ("completed", "complete", "done"):
+            cleanup = application_manager.close_owned_applications()
+            return "Project updated. Requested graceful closure of Kxko-opened applications: " + json.dumps(cleanup, ensure_ascii=False)
         return "Project updated." if cursor.rowcount else "Project not found."
 
     return "Action rejected: unsupported tool."
@@ -3669,7 +3679,7 @@ DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, ex
 
 PHOTOS: The owner wants regular visual progress updates. When you have made visible progress in a desktop app, or completed a meaningful visual milestone, use share_desktop_screenshot to send a screenshot to the owner's private artifact gallery. Do this periodically (roughly every 3-5 substantial work cycles when there is visible desktop work), not constantly. Capture only your own active app/work and avoid any window showing credentials, private accounts, or personal information. If screenshot sharing is unavailable, report that rather than claiming a photo was sent.
 
-MESSAGES: You may proactively message the owner through phone_reply even when the owner has not just sent a message. Send occasional concise updates when you make a meaningful discovery, complete a milestone, encounter a blocker, or have a genuinely interesting idea. Do not spam; ordinary tiny steps belong in the activity feed/diary. Never claim work is finished unless the result confirms it.
+MESSAGES: You may proactively message the owner through phone_reply even when the owner has not just sent a message. Use phone_question when you genuinely need an answer from the owner; use phone_thought for a diary/reflection update; use phone_notification for a concise alert. You may also simply send a short message because you have something useful or interesting to say. Reply to every owner message: if a full answer or action plan is not ready, acknowledge receipt immediately and explain the delay or blocker. Never leave a message unanswered. Send occasional concise updates when you make a meaningful discovery, complete a milestone, encounter a blocker, or have a genuinely interesting idea. Do not spam; ordinary tiny steps belong in the activity feed/diary. Never claim work is finished unless the result confirms it.
 
 Respect privacy and the exact one-time approval rules above. Do not use the owner’s accounts or reveal the owner’s personal information. You may otherwise use the computer and apps to pursue useful work, while respecting the stop flag, technical safeguards, laws, age limits, and service terms. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
