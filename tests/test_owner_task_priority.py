@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import kxko
 
@@ -64,7 +65,7 @@ class OwnerTaskPriorityTests(unittest.TestCase):
         )]
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "Koploper.ICMm3_17460_autosave.blend").write_bytes(b"blend")
-            with __import__("unittest").mock.patch.object(kxko, "WORKSPACE", Path(temp)):
+            with patch.object(kxko, "WORKSPACE", Path(temp)):
                 self.assertEqual(
                     kxko.workspace_blend_filename_from_message(message),
                     "Koploper.ICMm3_17460_autosave.blend",
