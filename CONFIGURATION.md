@@ -1,6 +1,6 @@
 ﻿# Kxko configuration and privacy
 
-Kxko reads `config.json` from its project folder. It uses local Ollama for routine work and routes complex coding, modelling, and technical tasks through a secured Supabase Edge Function that forwards requests to the same OpenRouter API key used by the quiz function. The OpenRouter key stays in Supabase; the Windows agent only holds the existing `KXKO_AGENT_SECRET`. Older configuration files are merged with safe defaults, and the previous built-in provider orders are migrated to the OpenRouter route when loaded.
+Kxko reads `config.json` from its project folder. DeepSeek-R1 is the main local reasoning model; MiMo-V2.6 is the specialist coding model; AutoTrust-JEV evaluates completed actions. Complex coding, modelling, and technical tasks try the secured Supabase Edge Function first, then MiMo-V2.6, then DeepSeek-R1. The OpenRouter key stays in Supabase; the Windows agent only holds the existing `KXKO_AGENT_SECRET`. Older configuration files are merged with safe defaults, and the previous built-in provider orders are migrated to the OpenRouter route when loaded.
 
 ## AI provider fallback
 
@@ -8,7 +8,9 @@ Kxko selects a provider order based on task complexity:
 
 - Routine tasks use local Ollama first and do not call a cloud model.
 - Complex coding, debugging, software/API/database architecture, implementation, Blender, 3D modelling, Roblox Studio/game development, and technical design use the OpenRouter assist function first.
-- If OpenRouter is unavailable, rate-limited, times out, or returns invalid JSON, Kxko falls back to local Ollama.
+- If OpenRouter is unavailable, rate-limited, times out, or returns invalid JSON, Kxko tries MiMo-V2.6, then DeepSeek-R1.
+- Action-result evaluations use AutoTrust-JEV first, with DeepSeek-R1 as fallback.
+- The models are requested one at a time; Ollama can unload an idle model before loading another.
 - OpenAI and Anthropic adapters remain optional for manually configured deployments, but they are not part of the default provider order.
 
 The default settings are:
@@ -18,7 +20,7 @@ The default settings are:
   "ai_fallback": {
     "enabled": true,
     "provider_order": ["ollama"],
-    "complex_task_provider_order": ["openrouter_assist", "ollama"],
+    "complex_task_provider_order": ["openrouter_assist", "ollama_coder", "ollama"],
     "timeout_seconds": 45,
     "local_timeout_seconds": 120,
     "openrouter_assist_model": "openrouter/free",
@@ -120,7 +122,7 @@ On startup, `database()` applies idempotent SQLite migrations inside a transacti
 }
 ```
 
-Kxko still uses its configured local Ollama model. No Codex runtime integration or additional package is required.
+The default local models are `deepseek-r1` (main), `mimo-v2.6` (coding), and `autotrust-jev` (decision evaluation). Override them with the top-level `model`, `coding_model`, and `decision_model` settings in `config.json`. No additional package is required.
 
 ## Kxko phone communication
 
