@@ -1,6 +1,6 @@
 ﻿# Kxko configuration and privacy
 
-Kxko reads `config.json` from its project folder. Ollama remains the primary local provider; optional OpenAI and Anthropic API providers are used as fallbacks. Older configuration files are merged with safe defaults when loaded; Kxko does not rewrite them automatically.
+Kxko reads `config.json` from its project folder. It uses local Ollama for routine work and prioritizes OpenAI and Anthropic for complex engineering and 3D tasks. Older configuration files are merged with safe defaults when loaded; Kxko does not rewrite them automatically.
 
 ## AI provider fallback
 
