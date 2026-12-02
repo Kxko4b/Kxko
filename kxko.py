@@ -805,6 +805,11 @@ def owner_task_replaces_active_work(messages):
     )
     if any(phrase in body for phrase in explicit_phrases):
         return True
+    if ".blend" in body and re.search(
+        r"\b(?:continue|resume|improve|edit|update|work on)\b.*\b(?:model|modeling|modelling|blender)\b",
+        body,
+    ):
+        return True
     return bool(re.search(
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
         body,
