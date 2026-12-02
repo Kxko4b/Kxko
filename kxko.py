@@ -718,13 +718,12 @@ def owner_message_requires_action(messages):
     if not body:
         return False
     task_patterns = (
-        r"^\\s*(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
-        r"\\b(?:can|could|would)\\s+you\\s+(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
-        r"\\b(?:i want you to|i'd like you to|your task is to|i need you to)\\s+(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\\s+up|look\\s+into|work\\s+on)\\b",
-        r"\\b(?:then|now)\\s+(?:please\\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\\b",
+        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
+        r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
+        r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
+        r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\b",
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
-
 
 def answer_owner_messages(messages):
     """Answer conversational owner messages that do not request work."""
@@ -2209,7 +2208,7 @@ def autonomous_cycle(run_deadline=None):
         sync_phone_outbox()
         return True
     if phone_messages:
-        print("\\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
+        print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     files = execute_action({"type": "list_files"}, budget=budget)
     goals = get_goals()
