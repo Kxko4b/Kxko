@@ -1065,16 +1065,26 @@ def action_failure_signature(action):
 # ---------------- AI PROVIDER ----------------
 
 class AIProvider:
+    """Local-first provider router with OpenAI and Anthropic API fallbacks."""
+
     def __init__(self, config):
+        self.config = config
         self.provider = config["provider"]
         self.model = config["model"]
         self.endpoint = config["endpoint"].rstrip("/")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 1200)
+        fallback = config.get("ai_fallback", {})
+        self.fallback_enabled = fallback.get("enabled", True) is True
+        self.provider_order = fallback.get(
+            "provider_order", ["ollama", "openai", "anthropic"]
+        )
+        self.remote_timeout = fallback.get("timeout_seconds", 45)
+        self.openai_model = fallback.get("openai_model", "gpt-6.2-sol")
+        self.anthropic_model = fallback.get("anthropic_model", "claude-sonnet-4-6")
 
     def _response_schema(self, required_fields):
         properties = {}
-
         for field in required_fields:
             if field == "action":
                 properties[field] = {
@@ -1084,13 +1094,9 @@ class AIProvider:
                     "additionalProperties": True
                 }
             elif field == "usefulness":
-                properties[field] = {
-                    "type": "string",
-                    "enum": ["low", "medium", "high"]
-                }
+                properties[field] = {"type": "string", "enum": ["low", "medium", "high"]}
             else:
                 properties[field] = {"type": "string"}
-
         if "goal" in required_fields:
             properties.update({
                 "reflection": {"type": "string"},
@@ -1099,7 +1105,6 @@ class AIProvider:
                 "phone_thought": {"type": ["object", "null"]},
                 "phone_notification": {"type": ["object", "null"]}
             })
-
         return {
             "type": "object",
             "properties": properties,
@@ -1107,119 +1112,193 @@ class AIProvider:
             "additionalProperties": False
         }
 
-    def generate_json(self, system, user, budget=None, required_fields=()):
-        if self.provider != "ollama":
-            raise ValueError("Unsupported AI provider: " + self.provider)
+    def _validate_result(self, parsed, required_fields):
+        if not isinstance(parsed, dict):
+            raise ValueError("Model response must be a JSON object.")
+        for field in required_fields:
+            if field not in parsed:
+                raise ValueError("Missing required field: " + field)
+        for field in ("goal", "summary", "assessment", "next_direction"):
+            if field in required_fields and (
+                not isinstance(parsed[field], str) or not parsed[field].strip()
+            ):
+                raise ValueError("Invalid field: " + field)
+        if "action" in required_fields:
+            action = parsed["action"]
+            if not isinstance(action, dict) or not action or not isinstance(action.get("type"), str):
+                raise ValueError("Action must be a non-empty object with a string type.")
+        if "usefulness" in required_fields and parsed["usefulness"] not in ("low", "medium", "high"):
+            raise ValueError("Invalid evaluation usefulness.")
+        return parsed
 
+    def _timeout(self, budget, provider):
+        if budget is not None:
+            remaining = budget.begin_model_call()
+        else:
+            remaining = execution_limits(self.config)["model_call_timeout_seconds"]
+        configured = self.remote_timeout if provider != "ollama" else self.config.get(
+            "execution_limits", {}
+        ).get("model_call_timeout_seconds", 600)
+        return max(1, min(int(configured), remaining))
+
+    def _request_json(self, url, payload, headers, timeout):
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _call_ollama(self, system, user, budget, required_fields):
         messages = [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": json.dumps(user, ensure_ascii=False)
-            }
+            {"role": "user", "content": json.dumps(user, ensure_ascii=False)}
         ]
-
+        last_error = None
         for attempt in range(3):
-            request_timeout = 600 if budget is None else budget.begin_model_call()
+            timeout = self._timeout(budget, "ollama")
             payload = {
-                "model": self.model,
-                "messages": messages,
-                "stream": False,
+                "model": self.model, "messages": messages, "stream": False,
                 "format": self._response_schema(required_fields),
-                "options": {
-                    "temperature": 0.3,
-                    "num_predict": self.max_tokens
-                },
+                "options": {"temperature": 0.3, "num_predict": self.max_tokens},
                 "keep_alive": "5m"
             }
-
-            request = urllib.request.Request(
-                self.endpoint + "/api/chat",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"}
-            )
-
             try:
-                with urllib.request.urlopen(request, timeout=request_timeout) as response:
-                    result = json.loads(response.read())
-
+                result = self._request_json(
+                    self.endpoint + "/api/chat", payload,
+                    {"Content-Type": "application/json"}, timeout
+                )
                 content = result["message"]["content"]
-                parsed = json.loads(content)
-
-                if not isinstance(parsed, dict):
-                    raise ValueError("Model response must be a JSON object.")
-
-                for field in required_fields:
-                    if field not in parsed:
-                        raise ValueError("Missing required field: " + field)
-
-                for field in ("goal", "summary"):
-                    if field in required_fields:
-                        if not isinstance(parsed[field], str) or not parsed[field].strip():
-                            raise ValueError("Invalid field: " + field)
-
-                if "action" in required_fields:
-                    action = parsed["action"]
-                    if not isinstance(action, dict) or not action:
-                        raise ValueError("Action must be a non-empty object.")
-                    if not isinstance(action.get("type"), str):
-                        raise ValueError("Action must contain a string type.")
-
-                for field in ("assessment", "next_direction"):
-                    if field in required_fields:
-                        if not isinstance(parsed[field], str) or not parsed[field].strip():
-                            raise ValueError("Invalid field: " + field)
-
-                if "usefulness" in required_fields:
-                    if parsed["usefulness"] not in ("low", "medium", "high"):
-                        raise ValueError("Invalid evaluation usefulness.")
-
-                return parsed
-
+                return self._validate_result(json.loads(content), required_fields)
             except BudgetExceeded:
                 raise
-
-            except (json.JSONDecodeError, KeyError, ValueError) as error:
-                print(
-                    "\nINVALID MODEL RESPONSE "
-                    + str(attempt + 1) + "/3:",
-                    str(error)[:400]
-                )
-
-                if "content" in locals() and isinstance(content, str):
-                    print("RESPONSE PREVIEW:", content[:500])
-
+            except (json.JSONDecodeError, KeyError, ValueError, urllib.error.URLError, TimeoutError, OSError) as error:
+                last_error = error
                 if attempt < 2:
-                    needed = ", ".join(required_fields) if required_fields else "the required fields"
                     messages.append({
                         "role": "user",
                         "content": (
-                            "Your previous JSON was invalid. "
-                            "Validation error: " + str(error)[:400] + "\n"
-                            "Return a NEW complete JSON object that includes: "
-                            + needed
-                            + ". Use only those fields. Do not copy placeholder text. "
-                            "Do not truncate the response."
+                            "Your previous response was invalid or unavailable. Return a complete JSON "
+                            "object containing these fields: " + ", ".join(required_fields) +
+                            ". Validation/connection issue: " + str(error)[:250]
                         )
                     })
+        raise RuntimeError("Ollama failed: " + str(last_error)[:300])
 
-                else:
-                    remember(
-                        "model_error",
-                        "Three invalid JSON responses: " + str(error)
+    def _call_openai(self, system, user, budget, required_fields):
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+        timeout = self._timeout(budget, "openai")
+        schema = self._response_schema(required_fields)
+        payload = {
+            "model": self.openai_model,
+            "instructions": system,
+            "input": json.dumps(user, ensure_ascii=False),
+            "max_output_tokens": self.max_tokens,
+            "text": {
+                "format": {
+                    "type": "json_schema", "name": "kxko_decision",
+                    "strict": True, "schema": schema
+                }
+            }
+        }
+        result = self._request_json(
+            "https://api.openai.com/v1/responses", payload,
+            {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+            timeout
+        )
+        output_text = result.get("output_text")
+        if not output_text:
+            chunks = []
+            for item in result.get("output", []):
+                for part in item.get("content", []):
+                    if part.get("type") == "output_text":
+                        chunks.append(part.get("text", ""))
+            output_text = "\n".join(chunks)
+        if not output_text:
+            raise ValueError("OpenAI returned no structured text.")
+        return self._validate_result(json.loads(output_text), required_fields)
+
+    def _call_anthropic(self, system, user, budget, required_fields):
+        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
+        timeout = self._timeout(budget, "anthropic")
+        payload = {
+            "model": self.anthropic_model,
+            "max_tokens": self.max_tokens,
+            "system": system,
+            "messages": [{
+                "role": "user",
+                "content": json.dumps(user, ensure_ascii=False)
+            }],
+            "output_config": {
+                "format": {
+                    "type": "json_schema",
+                    "schema": self._response_schema(required_fields)
+                }
+            }
+        }
+        result = self._request_json(
+            "https://api.anthropic.com/v1/messages", payload,
+            {
+                "Content-Type": "application/json",
+                "x-api-key": key,
+                "anthropic-version": "2023-06-01"
+            },
+            timeout
+        )
+        text_parts = [
+            part.get("text", "") for part in result.get("content", [])
+            if part.get("type") == "text"
+        ]
+        if not text_parts:
+            raise ValueError("Anthropic returned no structured text.")
+        return self._validate_result(json.loads("\n".join(text_parts)), required_fields)
+
+    def generate_json(self, system, user, budget=None, required_fields=()):
+        handlers = {
+            "ollama": self._call_ollama,
+            "openai": self._call_openai,
+            "anthropic": self._call_anthropic,
+        }
+        order = self.provider_order if self.fallback_enabled else [self.provider]
+        failures = []
+        for provider in order:
+            handler = handlers.get(provider)
+            if handler is None:
+                failures.append(provider + ": unsupported provider")
+                continue
+            started = time.monotonic()
+            try:
+                parsed = handler(system, user, budget, required_fields)
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                remember("ai_provider", {
+                    "provider": provider, "outcome": "success",
+                    "elapsed_ms": elapsed_ms, "model": (
+                        self.model if provider == "ollama" else
+                        self.openai_model if provider == "openai" else self.anthropic_model
                     )
-
+                })
+                print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
+                return parsed
+            except BudgetExceeded:
+                raise
             except Exception as error:
-                remember("model_error", str(error))
-                print("\nMODEL CONNECTION ERROR:", error)
-                break
-
-        print("No valid response received. Ending this decision safely.")
-
-        message = "No valid JSON response received after three attempts."
+                safe_error = redact_sensitive(str(error))[:300]
+                failures.append(provider + ": " + safe_error)
+                remember("ai_provider", {
+                    "provider": provider, "outcome": "failed",
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "error": safe_error
+                })
+                print("AI PROVIDER FAILED:", provider, safe_error)
+        message = "All configured AI providers failed. " + " | ".join(failures)
         remember("model_error", message)
         raise ValueError(message)
 
+AI = AIProvider(CONFIG)
 AI = AIProvider(CONFIG)
 
 
