@@ -95,7 +95,7 @@ def find_running_application(requested):
                 capture_output=True, text=True, timeout=5, check=True,
             ).stdout
             for row in csv.reader(io.StringIO(output)):
-                if len(row) >= 2 and _compact(os.path.splitext(row[0])[0]) == key:
+                if len(row) >= 2 and (_compact(os.path.splitext(row[0])[0]) == key or (len(key) >= 5 and _compact(os.path.splitext(row[0])[0]).startswith(key))):
                     try:
                         pid = int(row[1].replace(",", ""))
                     except ValueError:
