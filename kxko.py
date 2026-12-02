@@ -65,12 +65,14 @@ DEFAULT_CONFIG = {
     "max_tokens": 1200,
     "ai_fallback": {
         "enabled": True,
-        "provider_order": ["ollama", "openai", "anthropic"],
+        "provider_order": ["ollama"],
         "timeout_seconds": 45,
         "local_timeout_seconds": 120,
         "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
-        "complex_task_provider_order": ["openai", "anthropic", "ollama"],
+        "openrouter_assist_model": "openrouter/free",
+        "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
+        "complex_task_provider_order": ["openrouter_assist", "ollama"],
     },
     "cycle_interval": 30,
     "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
@@ -145,7 +147,7 @@ def load_config(path=None):
     if (
         not isinstance(provider_order, list) or not provider_order
         or len(provider_order) > 3
-        or any(provider not in ("ollama", "openai", "anthropic") for provider in provider_order)
+        or any(provider not in ("ollama", "openai", "anthropic", "openrouter_assist") for provider in provider_order)
         or len(set(provider_order)) != len(provider_order)
     ):
         raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
@@ -153,7 +155,7 @@ def load_config(path=None):
     if (
         not isinstance(complex_order, list) or not complex_order
         or len(complex_order) > 3
-        or any(provider not in ("ollama", "openai", "anthropic") for provider in complex_order)
+        or any(provider not in ("ollama", "openai", "anthropic", "openrouter_assist") for provider in complex_order)
         or len(set(complex_order)) != len(complex_order)
     ):
         raise ValueError("ai_fallback.complex_task_provider_order must contain unique supported providers.")
@@ -163,10 +165,14 @@ def load_config(path=None):
     local_timeout_seconds = config["ai_fallback"].get("local_timeout_seconds")
     if isinstance(local_timeout_seconds, bool) or not isinstance(local_timeout_seconds, int) or not 5 <= local_timeout_seconds <= 600:
         raise ValueError("ai_fallback.local_timeout_seconds must be between 5 and 600.")
-    for model_key in ("openai_model", "anthropic_model"):
+    for model_key in ("openai_model", "anthropic_model", "openrouter_assist_model"):
         model_name = config["ai_fallback"].get(model_key)
         if not isinstance(model_name, str) or not model_name.strip() or len(model_name) > 200:
             raise ValueError("ai_fallback." + model_key + " must be a non-empty model name.")
+    assist_url = config["ai_fallback"].get("openrouter_assist_url")
+    parsed_assist_url = urlparse(assist_url) if isinstance(assist_url, str) else None
+    if not parsed_assist_url or parsed_assist_url.scheme != "https" or not parsed_assist_url.netloc:
+        raise ValueError("ai_fallback.openrouter_assist_url must be a valid HTTPS URL.")
 
     communication = stored.get("communication", {})
     if not isinstance(communication, dict):
@@ -1152,8 +1158,13 @@ class AIProvider:
         self.local_timeout = fallback.get("local_timeout_seconds", 120)
         self.openai_model = fallback.get("openai_model", "gpt-6.2-sol")
         self.anthropic_model = fallback.get("anthropic_model", "claude-sonnet-4-6")
+        self.openrouter_assist_model = fallback.get("openrouter_assist_model", "openrouter/free")
+        self.openrouter_assist_url = fallback.get(
+            "openrouter_assist_url",
+            "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist"
+        ).rstrip("/")
         self.complex_task_provider_order = fallback.get(
-            "complex_task_provider_order", ["openai", "anthropic", "ollama"]
+            "complex_task_provider_order", ["openrouter_assist", "ollama"]
         )
 
     def _response_schema(self, required_fields):
@@ -1281,6 +1292,37 @@ class AIProvider:
             raise ValueError("OpenAI returned no structured text.")
         return self._validate_result(json.loads(output_text), required_fields)
 
+    def _call_openrouter_assist(self, system, user, budget, required_fields):
+        """Use the secured Supabase Edge Function; the OpenRouter key stays server-side."""
+        agent_key = os.environ.get("KXKO_AGENT_SECRET", "").strip()
+        if not agent_key:
+            raise RuntimeError("KXKO_AGENT_SECRET is not configured.")
+        timeout = self._timeout(budget, "openrouter_assist")
+        schema = self._response_schema(required_fields)
+        prompt = (
+            "You are Kxko's reasoning provider. Follow the system instructions and return "
+            "ONLY one valid JSON object matching this schema. Do not use markdown fences.\n"
+            "REQUIRED JSON SCHEMA:\n" + json.dumps(schema, ensure_ascii=False) +
+            "\n\nSYSTEM INSTRUCTIONS:\n" + str(system) +
+            "\n\nUSER INPUT JSON:\n" + json.dumps(user, ensure_ascii=False)
+        )
+        result = self._request_json(
+            self.openrouter_assist_url,
+            {"task": "complex_work", "prompt": prompt},
+            {
+                "Content-Type": "application/json",
+                "x-kxko-agent-key": agent_key,
+            },
+            timeout
+        )
+        output_text = result.get("text", "")
+        if not isinstance(output_text, str) or not output_text.strip():
+            raise ValueError("OpenRouter assist returned no structured text.")
+        output_text = output_text.strip()
+        if output_text.startswith("```"):
+            output_text = re.sub(r"^\`\`\`(?:json)?\s*|\s*\`\`\`$", "", output_text, flags=re.IGNORECASE).strip()
+        return self._validate_result(json.loads(output_text), required_fields)
+
     def _call_anthropic(self, system, user, budget, required_fields):
         key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         if not key:
@@ -1323,12 +1365,13 @@ class AIProvider:
             "ollama": self._call_ollama,
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
+            "openrouter_assist": self._call_openrouter_assist,
         }
         if not self.fallback_enabled:
             order = [self.provider]
         elif self._is_complex_task(system, user):
-            # For engineering and 3D work, prefer cloud reasoning models.
-            # Ollama remains the final fallback if both cloud providers fail.
+            # For coding, modelling and other demanding work, use the secured
+            # OpenRouter proxy first. Local Ollama remains the fallback.
             order = self.complex_task_provider_order
         else:
             order = self.provider_order
@@ -1346,7 +1389,9 @@ class AIProvider:
                     "provider": provider, "outcome": "success",
                     "elapsed_ms": elapsed_ms, "model": (
                         self.model if provider == "ollama" else
-                        self.openai_model if provider == "openai" else self.anthropic_model
+                        self.openai_model if provider == "openai" else
+                        self.anthropic_model if provider == "anthropic" else
+                        self.openrouter_assist_model
                     )
                 })
                 print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
@@ -1366,7 +1411,6 @@ class AIProvider:
         remember("model_error", message)
         raise ValueError(message)
 
-AI = AIProvider(CONFIG)
 AI = AIProvider(CONFIG)
 
 
