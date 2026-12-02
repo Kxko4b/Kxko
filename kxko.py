@@ -2564,6 +2564,58 @@ def autonomous_cycle(run_deadline=None):
             return True
 
         action = coerce_model_action(decision.get("action", {}))
+
+        # Small local models can keep emitting stale Blender actions or repeat
+        # launching/searching even after the owner has replaced that project.
+        # Apply a deterministic Roblox workflow fallback before validation.
+        if owner_task_active and owner_message_requires_action(owner_task_messages):
+            owner_text = " ".join(
+                str(row[3]) for row in owner_task_messages
+                if len(row) > 3
+            ).casefold()
+            if "roblox" in owner_text:
+                action_type = action.get("type") if isinstance(action, dict) else ""
+                roblox_project_exists = any(
+                    isinstance(project, dict)
+                    and "roblox" in str(project.get("name", "")).casefold()
+                    for project in projects
+                )
+                stale_or_looping_action = (
+                    action_type in {
+                        "create_robx_game", "create_robolex_game",
+                        "create_blender_scene", "add_blender_objects",
+                        "list_blender_projects", "browser_search",
+                    }
+                    or (
+                        action_type == "open_application"
+                        and "roblox" in str(action.get("name", "")).casefold()
+                    )
+                )
+                if stale_or_looping_action:
+                    if not roblox_project_exists:
+                        action = {
+                            "type": "create_project_plan",
+                            "name": "Roblox game development",
+                            "description": (
+                                "Research and build a playable Roblox experience "
+                                "in Roblox Studio, starting from a small polished core loop."
+                            ),
+                            "completion_criteria": (
+                                "A playable Roblox Studio experience with a clear core "
+                                "gameplay loop, working controls, objective, and tested start-to-finish flow."
+                            ),
+                            "tasks": [
+                                {"title": "Choose a focused game concept", "description": "Research proven Roblox design principles and choose a feasible original concept."},
+                                {"title": "Build the playable greybox", "description": "Create the map, spawn point, core interactable objects, and basic player flow in Roblox Studio."},
+                                {"title": "Implement the core gameplay loop", "description": "Add the main objective, feedback, and simple progression using supported Studio tools."},
+                                {"title": "Polish and test", "description": "Test the experience in Studio, fix issues, and improve readability and onboarding."},
+                            ],
+                        }
+                        decision["summary"] = "Create a persistent Roblox game plan instead of repeating an invalid or stale action."
+                    else:
+                        action = {"type": "observe_desktop"}
+                        decision["summary"] = "Inspect Roblox Studio and continue building the active Roblox game instead of repeating setup or stale Blender work."
+
         if isinstance(decision, dict):
             decision["action"] = action
         try:
