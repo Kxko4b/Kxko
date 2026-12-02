@@ -131,6 +131,8 @@ def load_config(path=None):
         config["model"] = "deepseek-r1"
     config.setdefault("coding_model", "mimo-v2.6")
     config.setdefault("decision_model", "openrouter/free")
+    if stored.get("decision_model") == "autotrust-jev":
+        config["decision_model"] = "openrouter/free"
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
@@ -897,8 +899,7 @@ def answer_owner_messages(messages):
                 raise ValueError("The answer was empty.")
             answer = redact_sensitive(text).strip()[:4000]
             if not answer:
-                raise ValueError("The answer was empty after redaction.")        except Exception as error:
-            attempts = owner_message_attempts(message_id, increment=True)
+                raise ValueError("The answer was empty after redaction.")        except Exception as error:            attempts = owner_message_attempts(message_id, increment=True)
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
                 redact_sensitive(str(error))[:200]
@@ -1797,8 +1798,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     # Listing installed applications is only a discovery step. For this explicit
     # owner task, the activity log already confirmed the exact Start Menu name.
     # Do not let a small model spend another cycle repeating the inventory.
-    if action_type == "list_applications":
-        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
+    if action_type == "list_applications":        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
             "type": "open_application",
             "name": "Roblox Studio",
             "reason": "to research Roblox game design and begin building the owner's requested game",
@@ -2697,8 +2697,7 @@ def autonomous_cycle(run_deadline=None):
         memory = [
             item for item in memory
             if item[1] not in {"decision", "evaluation", "result", "action_failure", "blocked_action"}
-        ]
-    disabled_categories = memory_settings()["disabled_categories"]
+        ]    disabled_categories = memory_settings()["disabled_categories"]
     with database_connection() as con:
         if owner_task_active or "decision" in disabled_categories:
             previous_decisions = []
@@ -3564,6 +3563,5 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
 
