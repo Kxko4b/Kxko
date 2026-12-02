@@ -20,6 +20,7 @@ The fallback defaults are:
     "enabled": true,
     "provider_order": ["ollama", "openai", "anthropic"],
     "timeout_seconds": 45,
+    "local_timeout_seconds": 120,
     "openai_model": "gpt-6.2-sol",
     "anthropic_model": "claude-sonnet-4-6"
   }
@@ -33,7 +34,7 @@ Set API keys only in the Windows user environment, never in config.json, source 
 [Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "YOUR_KEY", "User")
 ```
 
-Restart the managed Kxko process after changing environment variables. These providers have separate API billing; a ChatGPT subscription does not include OpenAI API usage. Keep API usage disabled by leaving the keys unset, and involve a parent/guardian before setting up any paid API billing.
+Restart the PowerShell window running sync_service.py after changing environment variables, because the managed agent inherits that process environment. These providers have separate API billing; a ChatGPT subscription does not include OpenAI API usage. Keep API usage disabled by leaving the keys unset, and involve a parent/guardian before setting up any paid API billing.
 
 Provider success/failure, latency, and redacted error summaries are recorded in Kxko's local event database under the ai_provider category. If all providers fail, Kxko raises a clear error and retains its normal safe failure behavior. This integration does not connect to this particular ChatGPT conversation: there is no supported endpoint for an external program to invoke a live ChatGPT chat session. The OpenAI API is the supported independent GPT connection.
 
