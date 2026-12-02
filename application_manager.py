@@ -112,7 +112,7 @@ def register_owned_application(process_id, name):
     REGISTRY.write_text(json.dumps(registry, indent=2), encoding="utf-8")
 
 
-def close_owned_applications():
+def close_owned_applications(except_name=None):
     """Request graceful closure of Kxko-launched app windows; never force-kill."""
     if os.name != "nt":
         return {"requested": [], "skipped": [], "error": "Windows only"}
@@ -121,6 +121,9 @@ def close_owned_applications():
     requested, skipped = [], []
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     for pid_text, metadata in list(registry.items()):
+        app_name = metadata.get("name", "") if isinstance(metadata, dict) else ""
+        if except_name and _compact(app_name) == _compact(except_name):
+            continue
         try:
             pid = int(pid_text)
         except (TypeError, ValueError):
