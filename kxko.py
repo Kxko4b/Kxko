@@ -150,6 +150,10 @@ def load_config(path=None):
         raise ValueError("ai_fallback must be a JSON object.")
     fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
     config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
+    # The previous 120-second default is too short for cold starts on this
+    # low-power local machine; migrate that default while preserving custom values.
+    if ai_fallback.get("local_timeout_seconds") == 120:
+        config["ai_fallback"]["local_timeout_seconds"] = 240
     # Migrate the previous built-in provider orders to the new secured OpenRouter
     # proxy. Explicitly customised orders remain untouched.
     if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
