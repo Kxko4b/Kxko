@@ -4,13 +4,13 @@ Kxko reads `config.json` from its project folder. Ollama remains the primary loc
 
 ## AI provider fallback
 
-Kxko tries providers in this default order:
+Kxko selects a provider order based on task complexity:
 
-1. Ollama (qwen2.5:3b) on the local machine.
-2. OpenAI Responses API, when OPENAI_API_KEY is present.
-3. Anthropic Messages API, when ANTHROPIC_API_KEY is present.
+- Routine tasks use the configured local-first order: Ollama (qwen2.5:3b), OpenAI, then Anthropic.
+- Complex engineering and 3D tasks use the cloud-first order: OpenAI, then Anthropic, then local Ollama.
+- Complex-task detection covers coding, debugging, software and API/database architecture, implementation, Blender, 3D modelling, Roblox Studio/game development, and technical design.
 
-A provider failure, invalid response, or timeout advances to the next configured provider. Every provider must return the same validated JSON contract; the resulting action still passes through Kxko's existing action validation and permission checks. API providers do not receive desktop access or execute actions themselves.
+A provider failure, invalid response, or timeout advances to the next provider in the selected order. A successful first provider ends the call; Kxko does not pay to run both cloud models on every task. If OpenAI fails, Claude is tried next for complex work; if Claude also fails, local Ollama is the final fallback. Every provider must return the same validated JSON contract; the resulting action still passes through Kxko's existing action validation and permission checks. API providers do not receive desktop access or execute actions themselves.
 
 The fallback defaults are:
 
@@ -19,6 +19,7 @@ The fallback defaults are:
   "ai_fallback": {
     "enabled": true,
     "provider_order": ["ollama", "openai", "anthropic"],
+    "complex_task_provider_order": ["openai", "anthropic", "ollama"],
     "timeout_seconds": 45,
     "local_timeout_seconds": 120,
     "openai_model": "gpt-6.2-sol",
