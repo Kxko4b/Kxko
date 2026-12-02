@@ -207,5 +207,25 @@ class UsefulnessFixesTests(unittest.TestCase):
             self.assertIn("create_blender_scene", captured["instruction"])
 
 
+    def test_wait_before_that_pauses_previous_owner_task(self):
+        message = [(9, "conversation", "message",
+                    "Wait. Before you do that. I want you to make a website showing what you're doing, with your own diary and a history of what you did.")]
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+    def test_website_diary_task_gets_deterministic_plan_after_model_failure(self):
+        message = [(9, "conversation", "message",
+                    "Wait. Before you do that. I want you to make a website where you show what you're doing and have your own diary. Also show what you did.")]
+        fallback = kxko.owner_task_model_failure_fallback(message)
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback["action"]["type"], "create_project_plan")
+        self.assertEqual(fallback["action"]["name"], "Kxko activity and diary website")
+        self.assertEqual(len(fallback["action"]["tasks"]), 4)
+        kxko.validate_action(fallback["action"])
+
+    def test_model_failure_fallback_ignores_unrelated_owner_tasks(self):
+        message = [(9, "conversation", "message", "Please research how to make a good Roblox game.")]
+        self.assertIsNone(kxko.owner_task_model_failure_fallback(message))
+
 if __name__ == "__main__":
     unittest.main()
