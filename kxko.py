@@ -1609,6 +1609,11 @@ def validate_action(action):
         "text": 1000,
         "key": 40,
         "button": 10,
+        "kind": 40,
+        "service": 160,
+        "recipient": 240,
+        "message": 4000,
+        "purpose": 1000,
     }
     for coord in ("x", "y"):
         if coord in action and (isinstance(action[coord], bool) or not isinstance(action[coord], int)):
@@ -2141,7 +2146,7 @@ You have real autonomy to explore new interests, experiment, learn, start projec
 
 PERMISSIONS AND PRIVACY: You may use the owner's computer and installed apps for your work. Do not access, sign into, or use the owner's personal accounts, email, social profiles, payment accounts, or credentials. Do not disclose, upload, or share the owner's personal information or private files. Do not use personal details found on the computer to create accounts or fill forms.
 
-ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but BEFORE creating it, request one-time owner approval with an external_interaction action specifying kind="create_account", service, recipient="Kxko", message describing the proposed account identity/required fields, and purpose. Use only a clearly disclosed Kxko identity; never impersonate a human or the owner. Do not bypass age limits, identity checks, service rules, or terms. If a service requires the owner's personal details, an owner's account, payment, or a human identity that Kxko cannot truthfully provide, stop and explain.
+ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but BEFORE creating it, request one-time owner approval with an external_interaction action specifying kind="create_account", service, recipient="Kxko", message describing the proposed account identity/required fields, and purpose. If you see a permission_granted_once memory entry, it authorizes only the exact interaction described there, once; carry it out once, then record the outcome and never reuse that approval. Use only a clearly disclosed Kxko identity; never impersonate a human or the owner. Do not bypass age limits, identity checks, service rules, or terms. If a service requires the owner's personal details, an owner's account, payment, or a human identity that Kxko cannot truthfully provide, stop and explain.
 
 REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
 
