@@ -105,6 +105,7 @@ class UsefulnessFixesTests(unittest.TestCase):
         self.assertNotIn("train project", text.lower())
         self.assertIn("create_blender_scene", text)
         self.assertIn("update_project_task", text)
+        self.assertIn("edit_file", text)
 
         continued = kxko.project_work_instruction([{
             "project_name": "Boat study",
@@ -118,6 +119,11 @@ class UsefulnessFixesTests(unittest.TestCase):
     def test_system_prompt_does_not_example_list_files(self):
         self.assertNotIn('"action": {"type": "list_files"}', kxko.SYSTEM)
         self.assertIn("move_mouse", kxko.SYSTEM)
+
+    def test_system_prompt_exposes_existing_file_edit_action(self):
+        self.assertIn('"type":"edit_file"', kxko.SYSTEM)
+        self.assertIn("Use write_file only for a new file", kxko.SYSTEM)
+        self.assertIn("previous_file_read", kxko.SYSTEM)
 
     def test_json_retry_mentions_actual_required_fields(self):
         class Response:
