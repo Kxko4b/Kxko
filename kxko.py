@@ -67,7 +67,8 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "provider_order": ["ollama", "openai", "anthropic"],
         "timeout_seconds": 45,
-        "openai_model": "gpt-6.2-sol",
+        "local_timeout_seconds": 120,
+        "openai_model: "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
     },
     "cycle_interval": 30,
@@ -150,6 +151,9 @@ def load_config(path=None):
     timeout_seconds = config["ai_fallback"].get("timeout_seconds")
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 5 <= timeout_seconds <= 180:
         raise ValueError("ai_fallback.timeout_seconds must be between 5 and 180.")
+    local_timeout_seconds = config["ai_fallback"].get("local_timeout_seconds")
+    if isinstance(local_timeout_seconds, bool) or not isinstance(local_timeout_seconds, int) or not 5 <= local_timeout_seconds <= 600:
+        raise ValueError("ai_fallback.local_timeout_seconds must be between 5 and 600.")
     for model_key in ("openai_model", "anthropic_model"):
         model_name = config["ai_fallback"].get(model_key)
         if not isinstance(model_name, str) or not model_name.strip() or len(model_name) > 200:
