@@ -59,9 +59,9 @@ DEFAULT_EXECUTION_LIMITS = {
 
 DEFAULT_CONFIG = {
     "provider": "ollama",
-    "model": "deepseek-r1",
+    "model": "nemotron-3.5-bolt:e4b",
     "coding_model": "mimo-v2.6",
-    "decision_model": "openrouter/free",
+    "decision_model": "mesta/mantra:4b",
     "endpoint": "http://localhost:11434",
     "temperature": 0.7,
     "max_tokens": 1200,
@@ -126,15 +126,15 @@ def load_config(path=None):
 
     config = dict(DEFAULT_CONFIG)
     config.update(stored)
-    # Use the previously installed lightweight model on this low-power machine.
-    # deepseek-r1 was repeatedly timing out on the owner's 4-core / 16 GB PC.
-    # qwen2.5:3b was the known working local model before that default changed.
+    # Migrate the previous local default to the requested Nemotron model.
+    # Keep any other explicitly configured model unchanged.
     if stored.get("model") in ("qwen2.5:3b", "deepseek-r1"):
-        config["model"] = "qwen2.5:3b"
+        config["model"] = "nemotron-3.5-bolt:e4b"
     config.setdefault("coding_model", "mimo-v2.6")
-    config.setdefault("decision_model", "openrouter/free")
-    if stored.get("decision_model") == "autotrust-jev":
-        config["decision_model"] = "openrouter/free"
+    # Use a small Ollama model fine-tuned specifically for decisions and action selection.
+    config.setdefault("decision_model", "mesta/mantra:4b")
+    if stored.get("decision_model") in ("openrouter/free", "autotrust-jev"):
+        config["decision_model"] = "mesta/mantra:4b"
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
@@ -1424,8 +1424,9 @@ class AIProvider:
         if not self.fallback_enabled:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
-            # Evaluate completed actions with the dedicated decision model.
-            order = ["openrouter_decision", "ollama"]
+            # Evaluate completed actions locally with the specialist decision model first.
+            # Keep cloud evaluation and the main local model as fallbacks.
+            order = ["ollama_decision", "openrouter_decision", "ollama"]
         elif self._is_complex_task(system, user):
             # Cloud reasoning first; specialist local coder, then main model.
             order = self.complex_task_provider_order
