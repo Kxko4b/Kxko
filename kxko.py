@@ -1362,6 +1362,7 @@ class AIProvider:
             },
             timeout
         )
+        print("AI API GATEWAY SUCCESS:", str(result.get("provider", "unknown")), str(result.get("model", "unknown")))
         output_text = result.get("text", "")
         if not isinstance(output_text, str) or not output_text.strip():
             raise ValueError("OpenRouter assist returned no structured text.")
