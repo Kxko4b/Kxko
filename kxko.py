@@ -491,7 +491,7 @@ _REDACTION_PATTERNS = (
     (re.compile(r"(?i)([\"']?(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)[\"']?\s*[:=]\s*[\"']?)[^\s,;\"'}]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)([?&](?:password|passwd|secret|token|session[_-]?id|key|api[_-]?key|code|auth)=)[^&#\s]+"), r"\1[REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
-    (re.compile(r"(?<![\\w.])(?!\\d{1,3}(?:\\.\\d{1,3}){3}(?!\\d))\\+?\\d[\\d(). -]{7,}\\d(?![\\w.])"), "[REDACTED_PHONE]"),
+    (re.compile(r"(?<![\w.])(?!\d{1,3}(?:\.\d{1,3}){3}(?!\d))\+?\d[\d(). -]{7,}\d(?![\w.])"), "[REDACTED_PHONE]"),
     (re.compile(r"(?i)[A-Z]:\\Users\\[^\\\s]+"), r"[REDACTED_USER_PATH]"),
 )
 
