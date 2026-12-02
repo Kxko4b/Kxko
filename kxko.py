@@ -126,6 +126,11 @@ def load_config(path=None):
 
     config = dict(DEFAULT_CONFIG)
     config.update(stored)
+    # Replace the previous bundled default without overriding a deliberately chosen model.
+    if stored.get("model") == "qwen2.5:3b":
+        config["model"] = "deepseek-r1"
+    config.setdefault("coding_model", "mimo-v2.6")
+    config.setdefault("decision_model", "autotrust-jev")
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
