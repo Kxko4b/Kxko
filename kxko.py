@@ -2484,17 +2484,37 @@ def enforce_persistent_blender_goal_action(action, decision, context):
             inspection_matches = False
 
     kind = action.get("type") if isinstance(action, dict) else None
-    if kind == "inspect_blender_file":
-        corrected = {"type": "inspect_blender_file", "path": relative_path}
-        if action != corrected:
-            decision["summary"] = "Inspect the exact owner-requested Blender file before making changes."
-        return corrected
-
     if not inspection_matches:
         decision["summary"] = (
             "Inspect the exact existing Blender file first; no geometry will be added before inspection."
         )
         return {"type": "inspect_blender_file", "path": relative_path}
+
+    if kind == "inspect_blender_file":
+        generated_objects = blender_wheel_objects_from_inspection(inspection)
+        if generated_objects:
+            decision["summary"] = (
+                "The file has already been inspected. Add proportioned wheel and hub assemblies "
+                "using the existing train-body bounds instead of repeating the inspection."
+            )
+            return {
+                "type": "add_blender_objects_to_file",
+                "path": relative_path,
+                "objects": generated_objects,
+            }
+        decision["summary"] = (
+            "The existing file is already inspected, but no safe wheel placement could be derived. "
+            "Record the blocker rather than repeatedly inspecting or adding guessed geometry."
+        )
+        return {
+            "type": "diary",
+            "content": (
+                "The Koploper file inspection is available, but its object inventory did not yield "
+                "a safe unambiguous train-body bounding box for automatic wheel placement. "
+                "No geometry was changed. The next step is to identify the main car-body mesh "
+                "and its orientation from the inspection before making a targeted update."
+            ),
+        }
 
     if kind == "add_blender_objects_to_file" and isinstance(action.get("objects"), list) and action["objects"]:
         corrected = {
