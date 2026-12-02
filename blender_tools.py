@@ -317,11 +317,13 @@ def inspect_existing_file(relative_path, workspace, *, blender_executable=None, 
     if not runner.is_file():
         raise FileNotFoundError("The trusted Blender file inspector is missing.")
 
-    output_dir = root / "blender_inspections"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if not output_dir.resolve().is_relative_to(root):
+    blender_root = root / "blender"
+    blender_root.mkdir(parents=True, exist_ok=True)
+    if not blender_root.resolve().is_relative_to(root):
         raise ValueError("Inspection output resolves outside the workspace.")
-    token = uuid.uuid4().hex[:10]
+    token = uuid.uuid4().hex[:12]
+    output_dir = blender_root / ("scene_" + token)
+    output_dir.mkdir(parents=True, exist_ok=False)
     render_file = output_dir / (blend_file.stem + "_inspection_" + token + ".png")
     result_file = output_dir / (blend_file.stem + "_inspection_" + token + ".json")
     timeout = min(
@@ -376,12 +378,14 @@ def add_objects_to_file(relative_path, objects, workspace, *, blender_executable
     if not runner.is_file():
         raise FileNotFoundError("The trusted Blender scene runner is missing.")
 
-    output_dir = root / "blender_inspections"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if not output_dir.resolve().is_relative_to(root):
+    blender_root = root / "blender"
+    blender_root.mkdir(parents=True, exist_ok=True)
+    if not blender_root.resolve().is_relative_to(root):
         raise ValueError("Blender output directory resolves outside the workspace.")
 
-    token = uuid.uuid4().hex[:10]
+    token = uuid.uuid4().hex[:12]
+    output_dir = blender_root / ("scene_" + token)
+    output_dir.mkdir(parents=True, exist_ok=False)
     backup_file = blend_file.with_name(
         blend_file.stem + "_kxko_backup_" + token + blend_file.suffix
     )
