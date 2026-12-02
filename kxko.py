@@ -1326,7 +1326,11 @@ class AIProvider:
             raise ValueError("OpenRouter assist returned no structured text.")
         output_text = output_text.strip()
         if output_text.startswith("```"):
-            output_text = re.sub(r"^\`\`\`(?:json)?\s*|\s*\`\`\`$", "", output_text, flags=re.IGNORECASE).strip()
+            output_text = output_text[3:].strip()
+            if output_text[:4].lower() == "json":
+                output_text = output_text[4:].strip()
+            if output_text.endswith("```"):
+                output_text = output_text[:-3].strip()
         return self._validate_result(json.loads(output_text), required_fields)
 
     def _call_anthropic(self, system, user, budget, required_fields):
