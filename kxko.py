@@ -3151,7 +3151,7 @@ For an owner request to continue an existing .blend file, inspect that exact fil
 - observe_desktop: {"type":"observe_desktop"}
 - share_desktop_screenshot: {"type":"share_desktop_screenshot","title":"Progress update","description":"What this screenshot shows"}
 - request_permission: {"type":"request_permission","action":{"type":"external_interaction","kind":"create_account","service":"Service name","recipient":"Kxko","message":"Proposed Kxko identity and required account details","purpose":"Why the account is useful"},"summary":"Create a Kxko account on this service","reason":"Why it is needed"} (for messages use kind="contact_person", exact recipient and exact message)
-Local/private browser destinations cannot be opened with the research browser. Never suggest ngrok or another public tunnel to bypass this restriction; request one-time owner approval for the exact browser_open URL instead.
+Local/private browser destinations cannot be opened with the research browser. Never suggest ngrok or another public tunnel to bypass this restriction; request one-time owner approval for the exact browser_open URL instead. If a previous log shows [REDACTED_PHONE] in a URL, do not copy or reconstruct that placeholder; run preview_website again to obtain a fresh exact loopback URL, then request approval for it.
 - Desktop input actions are also available: move_mouse {"type":"move_mouse","x":100,"y":200}; click {"type":"click","x":100,"y":200,"button":"left"}; type_text {"type":"type_text","text":"..."}; press_key {"type":"press_key","key":"enter"}; launch_program {"type":"launch_program","name":"Program name","reason":"why"}.
 
 
