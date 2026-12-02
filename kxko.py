@@ -61,7 +61,7 @@ DEFAULT_CONFIG = {
     "provider": "ollama",
     "model": "deepseek-r1",
     "coding_model": "mimo-v2.6",
-    "decision_model": "autotrust-jev",
+    "decision_model": "openrouter/free",
     "endpoint": "http://localhost:11434",
     "temperature": 0.7,
     "max_tokens": 1200,
@@ -130,7 +130,7 @@ def load_config(path=None):
     if stored.get("model") == "qwen2.5:3b":
         config["model"] = "deepseek-r1"
     config.setdefault("coding_model", "mimo-v2.6")
-    config.setdefault("decision_model", "autotrust-jev")
+    config.setdefault("decision_model", "openrouter/free")
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
@@ -160,7 +160,7 @@ def load_config(path=None):
     if (
         not isinstance(provider_order, list) or not provider_order
         or len(provider_order) > 4
-        or any(provider not in ("ollama", "ollama_coder", "ollama_decision", "openai", "anthropic", "openrouter_assist") for provider in provider_order)
+        or any(provider not in ("ollama", "ollama_coder", "ollama_decision", "openai", "anthropic", "openrouter_assist", "openrouter_decision") for provider in provider_order)
         or len(set(provider_order)) != len(provider_order)
     ):
         raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
@@ -168,7 +168,7 @@ def load_config(path=None):
     if (
         not isinstance(complex_order, list) or not complex_order
         or len(complex_order) > 4
-        or any(provider not in ("ollama", "openai", "anthropic", "openrouter_assist") for provider in complex_order)
+        or any(provider not in ("ollama", "ollama_coder", "openai", "anthropic", "openrouter_assist") for provider in complex_order)
         or len(set(complex_order)) != len(complex_order)
     ):
         raise ValueError("ai_fallback.complex_task_provider_order must contain unique supported providers.")
@@ -897,8 +897,7 @@ def answer_owner_messages(messages):
                 raise ValueError("The answer was empty.")
             answer = redact_sensitive(text).strip()[:4000]
             if not answer:
-                raise ValueError("The answer was empty after redaction.")
-        except Exception as error:
+                raise ValueError("The answer was empty after redaction.")        except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
@@ -1312,7 +1311,7 @@ class AIProvider:
             raise ValueError("OpenAI returned no structured text.")
         return self._validate_result(json.loads(output_text), required_fields)
 
-    def _call_openrouter_assist(self, system, user, budget, required_fields):
+    def _call_openrouter_assist(self, system, user, budget, required_fields, task="complex_work"):
         """Use the secured Supabase Edge Function; the OpenRouter key stays server-side."""
         agent_key = os.environ.get("KXKO_AGENT_SECRET", "").strip()
         if not agent_key:
@@ -1328,7 +1327,7 @@ class AIProvider:
         )
         result = self._request_json(
             self.openrouter_assist_url,
-            {"task": "complex_work", "prompt": prompt},
+            {"task": task, "prompt": prompt},
             {
                 "Content-Type": "application/json",
                 "x-kxko-agent-key": agent_key,
@@ -1389,6 +1388,7 @@ class AIProvider:
             "ollama": self._call_ollama,
             "ollama_coder": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.coding_model),
             "ollama_decision": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.decision_model),
+            "openrouter_decision": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "decision_eval"),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
@@ -1397,7 +1397,7 @@ class AIProvider:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
             # Evaluate completed actions with the dedicated decision model.
-            order = ["ollama_decision", "ollama"]
+            order = ["openrouter_decision", "ollama"]
         elif self._is_complex_task(system, user):
             # Cloud reasoning first; specialist local coder, then main model.
             order = self.complex_task_provider_order
@@ -1419,6 +1419,7 @@ class AIProvider:
                         self.model if provider == "ollama" else
                         self.coding_model if provider == "ollama_coder" else
                         self.decision_model if provider == "ollama_decision" else
+                        self.decision_model if provider == "openrouter_decision" else
                         self.openai_model if provider == "openai" else
                         self.anthropic_model if provider == "anthropic" else
                         self.openrouter_assist_model
@@ -1797,8 +1798,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     # owner task, the activity log already confirmed the exact Start Menu name.
     # Do not let a small model spend another cycle repeating the inventory.
     if action_type == "list_applications":
-        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."
-        return {
+        decision["summary"] = "Launch Roblox Studio directly; its installed application name is already known."        return {
             "type": "open_application",
             "name": "Roblox Studio",
             "reason": "to research Roblox game design and begin building the owner's requested game",
@@ -2698,7 +2698,6 @@ def autonomous_cycle(run_deadline=None):
             item for item in memory
             if item[1] not in {"decision", "evaluation", "result", "action_failure", "blocked_action"}
         ]
-
     disabled_categories = memory_settings()["disabled_categories"]
     with database_connection() as con:
         if owner_task_active or "decision" in disabled_categories:
@@ -3565,7 +3564,6 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
 
 
