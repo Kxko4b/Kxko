@@ -1241,8 +1241,20 @@ class AIProvider:
             url, data=json.dumps(payload).encode("utf-8"),
             headers=headers, method="POST"
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            # Preserve the provider's response body: Ollama and hosted APIs use
+            # it to explain malformed payloads, unsupported schemas, and quotas.
+            try:
+                detail = error.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                detail = ""
+            message = "HTTP " + str(error.code)
+            if detail:
+                message += ": " + detail[:1200]
+            raise RuntimeError(message) from error
 
     def _call_ollama(self, system, user, budget, required_fields, model=None):
         selected_model = model or self.model
