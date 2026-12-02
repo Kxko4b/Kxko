@@ -1,6 +1,41 @@
 ﻿# Kxko configuration and privacy
 
-Kxko reads `config.json` from its project folder. Ollama remains the only supported provider and the endpoint must use local HTTP (`localhost`, `127.0.0.1`, or `::1`). Older configuration files are merged with safe defaults when loaded; Kxko does not rewrite them automatically. The checked-in configuration includes the current defaults.
+Kxko reads `config.json` from its project folder. Ollama remains the primary local provider; optional OpenAI and Anthropic API providers are used as fallbacks. Older configuration files are merged with safe defaults when loaded; Kxko does not rewrite them automatically.
+
+## AI provider fallback
+
+Kxko tries providers in this default order:
+
+1. Ollama (qwen2.5:3b) on the local machine.
+2. OpenAI Responses API, when OPENAI_API_KEY is present.
+3. Anthropic Messages API, when ANTHROPIC_API_KEY is present.
+
+A provider failure, invalid response, or timeout advances to the next configured provider. Every provider must return the same validated JSON contract; the resulting action still passes through Kxko's existing action validation and permission checks. API providers do not receive desktop access or execute actions themselves.
+
+The fallback defaults are:
+
+```json
+{
+  "ai_fallback": {
+    "enabled": true,
+    "provider_order": ["ollama", "openai", "anthropic"],
+    "timeout_seconds": 45,
+    "openai_model": "gpt-6.2-sol",
+    "anthropic_model": "claude-sonnet-4-6"
+  }
+}
+```
+
+Set API keys only in the Windows user environment, never in config.json, source files, GitHub, Supabase tables, or the dashboard. For example, from PowerShell (replace the placeholder locally; do not paste a real key into chat):
+
+```powershell
+[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "YOUR_KEY", "User")
+[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "YOUR_KEY", "User")
+```
+
+Restart the managed Kxko process after changing environment variables. These providers have separate API billing; a ChatGPT subscription does not include OpenAI API usage. Keep API usage disabled by leaving the keys unset, and involve a parent/guardian before setting up any paid API billing.
+
+Provider success/failure, latency, and redacted error summaries are recorded in Kxko's local event database under the ai_provider category. If all providers fail, Kxko raises a clear error and retains its normal safe failure behavior. This integration does not connect to this particular ChatGPT conversation: there is no supported endpoint for an external program to invoke a live ChatGPT chat session. The OpenAI API is the supported independent GPT connection.
 
 ## Execution limits
 
