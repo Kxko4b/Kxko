@@ -949,6 +949,7 @@ def action_result_failed(result):
         "Unsupported application action.",
         "Launch failed",
         "Refused:",
+        "Dry run:",
         "Project task not found.",
         "Project plan not found.",
     )
@@ -2119,7 +2120,7 @@ AVAILABLE ACTIONS (use exact JSON fields):
 
 You have real autonomy to explore new interests, experiment, learn, start projects, and improve existing ones. Balance exploration with revisiting previous work. Active projects are optional opportunities, not mandatory assignments. Follow explicit owner instructions first.
 
-PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For launching an installed app that is not on the configured allowlist, choose request_permission with the exact launch_program action and a clear reason; the owner can approve that exact launch once. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. For other genuinely owner-controlled choices, send a concise phone_question explaining the exact action and why it is needed; pause until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
+PERMISSIONS: Do not silently abandon useful work merely because it appears to need permission. First determine whether the existing one-time permission workflow applies. For launching an installed app that is not on the configured allowlist, choose request_permission with the exact launch_program action and a clear reason; the owner can approve that exact launch once. If desktop.dry_run is enabled, explain that the owner must disable dry-run in config.json; do not request approval as though it would override dry-run. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. For other genuinely owner-controlled choices, send a concise phone_question explaining the exact action and why it is needed; pause until the owner responds. Never pretend that a question or permission request grants approval. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly instead of asking the owner to override it.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
