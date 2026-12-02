@@ -1577,6 +1577,7 @@ def validate_action(action):
         "content": MAX_FILE_SIZE,
         "description": 2000,
         "name": 200,
+        "title": 120,
         "reason": 500,
         "status": 40,
         "query": 200,
@@ -1833,6 +1834,12 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         )
         if not uploaded.get("success"):
             return {"success": False, "error": uploaded.get("error", "Artifact upload failed."), "local_file": str(screenshot_path.relative_to(WORKSPACE))}
+        queue_phone_notification(
+            "activity", "Kxko shared a progress photo",
+            "A screenshot of my active application has been uploaded to the private artifact gallery.",
+            "desktop-photo:" + screenshot_path.stem,
+        )
+        sync_phone_outbox()
         return {"success": True, "artifact": uploaded, "image_size": list(image_size), "application": foreground.get("application"), "local_file": str(screenshot_path.relative_to(WORKSPACE))}
 
     if kind == "observe_desktop":
@@ -2532,6 +2539,13 @@ def autonomous_cycle(run_deadline=None):
         )
         # Send the acknowledgement before starting potentially lengthy work.
         flush_phone_outbox(limit=5)
+        if latest_conversation_id is None:
+            queue_phone_notification(
+                "thought", "Kxko sent you an update",
+                redact_sensitive(phone_reply.strip())[:400],
+                "proactive-message:" + message_id,
+            )
+            flush_phone_outbox(limit=5)
 
     if phone_enabled() and isinstance(phone_question, str) and phone_question.strip():
         message_id = str(uuid.uuid4())
