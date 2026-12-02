@@ -201,7 +201,7 @@ def _screen_size():
     return user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
 
 
-def desktop_action(action, config, budget_state):
+def desktop_action(action, config, budget_state, approved_permission=False):
     """Run one guarded desktop action. budget_state is a dict with a 'used' counter."""
     settings = desktop_settings(config)
     kind = action.get("type")
@@ -271,8 +271,8 @@ def desktop_action(action, config, budget_state):
     if kind == "launch_program":
         name = str(action["name"]).strip()
         allowed = {a.strip().casefold(): a.strip() for a in settings["allowed_applications"]}
-        if name.casefold() not in allowed:
-            return "Refused: '" + name + "' is not in desktop.allowed_applications."
+        if name.casefold() not in allowed and not approved_permission:
+            return "Refused: '" + name + "' is not in desktop.allowed_applications. Request one-time owner approval."
         if settings["dry_run"]:
             _log("DRY RUN launch " + name)
             return "Dry run: launch of " + name + " was logged, not performed."
