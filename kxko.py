@@ -1127,14 +1127,6 @@ class AIProvider:
                 properties[field] = {"type": "string", "enum": ["low", "medium", "high"]}
             else:
                 properties[field] = {"type": "string"}
-        if "goal" in required_fields:
-            properties.update({
-                "reflection": {"type": "string"},
-                "phone_reply": {"type": ["string", "null"]},
-                "phone_question": {"type": ["string", "null"]},
-                "phone_thought": {"type": ["object", "null"]},
-                "phone_notification": {"type": ["object", "null"]}
-            })
         return {
             "type": "object",
             "properties": properties,
@@ -1226,12 +1218,7 @@ class AIProvider:
             "instructions": system,
             "input": json.dumps(user, ensure_ascii=False),
             "max_output_tokens": self.max_tokens,
-            "text": {
-                "format": {
-                    "type": "json_schema", "name": "kxko_decision",
-                    "strict": True, "schema": schema
-                }
-            }
+            "text": {"format": {"type": "json_object"}}
         }
         result = self._request_json(
             "https://api.openai.com/v1/responses", payload,
