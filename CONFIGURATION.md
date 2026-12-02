@@ -1,43 +1,52 @@
 ﻿# Kxko configuration and privacy
 
-Kxko reads `config.json` from its project folder. It uses local Ollama for routine work and prioritizes OpenAI and Anthropic for complex engineering and 3D tasks. Older configuration files are merged with safe defaults when loaded; Kxko does not rewrite them automatically.
+Kxko reads `config.json` from its project folder. It uses local Ollama for routine work and routes complex coding, modelling, and technical tasks through a secured Supabase Edge Function that forwards requests to the same OpenRouter API key used by the quiz function. The OpenRouter key stays in Supabase; the Windows agent only holds the existing `KXKO_AGENT_SECRET`. Older configuration files are merged with safe defaults, and the previous built-in provider orders are migrated to the OpenRouter route when loaded.
 
 ## AI provider fallback
 
 Kxko selects a provider order based on task complexity:
 
-- Routine tasks use the configured local-first order: Ollama (qwen2.5:3b), OpenAI, then Anthropic.
-- Complex engineering and 3D tasks use the cloud-first order: OpenAI, then Anthropic, then local Ollama.
-- Complex-task detection covers coding, debugging, software and API/database architecture, implementation, Blender, 3D modelling, Roblox Studio/game development, and technical design.
+- Routine tasks use local Ollama first and do not call a cloud model.
+- Complex coding, debugging, software/API/database architecture, implementation, Blender, 3D modelling, Roblox Studio/game development, and technical design use the OpenRouter assist function first.
+- If OpenRouter is unavailable, rate-limited, times out, or returns invalid JSON, Kxko falls back to local Ollama.
+- OpenAI and Anthropic adapters remain optional for manually configured deployments, but they are not part of the default provider order.
 
-A provider failure, invalid response, or timeout advances to the next provider in the selected order. A successful first provider ends the call; Kxko does not pay to run both cloud models on every task. If OpenAI fails, Claude is tried next for complex work; if Claude also fails, local Ollama is the final fallback. Every provider must return the same validated JSON contract; the resulting action still passes through Kxko's existing action validation and permission checks. API providers do not receive desktop access or execute actions themselves.
-
-The fallback defaults are:
+The default settings are:
 
 ```json
 {
   "ai_fallback": {
     "enabled": true,
-    "provider_order": ["ollama", "openai", "anthropic"],
-    "complex_task_provider_order": ["openai", "anthropic", "ollama"],
+    "provider_order": ["ollama"],
+    "complex_task_provider_order": ["openrouter_assist", "ollama"],
     "timeout_seconds": 45,
     "local_timeout_seconds": 120,
-    "openai_model": "gpt-6.2-sol",
-    "anthropic_model": "claude-sonnet-4-6"
+    "openrouter_assist_model": "openrouter/free",
+    "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist"
   }
 }
 ```
 
-Set API keys only in the Windows user environment, never in config.json, source files, GitHub, Supabase tables, or the dashboard. For example, from PowerShell (replace the placeholder locally; do not paste a real key into chat):
+The OpenRouter Edge Function is stored at `supabase/functions/kxko-ai-assist/index.ts`. It validates the agent's `x-kxko-agent-key` header and forwards only the task prompt to OpenRouter. Its API key is read from the existing Supabase Function Secret `OPENROUTER_API_KEY`, which is also used by the quiz integration. The default allowlist includes `complex_work`, `blender_planning`, and `research_summary`. The Edge Function has `verify_jwt = false` in `supabase/config.toml` because it authenticates the dedicated agent header itself.
+
+### One-time Edge Function deployment
+
+The Windows GitHub sync service updates the Python agent and restarts it, but it does not deploy Supabase Edge Functions. Deploy this function once from the repository folder after the Supabase CLI is authenticated and the project is accessible:
 
 ```powershell
-[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "YOUR_KEY", "User")
-[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "YOUR_KEY", "User")
+supabase functions deploy kxko-ai-assist --project-ref ggewdpazpeoielbqrcgm
 ```
 
-Restart the PowerShell window running sync_service.py after changing environment variables, because the managed agent inherits that process environment. These providers have separate API billing; a ChatGPT subscription does not include OpenAI API usage. Keep API usage disabled by leaving the keys unset, and involve a parent/guardian before setting up any paid API billing.
+Confirm that the Supabase Function Secrets already contain:
 
-Provider success/failure, latency, and redacted error summaries are recorded in Kxko's local event database under the ai_provider category. If all providers fail, Kxko raises a clear error and retains its normal safe failure behavior. This integration does not connect to this particular ChatGPT conversation: there is no supported endpoint for an external program to invoke a live ChatGPT chat session. The OpenAI API is the supported independent GPT connection.
+- `OPENROUTER_API_KEY` — the same secret used by the existing quiz function; do not copy it into Windows or GitHub.
+- `KXKO_AGENT_SECRET` — the shared agent secret already used by the phone bridge.
+
+The Windows agent must have `KXKO_AGENT_SECRET` in its user/process environment. Do not paste the value into chat, config files, source files, GitHub, Supabase tables, or the dashboard. The configured function URL can be overridden with `ai_fallback.openrouter_assist_url` if the project changes.
+
+A provider failure, invalid response, or timeout advances to the next provider. A successful first provider ends the call. Every provider must return the same validated JSON contract; the resulting action still passes through Kxko's existing action validation and permission checks. Cloud models do not receive desktop access or execute actions themselves. Free OpenRouter models can be rate-limited or temporarily unavailable, so local Ollama remains the fallback.
+
+Provider success/failure, latency, and redacted error summaries are recorded in Kxko's local event database under the `ai_provider` category. This integration does not connect to a live ChatGPT conversation; it uses the OpenRouter API through the existing Supabase server-side secret.
 
 ## Execution limits
 
