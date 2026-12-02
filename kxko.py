@@ -710,6 +710,59 @@ def owner_message_attempts(message_id, increment=False):
     return count
 
 
+def owner_task_replaces_active_work(messages):
+    """Detect explicit owner instructions to replace, stop, or reprioritize active work."""
+    if not messages:
+        return False
+    body = str(messages[-1][3] or "").casefold()
+    return any(phrase in body for phrase in (
+        "highest-priority active goal",
+        "highest priority active goal",
+        "no longer my active task",
+        "stop the blender",
+        "do not resume the old",
+        "replace the active goal",
+        "make this the active goal",
+    ))
+
+
+def activate_replacement_owner_task(messages):
+    """Persist an explicit replacement task exactly once and pause unrelated active projects."""
+    if not messages or not owner_message_requires_action(messages):
+        return False
+    message_id, _, _, body = messages[-1]
+    if not owner_task_replaces_active_work(messages):
+        return False
+
+    state_key = "replacement_owner_task:" + str(message_id)
+    timestamp = now()
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
+            return False
+
+        # Preserve old work for later, but remove it from the active queue.
+        con.execute(
+            "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
+            (timestamp,)
+        )
+        con.execute(
+            "UPDATE projects SET status='paused' WHERE status='active'"
+        )
+        con.execute(
+            "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+            (timestamp, timestamp, str(body).strip()[:2000])
+        )
+        con.execute(
+            "INSERT INTO agent_state(key, value) VALUES (?, ?)",
+            (state_key, timestamp)
+        )
+    print("OWNER TASK ACTIVATED: previous active work paused; replacement goal persisted.")
+    return True
+
+
 def owner_message_requires_action(messages):
     """Detect explicit work requests so they reach the action planner, not the chat-only responder."""
     if not messages:
@@ -2140,6 +2193,7 @@ AVAILABLE ACTIONS (use exact JSON fields):
 - complete_goal: {"type":"complete_goal","id":1}
 - register_project: {"type":"register_project","name":"...","description":"..."}
 - create_project_plan: {"type":"create_project_plan","name":"...","description":"...","completion_criteria":"...","tasks":[{"title":"...","description":"..."}]}
+For Roblox development: Roblox is spelled exactly "Roblox". There is no create_roblox_game action. Use browser_search to research Roblox Studio/game design, create_project_plan to persist the game plan, open_application with name "Roblox Studio" if installed, then use desktop observation/input tools to build and verify the experience.
 - update_project_task: {"type":"update_project_task","task_id":1,"status":"in_progress","result":"..."}
 - update_project: {"type":"update_project","id":1,"status":"completed"}
 - save_blender_project: {"type":"save_blender_project","project_db_id":1,"blender_project_id":"scene_0123456789ab"}
@@ -2202,6 +2256,7 @@ def autonomous_cycle(run_deadline=None):
         return approved_result
 
     phone_messages = pending_phone_messages()
+    replacement_task = activate_replacement_owner_task(phone_messages)
 
     if phone_messages and not owner_message_requires_action(phone_messages):
         answer_owner_messages(phone_messages)
@@ -2215,16 +2270,26 @@ def autonomous_cycle(run_deadline=None):
     projects = link_existing_blender_projects(get_projects(), WORKSPACE)
     memory = get_memory(30)
 
+    owner_task_active = bool(phone_messages and owner_message_requires_action(phone_messages))
+    if owner_task_active:
+        # Keep unrelated historical projects and decisions out of the small model's task context.
+        goals = [goal for goal in goals if goal[2] == "active"]
+        projects = [project for project in projects if project.get("status") == "active"]
+        memory = [
+            item for item in memory
+            if item[1] not in {"decision", "evaluation", "result", "action_failure", "blocked_action"}
+        ]
+
     disabled_categories = memory_settings()["disabled_categories"]
     with database_connection() as con:
-        if "decision" in disabled_categories:
+        if owner_task_active or "decision" in disabled_categories:
             previous_decisions = []
         else:
             previous_decisions = con.execute(
                 "SELECT content FROM events WHERE category='decision' ORDER BY id DESC LIMIT 3"
             ).fetchall()
 
-        if "evaluation" in disabled_categories:
+        if owner_task_active or "evaluation" in disabled_categories:
             previous_evaluations = []
         else:
             previous_evaluations = con.execute(
@@ -2364,7 +2429,12 @@ def autonomous_cycle(run_deadline=None):
                 "action that directly advances it. This request overrides unrelated older "
                 "goals, previous decisions, and active project tasks. Do not continue the "
                 "Blender/train or any other previous project unless the newest message asks for it. "
-                "Do not merely acknowledge the request; begin the requested work now."
+                "Do not merely acknowledge the request; begin the requested work now. "
+                "Only use action types listed in AVAILABLE ACTIONS. There is no create_roblox_game or "
+                "create_robolex_game action. For Roblox work, use browser_search for research, "
+                "create_project_plan for a persistent development plan, open_application to launch "
+                "Roblox Studio if installed, and permitted desktop actions to build and verify. "
+                "Spell Roblox correctly. Never return to a paused project unless the owner asks."
             )
         else:
             context["instruction"] = (
