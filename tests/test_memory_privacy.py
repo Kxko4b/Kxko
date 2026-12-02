@@ -77,6 +77,15 @@ class MemoryPrivacyTests(unittest.TestCase):
                         self.assertNotIn(value, stored)
                         self.assertNotIn(value, inspected)
 
+    def test_ipv4_addresses_are_preserved_while_phone_numbers_are_redacted(self):
+        address = "127.0.0.1"
+        phone = "+1 (206) 555-0100"
+        value = "Preview: http://" + address + ":56986/; contact " + phone
+        redacted = kxko.redact_sensitive(value)
+        self.assertIn("http://" + address + ":56986/", redacted)
+        self.assertNotIn(phone, redacted)
+        self.assertIn("[REDACTED_PHONE]", redacted)
+
     def test_legacy_events_are_redacted_when_inspected(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.object(kxko, "DB", Path(temp) / "memory.db"), patch.object(kxko, "CONFIG", {}):
