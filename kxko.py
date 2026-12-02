@@ -897,8 +897,10 @@ def answer_owner_messages(messages):
             text = reply.get("phone_reply")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("The answer was empty.")
-            answer = redact_sensitive(text).strip()[:4000]            if not answer:
-                raise ValueError("The answer was empty after redaction.")        except Exception as error:            attempts = owner_message_attempts(message_id, increment=True)
+            answer = redact_sensitive(text).strip()[:4000]
+            if not answer:
+                raise ValueError("The answer was empty after redaction.")
+        except Exception as error:            attempts = owner_message_attempts(message_id, increment=True)
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
                 redact_sensitive(str(error))[:200]
