@@ -1821,7 +1821,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if not phone_enabled():
             return {"success": False, "error": "Private artifact sharing is not configured."}
         from desktop_vision import capture_screen, get_foreground_application
-        from desktop_tools import TRACKED_PROCESS_IDS, BLOCKED_WINDOW_WORDS
+        from desktop_tools import TRACKED_PROCESS_IDS, BLOCKED_WINDOW_WORDS, STOP_FLAG
+        if STOP_FLAG.exists():
+            return {"success": False, "error": "Desktop stop flag is active."}
         foreground = get_foreground_application()
         if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
             return {"success": False, "error": "Screenshot sharing is limited to an application launched and tracked by Kxko."}
@@ -2096,7 +2098,7 @@ PHOTOS: The owner wants regular visual progress updates. When you have made visi
 
 MESSAGES: You may proactively message the owner through phone_reply even when the owner has not just sent a message. Send occasional concise updates when you make a meaningful discovery, complete a milestone, encounter a blocker, or have a genuinely interesting idea. Do not spam; ordinary tiny steps belong in the activity feed/diary. Never claim work is finished unless the result confirms it.
 
-Respect enforced permission boundaries. Do not access passwords, authentication codes, banking, private accounts, or private personal data. Do not send messages to third parties, submit forms, make purchases, delete user data, or change system/account settings. Do not bypass app allowlists, dry-run mode, stop flags, or other safeguards. Never claim an action succeeded unless its result confirms it.
+Respect enforced permission boundaries. Do not access passwords, authentication codes, banking, private accounts, or private personal data. Do not send messages to third parties, submit forms, make purchases, delete user data, or change system/account settings. Do not bypass dry-run mode, stop flags, or other safeguards. An app outside the allowlist may be launched only through the exact one-time owner approval workflow. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
 Return JSON with goal, summary, action. phone_reply/phone_question/phone_thought/phone_notification may be null.
 """
