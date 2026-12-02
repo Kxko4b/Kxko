@@ -25,11 +25,14 @@ Event content is redacted before storage. Browser page text is treated as untrus
 
 ## Automatic GitHub updates
 
-To have the local agent pick up changes pushed to `main`, start it through the managed sync service instead of launching `kxko.py` directly:
+To bootstrap the updated manager once, open PowerShell in the Kxko folder and run:
 
 ```powershell
+git pull --ff-only origin main
 py .\sync_service.py --manage-agent --interval 60
 ```
+
+After that, keep the managed sync service running instead of launching `kxko.py` directly.
 
 The service checks GitHub once per minute, fetches updates, and applies only safe fast-forward updates after creating a local Git bundle backup. When a new commit is successfully pulled, it asks the managed Kxko process to stop cleanly and launches it again using the updated files. Local uncommitted changes, staged changes, and divergent branches are not overwritten automatically; those conditions are logged for manual handling.
 
