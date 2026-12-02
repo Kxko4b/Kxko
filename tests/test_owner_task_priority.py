@@ -53,6 +53,16 @@ class OwnerTaskPriorityTests(unittest.TestCase):
         self.assertTrue(kxko.owner_message_requires_action(message))
         self.assertTrue(kxko.owner_task_replaces_active_work(message))
 
+    def test_continue_modeling_in_blend_file_also_replaces_the_active_task(self):
+        message = [(
+            "koploper-message",
+            "conversation-id",
+            "message",
+            "Continue modeling the Koploper in Koploper.ICMm3_17460_autosave.blend.",
+        )]
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
     def test_blender_owner_task_fallback_inspects_exact_workspace_file(self):
         import tempfile
         from pathlib import Path
