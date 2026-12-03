@@ -2077,6 +2077,10 @@ class AIProvider:
                         "AI GATEWAY COOLDOWN: skipping hosted providers for",
                         int(cooldown_remaining), "seconds; trying local fallback."
                     )
+                    record_ai_api_activity(
+                        "provider routing", provider, "Supabase AI gateway", "skipped",
+                        {"detail": f"Cooling down for {int(cooldown_remaining)} seconds"}
+                    )
                     continue
             handler = handlers.get(provider)
             if handler is None:
@@ -2183,13 +2187,19 @@ class AIProvider:
                                 "http_status": safe_attempt["status"],
                                 "elapsed_ms": safe_attempt["elapsed_ms"],
                                 "detail": safe_attempt["detail"],
-                                "task": task,
+                                "task": ("decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work"),
                             })
                             print("AI API ATTEMPT FAILED:", json.dumps(safe_attempt, ensure_ascii=False))
                         for missing in gateway_error.get("missing_credentials", []):
                             print("AI API KEY MISSING:", str(missing))
+                            record_ai_api_activity("gateway routing", "unconfigured", "not called", "skipped", {
+                                "credential": str(missing), "detail": "Credential is not configured"
+                            })
                         for unsupported in gateway_error.get("unsupported_credentials", []):
                             print("AI API KEY UNSUPPORTED:", str(unsupported))
+                            record_ai_api_activity("gateway routing", "unsupported", "not called", "skipped", {
+                                "credential": str(unsupported), "detail": "Credential provider is unsupported"
+                            })
                     except Exception as log_error:
                         print("AI API ATTEMPT LOG PARSE FAILED:", redact_sensitive(str(log_error))[:160])
                 if provider.startswith("ollama"):
