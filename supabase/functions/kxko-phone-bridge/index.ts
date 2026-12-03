@@ -1,0 +1,290 @@
+const MAX_BYTES = 256_000;
+const MESSAGE_TYPES = ["message", "question", "answer", "permission_request", "system"];
+
+let REST = "";
+let KEY = "";
+let AGENT_SECRET = "";
+let OWNER_ID = "";
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+function safeEqual(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+const isUuid = (v: unknown): v is string =>
+  typeof v === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+
+function loadConfig(): string[] {
+  const missing: string[] = [];
+  const read = (name: string) => {
+    const value = Deno.env.get(name) ?? "";
+    if (!value) missing.push(name);
+    return value;
+  };
+  AGENT_SECRET = read("KXKO_AGENT_SECRET");
+  OWNER_ID = read("KXKO_OWNER_ID");
+  const url = read("SUPABASE_URL");
+  KEY = read("SUPABASE_SERVICE_ROLE_KEY");
+  if (url) REST = url.replace(/\/$/, "") + "/rest/v1";
+  return missing;
+}
+
+// Direct PostgREST calls: no third-party import, so nothing can fail at load time.
+async function rest(method: string, table: string, query: string, body?: unknown, prefer?: string) {
+  const headers: Record<string, string> = {
+    apikey: KEY,
+    Authorization: "Bearer " + KEY,
+    "Content-Type": "application/json",
+  };
+  if (prefer) headers["Prefer"] = prefer;
+  const res = await fetch(REST + "/" + table + query, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const txt = await res.text();
+  if (!res.ok) throw new Error(method + " " + table + " failed: HTTP " + res.status + " " + txt.slice(0, 200));
+  return txt ? JSON.parse(txt) : null;
+}
+
+async function pushKxkoNotification(title: string, body: string) {
+  // Reuse the project's existing server-only FCM sender. The service-role key
+  // never leaves this Edge Function and is not exposed to the Android client.
+  const baseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  if (!baseUrl || !KEY) return;
+  try {
+    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/functions/v1/send-test-notification", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ title, body, type: "kxko" }),
+    });
+    if (!response.ok) {
+      console.error("Kxko push delivery failed: HTTP " + response.status + " " + (await response.text()).slice(0, 200));
+    }
+  } catch (error) {
+    // Persisted chat/notification rows remain available in the V2 panel even
+    // if Firebase is temporarily unreachable.
+    console.error("Kxko push delivery error", error);
+  }
+}
+
+async function poll() {
+  const claimed = await rest("GET", "kxko_permission_audit",
+    "?select=request_id&owner_id=eq." + OWNER_ID + "&actor=eq.kxko");
+  const claimedIds = new Set((claimed ?? []).map((r: any) => r.request_id));
+
+  const messages = await rest("GET", "kxko_messages",
+    "?select=id,conversation_id,message_type,body&owner_id=eq." + OWNER_ID +
+    "&sender=eq.user&status=eq.sent&order=created_at.asc&limit=30");
+
+  const nowFilter = encodeURIComponent(new Date().toISOString());
+  const permissions = await rest("GET", "kxko_permission_requests",
+    "?select=id,action,decided_at,status&owner_id=eq." + OWNER_ID +
+    "&status=eq.approved&expires_at=gt." + nowFilter +
+    "&order=decided_at.asc&limit=30");
+
+  return {
+    messages: (messages ?? []).map((m: any) => ({
+      message_id: m.id,
+      conversation_id: m.conversation_id,
+      type: m.message_type,
+      text: m.body,
+    })),
+    permissions: (permissions ?? []).filter((p: any) => !claimedIds.has(p.id)),
+  };
+}
+
+async function ackMessages(ids: unknown[]) {
+  const valid = ids.filter(isUuid);
+  if (!valid.length) return {};
+  await rest("PATCH", "kxko_messages",
+    "?owner_id=eq." + OWNER_ID + "&id=in.(" + valid.join(",") + ")",
+    { status: "read" }, "return=minimal");
+  return {};
+}
+
+async function auditPermission(requestId: string, actor: string) {
+  const rows = await rest("GET", "kxko_permission_requests",
+    "?select=id,status&owner_id=eq." + OWNER_ID + "&id=eq." + requestId + "&limit=1");
+  const row = rows?.[0];
+  if (!row) return { error: "permission request not found" };
+  await rest("POST", "kxko_permission_audit", "", {
+    owner_id: OWNER_ID, request_id: requestId,
+    from_status: row.status, to_status: row.status, actor,
+  }, "return=minimal");
+  return { status: row.status };
+}
+
+async function activity(b: any) {
+  const sourceId = text(b.source_event_id, 200);
+  const kind = text(b.kind, 60) || "unknown";
+  if (!sourceId) return { error: "source_event_id is required" };
+  console.log("[KXKO_BRIDGE] activity_received", JSON.stringify({ kind, source_event_id: sourceId }));
+
+  const filter = encodeURIComponent(JSON.stringify({ source_event_id: sourceId }));
+  const existing = await rest("GET", "kxko_activities",
+    "?select=id,details&owner_id=eq." + OWNER_ID + "&details=cs." + filter + "&limit=1");
+
+  const incoming = typeof b.details === "object" && b.details && !Array.isArray(b.details)
+    ? b.details : {};
+  const details = {
+    ...(existing?.[0]?.details && typeof existing[0].details === "object" ? existing[0].details : {}),
+    ...incoming,
+    source_event_id: sourceId,
+  };
+  const row = {
+    kind,
+    summary: text(b.summary, 500),
+    outcome: text(b.outcome, 40) || "completed",
+    details,
+    occurred_at: new Date().toISOString(),
+  };
+
+  if (existing?.length) {
+    await rest("PATCH", "kxko_activities",
+      "?owner_id=eq." + OWNER_ID + "&id=eq." + existing[0].id,
+      row, "return=minimal");
+  } else {
+    await rest("POST", "kxko_activities", "",
+      { owner_id: OWNER_ID, ...row }, "return=minimal");
+  }
+  console.log("[KXKO_BRIDGE] activity_saved", JSON.stringify({ kind, updated: Boolean(existing?.length), source_event_id: sourceId }));
+  return { updated: Boolean(existing?.length), source_event_id: sourceId };
+}
+
+async function thought(b: any) {
+  await rest("POST", "kxko_thoughts", "", {
+    owner_id: OWNER_ID, category: text(b.category, 60) || "reflection",
+    body: text(b.body, 4000),
+    source_kind: b.source_kind === "generated" ? "generated_summary" : "recorded",
+  }, "return=minimal");
+  return {};
+}
+
+async function message(b: any) {
+  if (!isUuid(b.conversation_id)) return { error: "invalid conversation_id" };
+  const type = MESSAGE_TYPES.includes(b.message_type) ? b.message_type : "message";
+  const replyBody = text(b.body, 4000);
+  await rest("POST", "kxko_conversations?on_conflict=id", "",
+    { id: b.conversation_id, owner_id: OWNER_ID },
+    "resolution=ignore-duplicates,return=minimal");
+  const row: Record<string, unknown> = {
+    owner_id: OWNER_ID, conversation_id: b.conversation_id, sender: "kxko",
+    message_type: type, body: replyBody, status: "sent",
+  };
+  if (isUuid(b.id)) { row.id = b.id; row.client_id = b.id; }
+  await rest("POST", "kxko_messages?on_conflict=id", "", row,
+    "resolution=ignore-duplicates,return=minimal");
+  if (replyBody.trim()) {
+    await pushKxkoNotification(type === "question" ? "Kxko has a question" : "Kxko replied", replyBody.slice(0, 500));
+  }
+  return {};
+}
+
+async function notification(b: any) {
+  const title = text(b.title, 200) || "Kxko alert";
+  const body = text(b.body, 1000);
+  await rest("POST", "kxko_notifications", "", {
+    owner_id: OWNER_ID, kind: text(b.kind, 60) || "info",
+    title, body,
+  }, "return=minimal");
+  await pushKxkoNotification(title, body);
+  return {};
+}
+
+async function permissionRequest(b: any) {
+  const hash = text(b.action_hash, 200);
+  const action = b.action;
+  if (!hash || !action || typeof action !== "object" || Array.isArray(action)) {
+    return { error: "action object and action_hash are required" };
+  }
+  const summary = text(b.summary, 500) || "Kxko requests one-time permission";
+  const reason = text(b.reason, 1000);
+  const filter = encodeURIComponent(JSON.stringify({ hash }));
+  const existing = await rest("GET", "kxko_permission_requests",
+    "?select=id&owner_id=eq." + OWNER_ID + "&status=eq.pending&expires_at=gt." +
+    encodeURIComponent(new Date().toISOString()) + "&action=cs." + filter + "&limit=1");
+  if (existing?.length) return { created: false, already_pending: true };
+  await rest("POST", "kxko_permission_requests", "", {
+    owner_id: OWNER_ID, summary, reason,
+    action: { action, hash },
+  }, "return=minimal");
+  await pushKxkoNotification("Kxko needs your permission", (summary + (reason ? "\\n" + reason : "")).slice(0, 500));
+  return { created: true };
+}
+
+async function claimPermission(requestId: string) {
+  const rows = await rest("GET", "kxko_permission_requests",
+    "?select=id,action,status&owner_id=eq." + OWNER_ID + "&id=eq." + requestId +
+    "&status=eq.approved&expires_at=gt." + encodeURIComponent(new Date().toISOString()) + "&limit=1");
+  const row = rows?.[0];
+  if (!row) return { claimed: false };
+  const audits = await rest("GET", "kxko_permission_audit",
+    "?select=id&owner_id=eq." + OWNER_ID + "&request_id=eq." + requestId +
+    "&actor=eq.kxko&limit=1");
+  if (audits?.length) return { claimed: false };
+  const actionData = row.action;
+  if (!actionData || typeof actionData !== "object" || Array.isArray(actionData) ||
+      !actionData.action || typeof actionData.action !== "object" ||
+      typeof actionData.hash !== "string") {
+    return { claimed: false, error: "stored permission action has an invalid shape" };
+  }
+  await rest("POST", "kxko_permission_audit", "", {
+    owner_id: OWNER_ID, request_id: requestId,
+    from_status: "approved", to_status: "approved", actor: "kxko",
+  }, "return=minimal");
+  return { claimed: true, action: actionData.action, action_hash: actionData.hash };
+}
+
+Deno.serve(async (req) => {
+  if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+
+  const missing = loadConfig();
+  if (missing.length) return json({ error: "server not configured", missing }, 500);
+
+  if (!safeEqual(req.headers.get("X-Kxko-Agent-Key") ?? "", AGENT_SECRET)) {
+    return json({ error: "unauthorized" }, 401);
+  }
+
+  const raw = await req.text();
+  if (raw.length > MAX_BYTES) return json({ error: "payload too large" }, 413);
+
+  let b: any;
+  try { b = JSON.parse(raw); } catch { return json({ error: "invalid json" }, 400); }
+
+  try {
+    switch (b?.command) {
+      case "poll": return json(await poll());
+      case "ack_messages": return json(await ackMessages(Array.isArray(b.ids) ? b.ids : []));
+      case "ack_permissions": {
+        const ids = Array.isArray(b.ids) ? b.ids.filter(isUuid) : [];
+        for (const id of ids) await auditPermission(id, "kxko");
+        return json({});
+      }
+      case "claim_permission":
+        return json(isUuid(b.id) ? await claimPermission(b.id) : { error: "invalid id" });
+      case "activity": return json(await activity(b));
+      case "thought": return json(await thought(b));
+      case "message": return json(await message(b));
+      case "notification": return json(await notification(b));
+      case "permission_request": return json(await permissionRequest(b));
+      default: return json({ error: "unknown command" }, 400);
+    }
+  } catch (error) {
+    console.error(error);
+    return json({ error: "database error", detail: String((error as any)?.message ?? error).slice(0, 200) }, 500);
+  }
+});
