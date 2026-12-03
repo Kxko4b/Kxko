@@ -874,7 +874,7 @@ def owner_task_replaces_active_work(messages):
     body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
     new_task_patterns = (
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"(?:^|[.!?]\\s+)(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\\s+(?:the|your|this|my)\\s+(?:website|site|web\\s+app|repo|repository|project|app|dashboard)\\b",
+        r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
         r"\b(?:i want you to|i need you to|your task is to)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
@@ -964,8 +964,8 @@ def owner_message_requires_action(messages):
         return True
     # Context may precede the imperative in the same owner message.
     compound_task_patterns = (
-        r"(?:^|[.!?]\\s+)(?:please\\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\\s+(?:the|your|this|my)\\s+(?:website|site|web\\s+app|repo|repository|project|app|dashboard)\\b",
-        r"\\b(?:continue|resume)\\s+to\\s+work\\s+on\\s+(?:the|your|this|my)\\s+(?:website|site|web\\s+app|repo|repository|project|app|dashboard)\\b",
+        r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
+        r"\b(?:continue|resume)\s+to\s+work\s+on\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
     )
     if any(re.search(pattern, body) for pattern in compound_task_patterns):
         return True
