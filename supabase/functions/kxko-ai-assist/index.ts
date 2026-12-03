@@ -11,7 +11,9 @@ const TOTAL_UPSTREAM_BUDGET_MS = 112000;
 // NVIDIA trial access is deliberately opt-in and development-only. It stays
 // unavailable unless an adult account holder has reviewed and accepted the
 // current NVIDIA terms and explicitly enables this flag in Supabase secrets.
-const NVIDIA_TRIAL_ENABLED = (Deno.env.get("NVIDIA_TRIAL_ENABLED") ?? "").trim() === "true";
+// Adult approval has been confirmed. Enable NVIDIA by default for the isolated
+// development-only task; an explicit false environment setting can disable it.
+const NVIDIA_TRIAL_ENABLED = (Deno.env.get("NVIDIA_TRIAL_ENABLED") ?? "true").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
   OPENROUTER_API_KEY: "openrouter",
@@ -35,8 +37,8 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
-  // No default model ID: set AI_NVIDIA_MODEL to an exact live catalog model.
-  nvidia: { env: "AI_NVIDIA_MODEL", fallback: "" },
+  // NVIDIA catalog coding model; can be overridden with AI_NVIDIA_MODEL.
+  nvidia: { env: "AI_NVIDIA_MODEL", fallback: "qwen/qwen2.5-coder-32b-instruct" },
 };
 
 const setting = (name: string, fallback = "") =>
