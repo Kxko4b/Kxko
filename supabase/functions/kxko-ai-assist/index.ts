@@ -542,7 +542,8 @@ async function attemptGroqModelsInParallel(
     elapsed_ms: number; detail: string | null;
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  // Avoid multiplying prompt-token usage across concurrent free-tier calls.
+  // Keep the Groq probe bounded: test several alternatives, not the entire catalogue.
+  const candidates = [...new Set(models)].slice(0, 4);
   const estimatedPromptTokens = Math.ceil(prompt.length / 4);
   if (estimatedPromptTokens > 5000) {
     console.log("[KXKO_AI] groq_skipped_prompt_too_large", JSON.stringify({
@@ -558,10 +559,10 @@ async function attemptGroqModelsInParallel(
   }
 
   console.log("[KXKO_AI] groq_sequential_started", JSON.stringify({
-    credential: credential.name, models, estimated_prompt_tokens: estimatedPromptTokens,
+    credential: credential.name, models: candidates, estimated_prompt_tokens: estimatedPromptTokens,
   }));
 
-  const results = await Promise.all(models.map((model) =>
+  const results = await Promise.all(candidates.map((model) =>
     requestGroqModel(credential, model, prompt, deadline, new AbortController().signal)
   ));
   let winner: GroqModelAttempt | null = null;
@@ -592,11 +593,10 @@ async function attemptProviderModelsInParallel(
   models: string[], prompt: string, deadline: number,
   attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  // Do not fan out across an entire model catalogue: a single exhausted
-  // credential can otherwise generate dozens of identical 429s per cycle.
-  // Try at most two models sequentially, and stop immediately on credential-
-  // level rate limits, quota exhaustion, or authentication failures.
-  const candidates = [...new Set(models)].slice(0, 2);
+  // Probe up to four models sequentially so model-specific failures can fall
+  // through to alternatives without flooding providers with parallel requests.
+  // A 401/403/429 is credential-level: stop rather than waste calls on the same key.
+  const candidates = [...new Set(models)].slice(0, 4);
   for (const model of candidates) {
     const started = Date.now();
     const remaining = deadline - started;
@@ -631,6 +631,8 @@ async function attemptProviderModelsInParallel(
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
             model, status: response.status, daily_quota: isDailyQuotaError(raw),
+            remaining_models_skipped: Math.max(0, candidates.length - candidates.indexOf(model) - 1),
+            reason: response.status === 429 ? "Credential rate limit or quota exhausted" : "Credential authentication or permission failure",
           }));
           break;
         }
@@ -800,7 +802,8 @@ Deno.serve(async (req) => {
         console.log("[KXKO_AI] total_upstream_budget_exhausted");
         break;
       }
-      // Every discovered model for this provider was attempted concurrently.
+      // The bounded candidate set was exhausted or the credential was
+      // skipped after a credential-level quota/authentication failure.
       continue;
     }
 
