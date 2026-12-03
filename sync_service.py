@@ -359,7 +359,7 @@ def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> b
             return False
         repo_git(repo, "add", "--", *dirty)
         staged_paths = [
-            path for path in repo_git(repo, "diff", "--cached", "--name-only", "-z").stdout.split("\\0")
+            path for path in repo_git(repo, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
             if path
         ]
         if not staged_paths or any(not is_safe_path(path) for path in staged_paths):
