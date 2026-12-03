@@ -736,11 +736,6 @@ Deno.serve(async (req) => {
         const rawDetail = typeof data?.error?.message === "string"
           ? data.error.message
           : typeof data?.error === "string" ? data.error : "Provider returned HTTP error";
-
-      if (!response.ok) {
-        const rawDetail = typeof data?.error?.message === "string"
-          ? data.error.message
-          : typeof data?.error === "string" ? data.error : "Provider returned HTTP error";
         const failure = {
           credential: credential.name,
           provider: credential.provider,
