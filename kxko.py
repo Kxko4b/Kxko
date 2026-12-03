@@ -1858,6 +1858,7 @@ class AIProvider:
             "ollama_coder": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.coding_model),
             "ollama_decision": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.decision_model),
             "openrouter_decision": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "decision_eval"),
+            "nvidia_dev_test": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "nvidia_dev_test"),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
@@ -1868,8 +1869,15 @@ class AIProvider:
             # Try every configured cloud credential through the Supabase gateway first.
             # Only after the gateway exhausts them do we fall back to local Mantra, then Nemotron.
             order = ["openrouter_decision", "ollama_decision", "ollama"]
+        elif required_fields and set(required_fields) >= {"code", "explanation", "test_plan"}:
+            # NVIDIA trial outputs are isolated development artifacts only.
+            # Require an explicit sandbox marker and never fall back to a
+            # production provider for this task.
+            if not isinstance(user, dict) or user.get("sandbox_only") is not True:
+                raise ValueError("NVIDIA development generation requires sandbox_only=true.")
+            order = ["nvidia_dev_test"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
-            # The gateway tries OpenRouter, both OpenAI keys, and Claude in sequence.
+            # The gateway tries configured free providers and local models.
             # If every cloud credential fails, use local Mantra, then the main Nemotron model.
             order = ["openrouter_assist", "ollama_decision", "ollama"]
         else:
