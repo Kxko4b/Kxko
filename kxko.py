@@ -66,7 +66,7 @@ DEFAULT_CONFIG = {
     "provider": "ollama",
     "model": "nemotron-3.5-bolt:e4b",
     "coding_model": "mimo-v2.6",
-    "decision_model": "mesta/mantra:4b",
+    "decision_model": "qwen3:1.7b",
     "endpoint": "http://localhost:11434",
     "temperature": 0.7,
     "max_tokens": 1200,
@@ -137,9 +137,9 @@ def load_config(path=None):
         config["model"] = "nemotron-3.5-bolt:e4b"
     config.setdefault("coding_model", "mimo-v2.6")
     # Use a small Ollama model fine-tuned specifically for decisions and action selection.
-    config.setdefault("decision_model", "mesta/mantra:4b")
-    if stored.get("decision_model") in ("openrouter/free", "autotrust-jev"):
-        config["decision_model"] = "mesta/mantra:4b"
+    config.setdefault("decision_model", "qwen3:1.7b")
+    if stored.get("decision_model") in ("openrouter/free", "autotrust-jev", "mesta/mantra:4b"):
+        config["decision_model"] = "qwen3:1.7b"
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
@@ -1733,7 +1733,7 @@ class AIProvider:
         self.provider = config["provider"]
         self.model = config["model"]
         self.coding_model = config.get("coding_model", "mimo-v2.6")
-        self.decision_model = config.get("decision_model", "mesta/mantra:4b")
+        self.decision_model = config.get("decision_model", "qwen3:1.7b")
         self.endpoint = config["endpoint"].rstrip("/")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 1200)
@@ -1869,8 +1869,12 @@ class AIProvider:
                     "num_predict": self.max_tokens,
                     "num_ctx": 6144,
                 },
-                "keep_alive": "5m"
+                "keep_alive": "10m"
             }
+            # Qwen3 defaults to a separate reasoning channel. Kxko requires
+            # concise structured JSON, so disable thinking for decision calls.
+            if selected_model.startswith("qwen3"):
+                payload["think"] = False
             try:
                 result = self._request_json(
                     self.endpoint + "/api/chat", payload,
