@@ -2063,11 +2063,11 @@ class AIProvider:
                 raw_error = str(error)
                 if provider in ("openrouter_assist", "openrouter_decision"):
                     quota_failure = bool(re.search(
-                        r"\\b429\\b|quota|rate.?limit|daily allocation",
+                        r"\b429\b|quota|rate.?limit|daily allocation",
                         raw_error, re.IGNORECASE
                     ))
                     transient_failure = bool(re.search(
-                        r"\\b(?:502|503|504)\\b|timeout|temporarily unavailable",
+                        r"\b(?:502|503|504)\b|timeout|temporarily unavailable",
                         raw_error, re.IGNORECASE
                     ))
                     if quota_failure or transient_failure:
