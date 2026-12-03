@@ -13,21 +13,22 @@ const TOTAL_UPSTREAM_BUDGET_MS = 32000;
 // current NVIDIA terms and explicitly enables this flag in Supabase secrets.
 // Adult approval has been confirmed. Enable NVIDIA by default for the isolated
 // development-only task; an explicit false environment setting can disable it.
-const NVIDIA_TRIAL_ENABLED = (Deno.env.get("NVIDIA_TRIAL_ENABLED") ?? "true").trim() === "true";
+const CEREBRAS_PAID_ENABLED = setting("CEREBRAS_PAID_ENABLED") === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
   OPENROUTER_API_KEY: "openrouter",
   "Kxko_Api#1": "groq",
   "Kxko_Api#3": "gemini",
   "Kxko_Api#5": "cloudflare",
-  ...(NVIDIA_TRIAL_ENABLED ? { "Kxko_Api#6": "nvidia" } : {}),
+  "Kxko_Api#6": "cerebras",
+  "Kxko_Api#7": "cohere",
 };
 
 // NVIDIA is not a production provider: it is only enabled for the explicit
 // nvidia_dev_test task and never participates in normal routing or fallback.
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "gemini", "cloudflare",
-  ...(NVIDIA_TRIAL_ENABLED ? ["nvidia"] : []),
+  "openrouter", "groq", "gemini", "cloudflare", "cohere",
+  ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
 ]);
 
 const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEnv?: string }> = {
@@ -37,9 +38,8 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
-  // Pin NVIDIA to a currently listed free endpoint for isolated development tests.
-  // Do not honour a stale AI_NVIDIA_MODEL secret that may point to a retired model.
-  nvidia: { env: "", fallback: "minimaxai/minimax-m3.1-flash" },
+  cohere: { env: "AI_COHERE_MODEL", fallback: "command-r-08-2024" },
+  cerebras: { env: "AI_CEREBRAS_MODEL", fallback: "llama3.1-8b" },
 };
 
 const setting = (name: string, fallback = "") =>
@@ -121,9 +121,42 @@ async function modelsFor(
   }
   let primary = setting(cfg.env, cfg.fallback);
 
-  if (provider === "nvidia") {
-    // Never guess a model slug; use only the exact catalog ID configured by
-    // the account holder for isolated development/testing.
+  if (provider === "cerebras") {
+    try {
+      const response = await fetch("https://api.cerebras.ai/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const live = (data?.data ?? []).map((m: any) => m?.id)
+          .filter((id: any) => typeof id === "string" && !/embedding|whisper|audio|image/i.test(id));
+        if (live.length) return [...new Set(live)];
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] cerebras_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return primary ? [primary] : [];
+  }
+
+  if (provider === "cohere") {
+    try {
+      const response = await fetch("https://api.cohere.com/v2/models?limit=100", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const live = (data?.models ?? [])
+          .filter((m: any) => Array.isArray(m?.endpoints) && m.endpoints.includes("chat"))
+          .map((m: any) => m?.name ?? m?.id)
+          .filter((id: any) => typeof id === "string" && id.length > 0);
+        if (live.length) return [...new Set(live)];
+      }
+      console.log("[KXKO_AI] cohere_model_discovery_failed", JSON.stringify({ status: response.status }));
+    } catch (error) {
+      console.log("[KXKO_AI] cohere_model_discovery_failed", safeDetail(error, credentialKey));
+    }
     return primary ? [primary] : [];
   }
 
@@ -255,6 +288,37 @@ function safeDetail(value: unknown, key: string): string {
   return detail.replace(/\s+/g, " ").slice(0, 240);
 }
 
+async function persistProviderAttempts(attempts: any[], cycleId: string): Promise<void> {
+  const base = setting("SUPABASE_URL");
+  const key = setting("SUPABASE_SERVICE_ROLE_KEY");
+  if (!base || !key || attempts.length === 0) {
+    console.log("[KXKO_AI] provider_telemetry_not_persisted", JSON.stringify({ reason: "Supabase service credentials unavailable or no attempts" }));
+    return;
+  }
+  const rows = attempts.map((a) => ({
+    cycle_id: cycleId, credential: a.credential, provider: a.provider,
+    model: a.model ?? "", status: a.status,
+    outcome: a.status >= 200 && a.status < 300 ? "success" : a.status === 0 && String(a.detail ?? "").startsWith("Skipped:") ? "skipped" : "failure",
+    error_category: a.status === 429 ? "quota_or_rate_limit"
+      : a.status === 401 || a.status === 403 ? "authentication_or_permission"
+      : a.status === 0 ? "transport_or_skipped"
+      : a.status >= 500 ? "provider_or_gateway" : a.status >= 400 ? "request_or_model" : null,
+    error_detail: a.detail ? String(a.detail).slice(0, 500) : null,
+    elapsed_ms: Math.max(0, Math.min(600000, a.elapsed_ms || 0)),
+  }));
+  try {
+    const response = await fetch(`${base.replace(/\/$/, "")}/rest/v1/kxko_provider_attempts`, {
+      method: "POST",
+      headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(rows), signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) console.log("[KXKO_AI] provider_telemetry_write_failed", JSON.stringify({ status: response.status }));
+    else console.log("[KXKO_AI] provider_telemetry_saved", JSON.stringify({ cycle_id: cycleId, rows: rows.length }));
+  } catch (error) {
+    console.log("[KXKO_AI] provider_telemetry_write_failed", safeDetail(error, key));
+  }
+}
+
 function retryDelayMs(response: Response, data: any): number {
   const rawDetail = typeof data?.error?.message === "string"
     ? data.error.message
@@ -294,7 +358,7 @@ function retryDelayMs(response: Response, data: any): number {
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "nvidia") {
+  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
@@ -308,6 +372,13 @@ function extractText(provider: string, data: any): string {
 
   if (provider === "gemini") {
     const parts = data?.candidates?.[0]?.content?.parts;
+    return Array.isArray(parts)
+      ? parts.filter((part: any) => typeof part?.text === "string").map((part: any) => part.text).join("\n")
+      : "";
+  }
+
+  if (provider === "cohere") {
+    const parts = data?.message?.content;
     return Array.isArray(parts)
       ? parts.filter((part: any) => typeof part?.text === "string").map((part: any) => part.text).join("\n")
       : "";
@@ -350,15 +421,19 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         headers: bearer,
         body: chatBody,
       };
-    case "nvidia":
+    case "cerebras":
       return {
-        url: "https://integrate.api.nvidia.com/v1/chat/completions",
+        url: "https://api.cerebras.ai/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 4096 }),
+      };
+    case "cohere":
+      return {
+        url: "https://api.cohere.com/v2/chat",
         headers: bearer,
         body: JSON.stringify({
-          model,
-          messages: [{ role: "user", content: prompt }],
-          max_tokens: 4096,
-          temperature: 0.2,
+          model, messages: [{ role: "user", content: prompt }],
+          max_tokens: 4096, response_format: { type: "json_object" },
         }),
       };
     case "cloudflare": {
@@ -719,22 +794,17 @@ Deno.serve(async (req) => {
 
   const routeMap = routing();
   const credentials = Object.entries(routeMap).map(([name, provider]) => ({
-    name,
-    provider,
-    key: name === "Kxko_Api#6" ? (setting("KXKO_API_6") || setting(name)) : setting(name),
+    name, provider, key: setting(name),
   }));
   const configuredCredentials = credentials.filter((item) => item.key);
-  const isNvidiaDevTask = task === "nvidia_dev_test";
   const supported = configuredCredentials.filter((item) =>
     ALLOWED_PROVIDERS.has(item.provider) &&
-    (isNvidiaDevTask
-      ? item.name === "Kxko_Api#6" && item.provider === "nvidia"
-      : item.provider !== "nvidia")
+    (item.provider !== "cerebras" || CEREBRAS_PAID_ENABLED)
   );
-  const unsupported = configuredCredentials.filter((item) =>
-    !ALLOWED_PROVIDERS.has(item.provider) ||
-    (item.provider === "nvidia" && !isNvidiaDevTask)
+  const disabledPaid = configuredCredentials.filter((item) =>
+    item.provider === "cerebras" && !CEREBRAS_PAID_ENABLED
   );
+  const unsupported = configuredCredentials.filter((item) => !ALLOWED_PROVIDERS.has(item.provider));
   const expectedNames = Object.keys(routeMap);
 
   console.log("[KXKO_AI] credential_inventory", JSON.stringify(expectedNames.map((name) => {
@@ -765,6 +835,11 @@ Deno.serve(async (req) => {
   }> = [];
 
   const deadline = Date.now() + TOTAL_UPSTREAM_BUDGET_MS;
+  const cycleId = crypto.randomUUID();
+  for (const item of disabledPaid) attempts.push({
+    credential: item.name, provider: item.provider, model: "", status: 0,
+    elapsed_ms: 0, detail: "Skipped: paid provider disabled to prevent unexpected charges",
+  });
   let firstWinner: { task: string; provider: string; credential: string; model: string; text: string } | null = null;
   for (const credential of supported) {
     const models = await modelsFor(credential.provider, task, credential.key);
@@ -786,7 +861,8 @@ Deno.serve(async (req) => {
     }
 
     if (credential.provider === "groq" || credential.provider === "openrouter" ||
-        credential.provider === "gemini" || credential.provider === "cloudflare") {
+        credential.provider === "gemini" || credential.provider === "cloudflare" ||
+        credential.provider === "cohere" || credential.provider === "cerebras") {
       const winner = credential.provider === "groq"
         ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
         : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
@@ -795,8 +871,8 @@ Deno.serve(async (req) => {
           task, provider: credential.provider, credential: credential.name,
           model: winner.model, text: winner.text,
         };
-        // Continue through every configured provider/model catalogue this cycle.
-        continue;
+        // Stop at the first successful provider; probing more burns quota.
+        break;
       }
       if (Date.now() >= deadline) {
         console.log("[KXKO_AI] total_upstream_budget_exhausted");
@@ -972,21 +1048,19 @@ Deno.serve(async (req) => {
     }
   }
 
+  await persistProviderAttempts(attempts, cycleId);
   if (firstWinner) {
     return json(200, {
-      ...firstWinner,
-      attempts,
-      ...(firstWinner.provider === "nvidia"
-        ? { usage_scope: "development_testing_only", deploy_to_production: false }
-        : {}),
+      ...firstWinner, cycle_id: cycleId, attempts,
+      disabled_paid_credentials: disabledPaid.map((item) => item.name),
     });
   }
-
   return json(502, {
     error: "All configured AI credentials failed or the total provider budget expired",
-    attempts,
+    cycle_id: cycleId, attempts,
     missing_credentials: credentials.filter((item) => !item.key).map((item) => item.name),
     supported_credentials: supported.map((item) => ({ name: item.name, provider: item.provider })),
+    disabled_paid_credentials: disabledPaid.map((item) => item.name),
     unsupported_credentials: unsupported.map((item) => item.name),
     total_budget_ms: TOTAL_UPSTREAM_BUDGET_MS,
   });
