@@ -8,11 +8,7 @@ const MAX_PROMPT_CHARS = 40000;
 const PER_PROVIDER_TIMEOUT_MS = 8000;
 const TOTAL_UPSTREAM_BUDGET_MS = 32000;
 
-// NVIDIA trial access is deliberately opt-in and development-only. It stays
-// unavailable unless an adult account holder has reviewed and accepted the
-// current NVIDIA terms and explicitly enables this flag in Supabase secrets.
-// Adult approval has been confirmed. Enable NVIDIA by default for the isolated
-// development-only task; an explicit false environment setting can disable it.
+// Cerebras is disabled by default to prevent unexpected paid usage.
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
@@ -24,8 +20,7 @@ const DEFAULT_ROUTING: Record<string, string> = {
   "Kxko_Api#7": "cohere",
 };
 
-// NVIDIA is not a production provider: it is only enabled for the explicit
-// nvidia_dev_test task and never participates in normal routing or fallback.
+// Only configured providers with supported request adapters are allowed.
 const ALLOWED_PROVIDERS = new Set([
   "openrouter", "groq", "gemini", "cloudflare", "cohere",
   ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
@@ -61,8 +56,7 @@ function routing(): Record<string, string> {
       }
       result[name] = provider;
     }
-    if (NVIDIA_TRIAL_ENABLED) result["Kxko_Api#6"] = "nvidia";
-    else delete result["Kxko_Api#6"];
+    // Preserve the explicit default mapping for Cerebras (#6) and Cohere (#7).
     return result;
   } catch {
     console.log("[KXKO_AI] AI_CREDENTIAL_PROVIDERS is invalid; using default routing");
@@ -767,7 +761,6 @@ Deno.serve(async (req) => {
   ).split(",").map((item) => item.trim()).filter(Boolean);
   const allowedTasks = new Set([
     "complex_work", "decision_eval", ...configuredTasks,
-    ...(NVIDIA_TRIAL_ENABLED ? ["nvidia_dev_test"] : []),
   ]);
 
   if (!allowedTasks.has(task)) return json(403, { error: "task not allowed" });
