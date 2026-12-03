@@ -8,15 +8,25 @@ const MAX_PROMPT_CHARS = 40000;
 const PER_PROVIDER_TIMEOUT_MS = 22000;
 const TOTAL_UPSTREAM_BUDGET_MS = 112000;
 
+// NVIDIA trial access is deliberately opt-in and development-only. It stays
+// unavailable unless an adult account holder has reviewed and accepted the
+// current NVIDIA terms and explicitly enables this flag in Supabase secrets.
+const NVIDIA_TRIAL_ENABLED = (Deno.env.get("NVIDIA_TRIAL_ENABLED") ?? "").trim() === "true";
+
 const DEFAULT_ROUTING: Record<string, string> = {
   OPENROUTER_API_KEY: "openrouter",
   "Kxko_Api#1": "groq",
   "Kxko_Api#3": "gemini",
   "Kxko_Api#5": "cloudflare",
+  ...(NVIDIA_TRIAL_ENABLED ? { "Kxko_Api#6": "nvidia" } : {}),
 };
 
-// Only providers with a usable no-billing/free tier are allowed.
-const ALLOWED_PROVIDERS = new Set(["openrouter", "groq", "gemini", "cloudflare"]);
+// NVIDIA is not a production provider: it is only enabled for the explicit
+// nvidia_dev_test task and never participates in normal routing or fallback.
+const ALLOWED_PROVIDERS = new Set([
+  "openrouter", "groq", "gemini", "cloudflare",
+  ...(NVIDIA_TRIAL_ENABLED ? ["nvidia"] : []),
+]);
 
 const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEnv?: string }> = {
   // OpenRouter is pinned to its free-model router below; environment variables
@@ -25,6 +35,8 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
+  // No default model ID: set AI_NVIDIA_MODEL to an exact live catalog model.
+  nvidia: { env: "AI_NVIDIA_MODEL", fallback: "" },
 };
 
 const setting = (name: string, fallback = "") =>
@@ -46,6 +58,8 @@ function routing(): Record<string, string> {
       }
       result[name] = provider;
     }
+    if (NVIDIA_TRIAL_ENABLED) result["Kxko_Api#6"] = "nvidia";
+    else delete result["Kxko_Api#6"];
     return result;
   } catch {
     console.log("[KXKO_AI] AI_CREDENTIAL_PROVIDERS is invalid; using default routing");
@@ -80,6 +94,12 @@ async function modelsFor(
   let primary = setting(cfg.env, cfg.fallback);
   if (provider === "openrouter") {
     return ["openrouter/free"];
+  }
+
+  if (provider === "nvidia") {
+    // Never guess a model slug; use only the exact catalog ID configured by
+    // the account holder for isolated development/testing.
+    return primary ? [primary] : [];
   }
 
   if (provider === "groq") {
@@ -219,7 +239,7 @@ function retryDelayMs(response: Response, data: any): number {
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare") {
+  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "nvidia") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
@@ -274,6 +294,17 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         url: "https://api.groq.com/openai/v1/chat/completions",
         headers: bearer,
         body: chatBody,
+      };
+    case "nvidia":
+      return {
+        url: "https://integrate.api.nvidia.com/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: 4096,
+          temperature: 0.2,
+        }),
       };
     case "cloudflare": {
       const accountId = setting("CLOUDFLARE_ACCOUNT_ID");
@@ -524,7 +555,10 @@ Deno.serve(async (req) => {
     "AI_ASSIST_TASKS",
     "complex_work,blender_planning,research_summary",
   ).split(",").map((item) => item.trim()).filter(Boolean);
-  const allowedTasks = new Set(["complex_work", "decision_eval", ...configuredTasks]);
+  const allowedTasks = new Set([
+    "complex_work", "decision_eval", ...configuredTasks,
+    ...(NVIDIA_TRIAL_ENABLED ? ["nvidia_dev_test"] : []),
+  ]);
 
   if (!allowedTasks.has(task)) return json(403, { error: "task not allowed" });
   if (!prompt.trim()) return json(400, { error: "prompt missing" });
@@ -543,8 +577,17 @@ Deno.serve(async (req) => {
     key: setting(name),
   }));
   const configuredCredentials = credentials.filter((item) => item.key);
-  const supported = configuredCredentials.filter((item) => ALLOWED_PROVIDERS.has(item.provider));
-  const unsupported = configuredCredentials.filter((item) => !ALLOWED_PROVIDERS.has(item.provider));
+  const isNvidiaDevTask = task === "nvidia_dev_test";
+  const supported = configuredCredentials.filter((item) =>
+    ALLOWED_PROVIDERS.has(item.provider) &&
+    (isNvidiaDevTask
+      ? item.name === "Kxko_Api#6" && item.provider === "nvidia"
+      : item.provider !== "nvidia")
+  );
+  const unsupported = configuredCredentials.filter((item) =>
+    !ALLOWED_PROVIDERS.has(item.provider) ||
+    (item.provider === "nvidia" && !isNvidiaDevTask)
+  );
   const expectedNames = Object.keys(routeMap);
 
   console.log("[KXKO_AI] credential_inventory", JSON.stringify(expectedNames.map((name) => {
@@ -792,6 +835,9 @@ Deno.serve(async (req) => {
           credential: credential.name,
           model,
           text: output,
+          ...(credential.provider === "nvidia"
+            ? { usage_scope: "development_testing_only", deploy_to_production: false }
+            : {}),
         });
       }
 
