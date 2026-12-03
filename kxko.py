@@ -3988,6 +3988,18 @@ def autonomous_cycle(run_deadline=None):
         return approved_result
 
     phone_messages = pending_phone_messages()
+    # Handle explicit API 6 diagnostics before task activation/planning. This
+    # prevents a connectivity check from being mistaken for ordinary work and
+    # guarantees it uses the isolated NVIDIA-only route.
+    if phone_messages and re.search(
+        r"\b(?:test|check|diagnose|run)\s+(?:the\s+)?(?:nvidia\s+)?api\s*#?6\b",
+        str(phone_messages[-1][3] or "").casefold(),
+    ):
+        print("OWNER API 6 DIAGNOSTIC: routing directly to sandbox-only NVIDIA test.")
+        answer_owner_messages(phone_messages)
+        sync_phone_outbox()
+        return True
+
     replacement_task = activate_replacement_owner_task(phone_messages)
     recovered_task = []
     if not phone_messages:
