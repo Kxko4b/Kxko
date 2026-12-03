@@ -1168,6 +1168,40 @@ def record_phone_activity(action, result, outcome, source_event_id=None):
     return source_event_id
 
 
+
+def record_ai_api_activity(stage, provider, model, outcome, details=None, source_event_id=None):
+    """Publish a structured, secret-safe API attempt to the owner's activity feed."""
+    if not phone_enabled():
+        return None
+    source_event_id = str(source_event_id or uuid.uuid4())
+    safe_details = {
+        "stage": str(stage)[:40],
+        "provider": str(provider)[:80],
+        "model": str(model or "unknown")[:160],
+        "attempt_status": str(outcome)[:40],
+    }
+    if isinstance(details, dict):
+        for key in ("credential", "http_status", "elapsed_ms", "detail", "task"):
+            if key in details and details[key] is not None:
+                value = details[key]
+                safe_details[key] = redact_sensitive(str(value))[:240] if key == "detail" else value
+    summary = (
+        f"{stage}: {provider} / {model or 'unknown'} — {outcome}"
+        + (f" (HTTP {safe_details['http_status']})" if safe_details.get("http_status") else "")
+    )
+    queue_phone_command(
+        "activity",
+        {
+            "source_event_id": source_event_id,
+            "kind": "api_call",
+            "summary": summary[:500],
+            "outcome": "running" if outcome == "started" else ("failed" if outcome in ("failed", "skipped") else "succeeded"),
+            "details": safe_details,
+        },
+        event_id="api-activity:" + source_event_id,
+    )
+    return source_event_id
+
 def sync_phone_outbox():
     if not phone_enabled():
         return
@@ -1923,6 +1957,27 @@ class AIProvider:
             },
             timeout
         )
+        gateway_attempts = result.get("attempts", [])
+        if isinstance(gateway_attempts, list):
+            for attempt in gateway_attempts[:30]:
+                if not isinstance(attempt, dict):
+                    continue
+                safe_attempt = {
+                    "credential": str(attempt.get("credential", "unknown")),
+                    "provider": str(attempt.get("provider", "unknown")),
+                    "model": str(attempt.get("model", "unknown")),
+                    "status": int(attempt.get("status", 0) or 0),
+                    "elapsed_ms": int(attempt.get("elapsed_ms", 0) or 0),
+                    "detail": redact_sensitive(str(attempt.get("detail") or ""))[:180],
+                }
+                remember("ai_provider_attempt", {**safe_attempt, "outcome": "succeeded" if safe_attempt["status"] == 200 else "failed"})
+                record_ai_api_activity(task, safe_attempt["provider"], safe_attempt["model"], "succeeded" if safe_attempt["status"] == 200 else "failed", {
+                    "credential": safe_attempt["credential"],
+                    "http_status": safe_attempt["status"],
+                    "elapsed_ms": safe_attempt["elapsed_ms"],
+                    "detail": safe_attempt["detail"],
+                    "task": task,
+                })
         print("AI API GATEWAY SUCCESS:", str(result.get("provider", "unknown")), str(result.get("model", "unknown")))
         output_text = result.get("text", "")
         if not isinstance(output_text, str) or not output_text.strip():
@@ -2038,10 +2093,23 @@ class AIProvider:
             )
             if provider.startswith("ollama"):
                 print("AI LOCAL FALLBACK START:", provider, selected_model)
+            stage = (
+                "evaluation" if required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}
+                else "decision" if required_fields and set(required_fields) >= {"goal", "summary", "action"}
+                else "phone response" if required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}
+                else "generation"
+            )
+            attempt_event_id = str(uuid.uuid4())
+            record_ai_api_activity(stage, provider, selected_model, "started", {
+                "task": task if provider in ("openrouter_assist", "openrouter_decision", "nvidia_dev_test") else None
+            }, attempt_event_id)
             started = time.monotonic()
             try:
                 parsed = handler(system, user, budget, required_fields)
                 elapsed_ms = int((time.monotonic() - started) * 1000)
+                record_ai_api_activity(stage, provider, selected_model, "succeeded", {
+                    "elapsed_ms": elapsed_ms
+                }, attempt_event_id)
                 remember("ai_provider", {
                     "provider": provider, "outcome": "success",
                     "elapsed_ms": elapsed_ms, "model": (
@@ -2083,6 +2151,10 @@ class AIProvider:
                             cooldown_seconds, "seconds; local fallbacks remain enabled."
                         )
                 safe_error = redact_sensitive(raw_error)[:1800]
+                record_ai_api_activity(stage, provider, selected_model, "failed", {
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "detail": safe_error,
+                }, attempt_event_id)
                 failures.append(provider + ": " + safe_error)
                 remember("ai_provider", {
                     "provider": provider, "outcome": "failed",
@@ -2105,6 +2177,13 @@ class AIProvider:
                             }
                             remember("ai_provider_attempt", {
                                 **safe_attempt, "outcome": "failed"
+                            })
+                            record_ai_api_activity(stage, safe_attempt["provider"], "reported by gateway", "failed", {
+                                "credential": safe_attempt["credential"],
+                                "http_status": safe_attempt["status"],
+                                "elapsed_ms": safe_attempt["elapsed_ms"],
+                                "detail": safe_attempt["detail"],
+                                "task": task,
                             })
                             print("AI API ATTEMPT FAILED:", json.dumps(safe_attempt, ensure_ascii=False))
                         for missing in gateway_error.get("missing_credentials", []):
