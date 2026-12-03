@@ -1462,6 +1462,117 @@ def consolidate_website_projects():
     return True
 
 
+
+def consolidate_duplicate_v2_website_projects():
+    """
+    Merge only the known duplicate V2 website project names into the oldest
+    active record. Preserve every task, plan, result, and historical project row.
+    """
+    duplicate_names = {
+        "v2 website integration and deployment",
+        "v2 website project",
+        "v2 website integration & deployment",
+    }
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT id, name, description FROM projects "
+            "WHERE status='active' ORDER BY id ASC"
+        ).fetchall()
+        matches = [
+            row for row in rows
+            if str(row[1] or "").strip().casefold() in duplicate_names
+        ]
+        if len(matches) < 2:
+            return False
+
+        canonical_id = matches[0][0]
+        canonical_name = "V2 Website Integration & Deployment"
+        descriptions = []
+        criteria_parts = []
+        blender_project_id = None
+        timestamp = now()
+
+        for project_id, _name, description in matches:
+            description = str(description or "").strip()
+            if description and description not in descriptions:
+                descriptions.append(description)
+            plan = con.execute(
+                "SELECT completion_criteria, blender_project_id "
+                "FROM project_plans WHERE project_id=?",
+                (project_id,),
+            ).fetchone()
+            if plan:
+                criteria = str(plan[0] or "").strip()
+                if criteria and criteria not in criteria_parts:
+                    criteria_parts.append(criteria)
+                blender_project_id = blender_project_id or plan[1]
+
+        for project_id, _name, _description in matches[1:]:
+            con.execute(
+                "UPDATE project_tasks SET project_id=? WHERE project_id=?",
+                (canonical_id, project_id),
+            )
+            con.execute(
+                "UPDATE projects SET status='merged' WHERE id=?",
+                (project_id,),
+            )
+
+        merged_criteria = " Also: ".join(criteria_parts)
+        canonical_plan = con.execute(
+            "SELECT project_id FROM project_plans WHERE project_id=?",
+            (canonical_id,),
+        ).fetchone()
+        if canonical_plan:
+            con.execute(
+                "UPDATE project_plans SET completion_criteria=?, "
+                "blender_project_id=?, updated=? WHERE project_id=?",
+                (merged_criteria, blender_project_id, timestamp, canonical_id),
+            )
+        elif criteria_parts or blender_project_id:
+            con.execute(
+                "INSERT INTO project_plans(project_id, completion_criteria, "
+                "blender_project_id, updated) VALUES (?, ?, ?, ?)",
+                (canonical_id, merged_criteria, blender_project_id, timestamp),
+            )
+
+        tasks = con.execute(
+            "SELECT id FROM project_tasks WHERE project_id=? "
+            "ORDER BY sequence ASC, id ASC",
+            (canonical_id,),
+        ).fetchall()
+        for sequence, (task_id,) in enumerate(tasks, start=1):
+            con.execute(
+                "UPDATE project_tasks SET sequence=? WHERE id=?",
+                (sequence, task_id),
+            )
+
+        con.execute(
+            "UPDATE projects SET name=?, description=? WHERE id=?",
+            (canonical_name, "\n\n".join(descriptions), canonical_id),
+        )
+        con.execute(
+            "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+            (
+                timestamp,
+                "project_consolidation",
+                json.dumps({
+                    "canonical_project_id": canonical_id,
+                    "merged_project_ids": [row[0] for row in matches[1:]],
+                    "retained_task_ids": [row[0] for row in tasks],
+                    "retained_task_count": len(tasks),
+                    "history_rows_retained": True,
+                }, ensure_ascii=False),
+            ),
+        )
+
+    print(
+        "DUPLICATE V2 WEBSITE PROJECTS CONSOLIDATED:",
+        [row[0] for row in matches], "->", canonical_id,
+        "| retained", len(tasks), "task records."
+    )
+    return True
+
+
 def get_recent_failed_actions(limit=30):
     settings = memory_settings()
     if "action_failure" in settings["disabled_categories"]:
@@ -4196,6 +4307,7 @@ def autonomous_cycle(run_deadline=None):
 
     files = execute_action({"type": "list_files"}, budget=budget)
     consolidate_website_projects()
+    consolidate_duplicate_v2_website_projects()
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.
