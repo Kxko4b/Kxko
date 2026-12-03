@@ -1970,19 +1970,18 @@ class AIProvider:
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
         }
-        if not self.fallback_enabled:
+        if required_fields and set(required_fields) >= {"code", "explanation", "test_plan"}:
+            # This explicit sandbox-only test must reach NVIDIA even when the
+            # normal production fallback chain is disabled.
+            if not isinstance(user, dict) or user.get("sandbox_only") is not True:
+                raise ValueError("NVIDIA development generation requires sandbox_only=true.")
+            order = ["nvidia_dev_test"]
+        elif not self.fallback_enabled:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
             # Try every configured cloud credential through the Supabase gateway first.
             # Only after the gateway exhausts them do we fall back to local Mantra, then Nemotron.
             order = ["openrouter_decision", "ollama_decision", "ollama"]
-        elif required_fields and set(required_fields) >= {"code", "explanation", "test_plan"}:
-            # NVIDIA trial outputs are isolated development artifacts only.
-            # Require an explicit sandbox marker and never fall back to a
-            # production provider for this task.
-            if not isinstance(user, dict) or user.get("sandbox_only") is not True:
-                raise ValueError("NVIDIA development generation requires sandbox_only=true.")
-            order = ["nvidia_dev_test"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
             # The gateway tries configured free providers and local models.
             # If every cloud credential fails, use local Mantra, then the main Nemotron model.
