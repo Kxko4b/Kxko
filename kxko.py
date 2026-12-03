@@ -4069,19 +4069,16 @@ def autonomous_cycle(run_deadline=None):
         ]
     disabled_categories = memory_settings()["disabled_categories"]
     with database_connection() as con:
-        if owner_task_active or "decision" in disabled_categories:
-            previous_decisions = []
-        else:
-            previous_decisions = con.execute(
-                "SELECT content FROM events WHERE category='decision' ORDER BY id DESC LIMIT 3"
-            ).fetchall()
-
-        if owner_task_active or "evaluation" in disabled_categories:
-            previous_evaluations = []
-        else:
-            previous_evaluations = con.execute(
-                "SELECT content FROM events WHERE category='evaluation' ORDER BY id DESC LIMIT 3"
-            ).fetchall()
+        # Decisions and evaluations are operational planner state, not optional
+        # long-term memory. The planner must retain them even when the owner task
+        # is active or the user disables the corresponding memory categories;
+        # otherwise it can repeat the same first action on every cycle.
+        previous_decisions = con.execute(
+            "SELECT content FROM events WHERE category='decision' ORDER BY id DESC LIMIT 6"
+        ).fetchall()
+        previous_evaluations = con.execute(
+            "SELECT content FROM events WHERE category='evaluation' ORDER BY id DESC LIMIT 4"
+        ).fetchall()
 
     if memory_settings()["redact_sensitive"]:
         previous_decisions = [(redact_sensitive(row[0]),) for row in previous_decisions]
