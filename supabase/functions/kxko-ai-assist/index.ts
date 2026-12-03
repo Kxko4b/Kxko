@@ -37,8 +37,9 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
-  // NVIDIA catalog coding model; can be overridden with AI_NVIDIA_MODEL.
-  nvidia: { env: "AI_NVIDIA_MODEL", fallback: "qwen/qwen2.5-coder-32b-instruct" },
+  // Pin NVIDIA to a currently listed free endpoint for isolated development tests.
+  // Do not honour a stale AI_NVIDIA_MODEL secret that may point to a retired model.
+  nvidia: { env: "", fallback: "minimaxai/minimax-m3.1-flash" },
 };
 
 const setting = (name: string, fallback = "") =>
@@ -735,6 +736,10 @@ Deno.serve(async (req) => {
       if (!response.ok) {
         const rawDetail = typeof data?.error?.message === "string"
           ? data.error.message
+          : typeof data?.message === "string"
+          ? data.message
+          : typeof data?.detail === "string"
+          ? data.detail
           : typeof data?.error === "string" ? data.error : "Provider returned HTTP error";
         const failure = {
           credential: credential.name,
