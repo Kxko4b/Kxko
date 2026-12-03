@@ -279,8 +279,12 @@ def start_agent() -> subprocess.Popen:
     command = [sys.executable, str(ROOT / "kxko.py"), "--loop"]
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     log_handle = open(AGENT_LOG_FILE, "a", encoding="utf-8", buffering=1)
+    child_env = os.environ.copy()
+    # Flush every child print promptly so the log tailer can forward it
+    # during the next sync interval instead of waiting for a full buffer.
+    child_env["PYTHONUNBUFFERED"] = "1"
     process = subprocess.Popen(
-        command, cwd=ROOT, creationflags=flags,
+        command, cwd=ROOT, creationflags=flags, env=child_env,
         stdout=log_handle, stderr=subprocess.STDOUT,
     )
     process._kxko_log_handle = log_handle
