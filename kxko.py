@@ -3906,7 +3906,7 @@ def autonomous_cycle(run_deadline=None):
             queue_phone_command("message", {
                 "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-owner-ack:" + source_id)),
                 "conversation_id": str(phone_messages[-1][1]),
-                "body": "Got it — I received your instruction and am working on it. I’ll let you know if I hit a blocker.",
+                "body": "Received. I’m treating this as the current priority. I’ll follow up with the result of my next step or a specific blocker.",
                 "message_type": "message"}, event_id="message:owner-ack:" + source_id)
             sync_phone_outbox()
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
@@ -4728,6 +4728,49 @@ def autonomous_cycle(run_deadline=None):
 
     print("\nRESULT:", result)
     remember("result", result)
+
+    # Task acknowledgements are sent before work begins. If the model did not
+    # provide a meaningful reply, send one factual follow-up after the first
+    # action so the owner receives a result rather than only a generic receipt.
+    if processed_message_ids and phone_enabled():
+        generic_reply = (
+            not isinstance(phone_reply, str)
+            or not phone_reply.strip()
+            or bool(re.search(
+                r"\\b(?:got it|received|noted|working on it|i(?:'| a)m working)\\b",
+                phone_reply.casefold()
+            ))
+        )
+        if generic_reply:
+            action_label = str(action.get("type", "work step")).replace("_", " ")
+            result_text = redact_sensitive(str(result)).strip()
+            if action_succeeded:
+                progress_body = (
+                    "I’ve taken the first step: " + str(summary).strip()[:500]
+                    + "\\nResult: " + result_text[:900]
+                    + "\\nThis does not mean the whole request is finished; I’ll continue with the next step."
+                )
+            else:
+                progress_body = (
+                    "I tried the first step (" + action_label + "), but it failed."
+                    + "\\nWhat happened: " + result_text[:900]
+                    + "\\nI have not completed the request."
+                )
+            progress_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-owner-progress:" + str(processed_message_ids[-1])
+            ))
+            queue_phone_command(
+                "message",
+                {
+                    "id": progress_id,
+                    "conversation_id": latest_conversation_id,
+                    "body": progress_body[:4000],
+                    "message_type": "message",
+                },
+                event_id="message:owner-progress:" + str(processed_message_ids[-1]),
+            )
+            flush_phone_outbox(limit=5)
 
     evaluation_system = """
 Evaluate the action result honestly in JSON.
