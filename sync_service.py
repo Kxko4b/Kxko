@@ -31,6 +31,47 @@ LOG_FILE = STATE_DIR / "sync_service.log"
 AGENT_LOG_FILE = STATE_DIR / "kxko_console.log"
 MAX_LOG_FILE_BYTES = 5 * 1024 * 1024
 
+# Keep one sync manager per Windows logon session. The handle must remain open
+# for the entire lifetime of the manager; Windows releases the mutex on exit.
+_SYNC_MUTEX_HANDLE = None
+
+
+def acquire_single_instance() -> bool:
+    """Acquire a per-user Windows mutex; return False if another manager owns it."""
+    global _SYNC_MUTEX_HANDLE
+    if os.name != "nt":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    identity = str(ROOT).casefold().encode("utf-8")
+    import hashlib
+    suffix = hashlib.sha256(identity).hexdigest()[:16]
+    name = f"Local\\KxkoSyncService-{suffix}"
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_mutex = kernel32.CreateMutexW
+    create_mutex.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    create_mutex.restype = wintypes.HANDLE
+    handle = create_mutex(None, True, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    ERROR_ALREADY_EXISTS = 183
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        logging.error("Another Kxko sync manager already owns the single-instance lock; exiting.")
+        return False
+    _SYNC_MUTEX_HANDLE = handle
+    return True
+
+
+def release_single_instance() -> None:
+    """Release the manager mutex during normal shutdown."""
+    global _SYNC_MUTEX_HANDLE
+    if _SYNC_MUTEX_HANDLE:
+        import ctypes
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(_SYNC_MUTEX_HANDLE)
+        _SYNC_MUTEX_HANDLE = None
+
 # Only ordinary source/documentation files may be auto-pushed.
 ALLOWED_EXTENSIONS = {
     ".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -600,6 +641,8 @@ def main() -> int:
         parser.error("--interval must be at least 10 seconds")
 
     setup_logging()
+    if not acquire_single_instance():
+        return 0
     load_bridge_environment()
     logging.info("Kxko sync service started. Project: %s", ROOT)
     logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
@@ -656,6 +699,7 @@ def main() -> int:
     finally:
         if agent is not None and agent.poll() is None:
             stop_agent(agent)
+        release_single_instance()
     return 0
 
 
