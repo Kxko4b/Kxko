@@ -1,2 +1,3 @@
 Harmless sync trigger.
 This file exists only to create a new commit and prompt the Windows sync manager to pull the latest main branch.
+Forced sync requested by owner at 2026-12-03T09:07:00+01:00.
