@@ -2505,11 +2505,19 @@ def application_action(action):
 
 # ---------------- WORKSPACE TOOLS ----------------
 
+def normalize_workspace_path(relative):
+    """Normalize model-supplied paths to be relative to WORKSPACE exactly once."""
+    candidate = Path(relative)
+    if not candidate.is_absolute() and candidate.parts and candidate.parts[0].casefold() == "workspace":
+        candidate = Path(*candidate.parts[1:])
+    return candidate
+
+
 def safe_path(relative, approved_path=None):
     if not isinstance(relative, str) or not relative.strip():
         raise ValueError("A non-empty workspace-relative path is required.")
 
-    candidate = Path(relative)
+    candidate = normalize_workspace_path(relative)
     target = (candidate if candidate.is_absolute() else WORKSPACE / candidate).resolve()
     workspace = WORKSPACE.resolve()
 
@@ -2530,7 +2538,7 @@ def external_path_target(action):
     raw_path = action.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
-    target = Path(raw_path)
+    target = normalize_workspace_path(raw_path)
     target = (target if target.is_absolute() else WORKSPACE / target).resolve()
     workspace = WORKSPACE.resolve()
     if target == workspace or target.is_relative_to(workspace):
