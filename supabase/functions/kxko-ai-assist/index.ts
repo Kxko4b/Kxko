@@ -152,7 +152,7 @@ async function modelsFor(
       const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?task=Text%20Generation&per_page=100`;
       const response = await fetch(url, {
         headers: { Authorization: `Bearer ${credentialKey}` },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(2500),
       });
       if (response.ok) {
         const data = await response.json();
@@ -436,7 +436,7 @@ async function requestGroqModel(
         const delay = retryDelayMs(response, data);
         if (
           delay > 0 &&
-          delay <= 80000 &&
+          delay <= 1500 &&
           Date.now() + delay + PER_PROVIDER_TIMEOUT_MS + 1000 < deadline
         ) {
           retries++;
@@ -747,17 +747,15 @@ Deno.serve(async (req) => {
         attempts.push(failure);
         console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
 
-        // A daily quota is model-specific: skip this exhausted model and
-        // try the next Groq model before moving to another provider.
-        const dailyQuotaExhausted = credential.provider === "groq" &&
-          isDailyQuotaError(rawDetail);
-        if (dailyQuotaExhausted) {
-          const nextModel = models[models.indexOf(model) + 1] ?? null;
-          console.log("[KXKO_AI] groq_daily_quota_exhausted_skip_model", JSON.stringify({
-            credential: credential.name, model, next_model: nextModel,
-            status: response.status,
+        // Quota/rate-limit and authentication failures apply to the provider
+        // credential, not to an individual model. Do not waste time probing
+        // every model with the same exhausted or invalid key.
+        if (response.status === 429 || response.status === 401 || response.status === 403) {
+          console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
+            credential: credential.name, provider: credential.provider,
+            model, status: response.status,
+            daily_quota: isDailyQuotaError(rawDetail),
           }));
-          if (nextModel) continue;
           break;
         }
         const retryableModelFailure =
