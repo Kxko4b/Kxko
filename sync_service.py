@@ -267,7 +267,7 @@ def _redact_console_text(value: str) -> str:
     """Redact common credential formats before console text leaves this PC."""
     patterns = [
         (r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+", r"\\1[REDACTED]"),
-        (r"(?i)((?:api[_-]?key|secret|password|access[_-]?token)\\s*[:=]\\s*)[^\\s,;]+", r"\\1[REDACTED]"),
+        (r"(?i)((?:api[_-]?key|secret|password|access[_-]?token)\\s*[:=]\\s*[\"']?)[^\\s,\"';}]+", r"\\1[REDACTED]"),
         (r"(?i)\\b(?:gsk_|sk-)[A-Za-z0-9_-]{12,}\\b", "[REDACTED_API_KEY]"),
         (r"\\beyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b", "[REDACTED_JWT]"),
     ]
@@ -358,9 +358,21 @@ def main() -> int:
     log_offsets: dict[str, int] = {}
     try:
         while True:
+            updated = False
             try:
                 updated = sync_once(push_local=args.push_local)
+            except Exception:
+                logging.exception("Sync check failed; will retry.")
+            finally:
+                # Forward diagnostics even when GitHub fetch/sync fails.
+                # Flush handlers first so the latest manager output is readable.
+                for handler in logging.getLogger().handlers:
+                    try:
+                        handler.flush()
+                    except Exception:
+                        pass
                 forward_console_logs(bridge, log_offsets)
+            try:
                 if args.manage_agent:
                     if updated:
                         if agent is not None:
@@ -374,7 +386,7 @@ def main() -> int:
                         logging.warning("Managed Kxko process is not running; starting it again.")
                         agent = start_agent()
             except Exception:
-                logging.exception("Sync check failed; will retry.")
+                logging.exception("Agent supervision failed; will retry.")
             if args.once:
                 break
             time.sleep(args.interval)
