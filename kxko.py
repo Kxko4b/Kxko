@@ -4736,9 +4736,8 @@ def autonomous_cycle(run_deadline=None):
         generic_reply = (
             not isinstance(phone_reply, str)
             or not phone_reply.strip()
-            or bool(re.search(
-                r"\\b(?:got it|received|noted|working on it|i(?:'| a)m working)\\b",
-                phone_reply.casefold()
+            or any(marker in phone_reply.casefold() for marker in (
+                "got it", "received", "noted", "working on it", "i'm working"
             ))
         )
         if generic_reply:
