@@ -644,12 +644,17 @@ Deno.serve(async (req) => {
         credential, models, prompt, deadline, attempts,
       );
       if (winner) {
+        attempts.push({
+          credential: credential.name, provider: "groq", model: winner.model,
+          status: 200, elapsed_ms: winner.elapsed_ms, detail: null,
+        });
         return json(200, {
           task,
           provider: "groq",
           credential: credential.name,
           model: winner.model,
           text: winner.text,
+          attempts,
         });
       }
       if (Date.now() >= deadline) {
@@ -793,12 +798,17 @@ Deno.serve(async (req) => {
           model,
           elapsed_ms: elapsed,
         }));
+        attempts.push({
+          credential: credential.name, provider: credential.provider, model,
+          status: response.status, elapsed_ms: elapsed, detail: null,
+        });
         return json(200, {
           task,
           provider: credential.provider,
           credential: credential.name,
           model,
           text: output,
+          attempts,
           ...(credential.provider === "nvidia"
             ? { usage_scope: "development_testing_only", deploy_to_production: false }
             : {}),
