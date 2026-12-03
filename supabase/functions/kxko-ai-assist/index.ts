@@ -225,7 +225,7 @@ async function modelsFor(
         const data = await response.json();
         const live = (data?.models ?? [])
           .filter((m: any) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-          .map((m: any) => String(m.name ?? "").replace(/^models\\//, ""))
+          .map((m: any) => String(m.name ?? "").replace(/^models\//, ""))
           .filter((id: string) => id && !/embedding|aqa|veo|imagen|tts|audio|robotics/i.test(id));
         if (live.length) {
           console.log("[KXKO_AI] gemini_text_models_discovered", JSON.stringify({ count: live.length }));
@@ -734,13 +734,9 @@ Deno.serve(async (req) => {
         ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
         : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
       if (winner) {
-        attempts.push({
-          credential: credential.name, provider: "groq", model: winner.model,
-          status: 200, elapsed_ms: winner.elapsed_ms, detail: null,
-        });
         return json(200, {
           task,
-          provider: "groq",
+          provider: credential.provider,
           credential: credential.name,
           model: winner.model,
           text: winner.text,
