@@ -93,10 +93,12 @@ async function modelsFor(
 ): Promise<string[]> {
   const cfg = MODEL_SETTINGS[provider];
   if (!cfg) return [];
-  let primary = setting(cfg.env, cfg.fallback);
+  // OpenRouter uses a fixed router ID and has no model env var.
+  // Handle it before reading cfg.env (which is intentionally empty).
   if (provider === "openrouter") {
     return ["openrouter/free"];
   }
+  let primary = setting(cfg.env, cfg.fallback);
 
   if (provider === "nvidia") {
     // Never guess a model slug; use only the exact catalog ID configured by
