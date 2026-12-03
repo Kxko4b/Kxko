@@ -1093,18 +1093,22 @@ def answer_owner_messages(messages):
                 redact_sensitive(str(error))[:200]
             )
             if attempts < MESSAGE_ATTEMPT_LIMIT:
-                queue_phone_command(
-                    "message",
-                    {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-answer-fallback:" + str(message_id))),
-                     "conversation_id": conversation_id,
-                     "body": "I received your message, but my AI service is temporarily unavailable. I’ll retry and send a proper answer as soon as I can.",
-                     "message_type": "message"},
-                    event_id="message:answer-fallback:" + str(message_id),
-                )
+                # Send one status update only; keep the inbox item pending and retry
+                # silently on the next cycle instead of spamming duplicate notices.
+                if attempts == 1:
+                    queue_phone_command(
+                        "message",
+                        {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-answer-fallback:" + str(message_id))),
+                         "conversation_id": conversation_id,
+                         "body": "I received your message. My local reply model failed, so I'm trying the other available providers. I haven't marked your request as completed.",
+                         "message_type": "message"},
+                        event_id="message:answer-fallback:" + str(message_id),
+                    )
                 continue
             answer = (
-                "I could not form an answer to your last message after several tries. "
-                "Please send it again."
+                "I received your message, but I couldn't generate a reliable answer after "
+                "trying the local model and available cloud providers. I have not carried out "
+                "your request. Please try again later."
             )
 
         queue_phone_command(
@@ -1982,6 +1986,11 @@ class AIProvider:
             # Try every configured cloud credential through the Supabase gateway first.
             # Only after the gateway exhausts them do we fall back to local Mantra, then Nemotron.
             order = ["openrouter_decision", "ollama_decision", "ollama"]
+        elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
+            # Phone conversations must remain usable when hosted provider quotas are exhausted.
+            # Try the lightweight local decision model first, then the cloud gateway, and
+            # finally the main local model for a more capable offline fallback.
+            order = ["ollama_decision", "openrouter_assist", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
             # The gateway tries configured free providers and local models.
             # If every cloud credential fails, use local Mantra, then the main Nemotron model.
