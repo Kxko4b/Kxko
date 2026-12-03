@@ -3631,21 +3631,35 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "list_files":
         workspace = WORKSPACE.resolve()
         files = []
+        seen = set()
         excluded_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv"}
-        for path in WORKSPACE.rglob("*"):
-            if any(part.lower() in excluded_dirs for part in path.parts):
-                continue
-            if not path.is_file():
-                continue
-            try:
-                resolved = path.resolve()
-            except OSError:
-                continue
-            if resolved.is_relative_to(workspace):
-                files.append(str(path.relative_to(WORKSPACE)))
-            if len(files) >= 100:
-                break
-        return files
+
+        def collect_files(root):
+            if not root.exists():
+                return
+            for path in root.rglob("*"):
+                if any(part.lower() in excluded_dirs for part in path.parts):
+                    continue
+                if not path.is_file():
+                    continue
+                try:
+                    resolved = path.resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(workspace):
+                    continue
+                relative = str(path.relative_to(WORKSPACE))
+                if relative not in seen:
+                    seen.add(relative)
+                    files.append(relative)
+                if len(files) >= 250:
+                    return
+
+        # Put the connected owner repositories first so the file-list limit
+        # cannot hide them behind large Blender/workspace assets.
+        collect_files(WORKSPACE / "repos")
+        collect_files(WORKSPACE)
+        return files[:250]
 
     if kind == "diary":
         path = safe_path("diary.txt")
