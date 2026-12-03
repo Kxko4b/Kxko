@@ -2103,7 +2103,7 @@ class AIProvider:
                 else "phone response" if required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}
                 else "generation"
             )
-            gateway_task = "decision_eval" if provider == "openrouter_decision" else "complex_work"
+            gateway_task = "decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work"
             attempt_event_id = str(uuid.uuid4())
             record_ai_api_activity(stage, provider, selected_model, "started", {
                 "task": gateway_task if provider in ("openrouter_assist", "openrouter_decision") else None
@@ -3410,11 +3410,15 @@ def upload_kxko_artifact(render_file, title="Kxko render", description=""):
         return {"success": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
 
-def execute_action(action, budget=None, approved_path=None, progress_callback=None, approved_permission=False):
+def execute_action(action, budget=None, approved_path=None, progress_callback=None, approved_permission=False, internal=False):
     if budget is not None:
         budget.check_time()
-    validate_action(action)
-    kind = action.get("type")
+    kind = action.get("type") if isinstance(action, dict) else None
+    if internal and kind == "share_desktop_screenshot":
+        if set(action) != {"type", "title", "description"}:
+            raise ValueError("Malformed internal screenshot request.")
+    else:
+        validate_action(action)
 
     if kind == "inspect_blender_file":
         result = blender_tools.inspect_existing_file(
@@ -5099,7 +5103,7 @@ def watch_progress_screenshots(stop_event, interval_seconds=SCREENSHOT_INTERVAL_
                 # publish a running/succeeded/failed activity row for the timer.
                 # execute_action uploads the image and notifies the owner only
                 # after a successful capture and upload.
-                result = execute_action(action)
+                result = execute_action(action, internal=True)
                 if isinstance(result, dict) and result.get("success") is True:
                     print("PERIODIC SCREENSHOT: uploaded artifact successfully.")
                 else:
