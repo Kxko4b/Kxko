@@ -1198,7 +1198,7 @@ def record_ai_api_activity(stage, provider, model, outcome, details=None, source
             "outcome": "running" if outcome == "started" else ("failed" if outcome in ("failed", "skipped") else "succeeded"),
             "details": safe_details,
         },
-        event_id="api-activity:" + source_event_id,
+        event_id="api-activity:" + str(uuid.uuid4()),
     )
     return source_event_id
 
@@ -2101,7 +2101,7 @@ class AIProvider:
             )
             attempt_event_id = str(uuid.uuid4())
             record_ai_api_activity(stage, provider, selected_model, "started", {
-                "task": task if provider in ("openrouter_assist", "openrouter_decision", "nvidia_dev_test") else None
+                "task": ("decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work") if provider in ("openrouter_assist", "openrouter_decision", "nvidia_dev_test") else None
             }, attempt_event_id)
             started = time.monotonic()
             try:
