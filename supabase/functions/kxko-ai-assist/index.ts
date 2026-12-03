@@ -11,27 +11,19 @@ const TOTAL_UPSTREAM_BUDGET_MS = 112000;
 const DEFAULT_ROUTING: Record<string, string> = {
   OPENROUTER_API_KEY: "openrouter",
   "Kxko_Api#1": "groq",
-  "Kxko_Api#2": "deepseek",
   "Kxko_Api#3": "gemini",
-  "Kxko_Api#4": "sambanova",
   "Kxko_Api#5": "cloudflare",
-  Claude_Key: "anthropic",
 };
 
-const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "deepseek", "gemini", "anthropic", "xai", "openai", "sambanova", "cloudflare",
-]);
+// Only providers with a usable no-billing/free tier are allowed.
+const ALLOWED_PROVIDERS = new Set(["openrouter", "groq", "gemini", "cloudflare"]);
 
 const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEnv?: string }> = {
-  openrouter: { env: "AI_ASSIST_MODEL", fallback: "openrouter/free", fallbackEnv: "AI_OPENROUTER_FALLBACK_MODEL" },
+  // OpenRouter is pinned to its free-model router below; environment variables
+  // cannot switch it to a paid model.
+  openrouter: { env: "", fallback: "openrouter/free" },
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
-  deepseek: { env: "AI_DEEPSEEK_MODEL", fallback: "deepseek-flash", fallbackEnv: "AI_DEEPSEEK_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
-  anthropic: { env: "AI_ANTHROPIC_MODEL", fallback: "claude-sonnet-4-6", fallbackEnv: "AI_ANTHROPIC_FALLBACK_MODEL" },
-  xai: { env: "AI_XAI_MODEL", fallback: "grok-4.7", fallbackEnv: "AI_XAI_FALLBACK_MODEL" },
-  // Direct OpenAI routing is supported when explicitly mapped and configured.
-  openai: { env: "AI_OPENAI_MODEL", fallback: "", fallbackEnv: "AI_OPENAI_FALLBACK_MODEL" },
-  sambanova: { env: "AI_SAMBANOVA_MODEL", fallback: "DeepSeek-V3.1", fallbackEnv: "AI_SAMBANOVA_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
 };
 
@@ -86,8 +78,8 @@ async function modelsFor(
   const cfg = MODEL_SETTINGS[provider];
   if (!cfg) return [];
   let primary = setting(cfg.env, cfg.fallback);
-  if (provider === "openrouter" && task === "decision_eval") {
-    primary = setting("AI_DECISION_MODEL", primary);
+  if (provider === "openrouter") {
+    return ["openrouter/free"];
   }
 
   if (provider === "groq") {
@@ -227,22 +219,11 @@ function retryDelayMs(response: Response, data: any): number {
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "deepseek" || provider === "sambanova" || provider === "cloudflare") {
+  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
       return raw
-        .filter((part: any) => typeof part?.text === "string")
-        .map((part: any) => part.text)
-        .join("\n");
-    }
-    return "";
-  }
-
-  if (provider === "openai" || provider === "xai") {
-    if (typeof data?.output_text === "string") return data.output_text;
-    if (Array.isArray(data?.output)) {
-      return data.output.flatMap((item: any) => Array.isArray(item?.content) ? item.content : [])
         .filter((part: any) => typeof part?.text === "string")
         .map((part: any) => part.text)
         .join("\n");
@@ -294,23 +275,6 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         headers: bearer,
         body: chatBody,
       };
-    case "deepseek":
-      return {
-        url: "https://api.deepseek.com/chat/completions",
-        headers: bearer,
-        body: chatBody,
-      };
-    case "sambanova":
-      return {
-        url: "https://api.sambanova.ai/v1/chat/completions",
-        headers: bearer,
-        body: JSON.stringify({
-          model,
-          messages: [{ role: "user", content: prompt }],
-          max_tokens: 4096,
-          response_format: { type: "json_object" },
-        }),
-      };
     case "cloudflare": {
       const accountId = setting("CLOUDFLARE_ACCOUNT_ID");
       return {
@@ -338,32 +302,6 @@ function requestFor(provider: string, key: string, model: string, prompt: string
             maxOutputTokens: 4096,
             responseMimeType: "application/json",
           },
-        }),
-      };
-    case "xai":
-      return {
-        url: "https://api.x.ai/v1/responses",
-        headers: bearer,
-        body: JSON.stringify({ model, input: prompt }),
-      };
-    case "openai":
-      return {
-        url: "https://api.openai.com/v1/responses",
-        headers: bearer,
-        body: JSON.stringify({ model, input: prompt, reasoning: { effort: "medium" } }),
-      };
-    case "anthropic":
-      return {
-        url: "https://api.anthropic.com/v1/messages",
-        headers: {
-          "x-api-key": key,
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: Number(setting("AI_ANTHROPIC_MAX_TOKENS", "4096")) || 4096,
-          messages: [{ role: "user", content: prompt }],
         }),
       };
     default:
