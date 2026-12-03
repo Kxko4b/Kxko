@@ -3803,7 +3803,7 @@ ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but 
 
 REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
 
-Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
+Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -4335,7 +4335,7 @@ def autonomous_cycle(run_deadline=None):
                 "permission_request",
                 {"action": requested_action, "action_hash": action_hash,
                  "summary": summary_text, "reason": reason},
-                event_id="permission:" + action_hash,
+                event_id="permission:" + str(uuid.uuid4()),
                 sensitive=True,
             )
             sync_phone_outbox()
@@ -4360,7 +4360,7 @@ def autonomous_cycle(run_deadline=None):
                     "summary": "Access " + str(requested_external_path),
                     "reason": reason,
                 },
-                event_id="permission:" + action_hash,
+                event_id="permission:" + str(uuid.uuid4()),
                 sensitive=True,
             )
             sync_phone_outbox()
