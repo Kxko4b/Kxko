@@ -617,14 +617,9 @@ async function attemptGroqModelsInParallel(
     elapsed_ms: number; detail: string | null;
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  // Keep the Groq probe bounded: test several alternatives, not the entire catalogue.
   const candidates = [...new Set(models)].slice(0, 4);
   const estimatedPromptTokens = Math.ceil(prompt.length / 4);
   if (estimatedPromptTokens > 5000) {
-    console.log("[KXKO_AI] groq_skipped_prompt_too_large", JSON.stringify({
-      credential: credential.name, estimated_prompt_tokens: estimatedPromptTokens,
-      max_estimated_prompt_tokens: 5000,
-    }));
     attempts.push({
       credential: credential.name, provider: "groq", model: "",
       status: 413, elapsed_ms: 0,
@@ -633,36 +628,29 @@ async function attemptGroqModelsInParallel(
     return null;
   }
 
-  console.log("[KXKO_AI] groq_sequential_started", JSON.stringify({
-    credential: credential.name, models: candidates, estimated_prompt_tokens: estimatedPromptTokens,
-  }));
-
-  const results = await Promise.all(candidates.map((model) =>
-    requestGroqModel(credential, model, prompt, deadline, new AbortController().signal)
-  ));
-  let winner: GroqModelAttempt | null = null;
-  for (const result of results) {
+  // Sequential requests protect the shared free quota. A 401/403/429 applies
+  // to the credential, so do not burn further requests on the same key.
+  for (const model of candidates) {
+    if (Date.now() + 1000 >= deadline) break;
+    const result = await requestGroqModel(
+      credential, model, prompt, deadline, new AbortController().signal,
+    );
+    const entry = {
+      credential: credential.name, provider: "groq", model: result.model,
+      status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail,
+    };
+    attempts.push(entry);
     if (result.ok && result.text) {
-      if (!winner) winner = result;
-      attempts.push({ credential: credential.name, provider: "groq", model: result.model,
-        status: result.status, elapsed_ms: result.elapsed_ms, detail: null });
-    } else if (!result.cancelled) {
-      const failure = { credential: credential.name, provider: "groq", model: result.model,
-        status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail };
-      attempts.push(failure);
-      console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
+      console.log("[KXKO_AI] groq_model_succeeded", JSON.stringify({
+        credential: credential.name, model, elapsed_ms: result.elapsed_ms,
+      }));
+      return { model, text: result.text, elapsed_ms: result.elapsed_ms };
     }
-  }
-  if (winner?.text) {
-    console.log("[KXKO_AI] groq_catalogue_winner", JSON.stringify({
-      credential: credential.name, model: winner.model, tested_models: results.length,
-      elapsed_ms: winner.elapsed_ms,
-    }));
-    return { model: winner.model, text: winner.text, elapsed_ms: winner.elapsed_ms };
+    console.log("[KXKO_AI] groq_model_failed", JSON.stringify(entry));
+    if ([401, 403, 429].includes(result.status)) break;
   }
   return null;
 }
-
 async function attemptProviderModelsInParallel(
   credential: { name: string; provider: string; key: string },
   models: string[], prompt: string, deadline: number,
