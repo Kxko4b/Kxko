@@ -592,36 +592,90 @@ async function attemptProviderModelsInParallel(
   models: string[], prompt: string, deadline: number,
   attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  const results = await Promise.all(models.map(async (model) => {
-    const started = Date.now(), remaining = deadline - Date.now();
-    if (remaining <= 1000) return { model, status: 0, elapsed_ms: 0, detail: "Shared provider budget expired", text: "", ok: false };
+  // Do not fan out across an entire model catalogue: a single exhausted
+  // credential can otherwise generate dozens of identical 429s per cycle.
+  // Try at most two models sequentially, and stop immediately on credential-
+  // level rate limits, quota exhaustion, or authentication failures.
+  const candidates = [...new Set(models)].slice(0, 2);
+  for (const model of candidates) {
+    const started = Date.now();
+    const remaining = deadline - started;
+    if (remaining <= 1000) break;
+
     try {
       const request = requestFor(credential.provider, credential.key, model, prompt);
-      const response = await fetch(request.url, { method: "POST", headers: request.headers, body: request.body,
-        signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, remaining)) });
+      const response = await fetch(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body: request.body,
+        signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, remaining)),
+      });
       const data = await response.json().catch(() => ({}));
       const elapsed_ms = Date.now() - started;
+
       if (!response.ok) {
         const raw = typeof data?.error?.message === "string" ? data.error.message :
-          typeof data?.error === "string" ? data.error : typeof data?.message === "string" ? data.message : "Provider returned HTTP error";
-        return { model, status: response.status, elapsed_ms, detail: safeDetail(raw, credential.key), text: "", ok: false };
+          typeof data?.error === "string" ? data.error :
+          typeof data?.message === "string" ? data.message : "Provider returned HTTP error";
+        const detail = safeDetail(raw, credential.key);
+        attempts.push({
+          credential: credential.name, provider: credential.provider, model,
+          status: response.status, elapsed_ms, detail,
+        });
+        console.log("[KXKO_AI] model_failed", JSON.stringify({
+          credential: credential.name, provider: credential.provider,
+          model, status: response.status, elapsed_ms, detail,
+        }));
+
+        if ([401, 403, 429].includes(response.status)) {
+          console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
+            credential: credential.name, provider: credential.provider,
+            model, status: response.status, daily_quota: isDailyQuotaError(raw),
+          }));
+          break;
+        }
+        // Model-specific failures (e.g. retired model IDs) may use the one
+        // remaining candidate. Never fan out across the full catalogue.
+        continue;
       }
+
       const text = extractText(credential.provider, data).trim();
-      return { model, status: text ? response.status : 502, elapsed_ms, detail: text ? null : "Provider returned no text", text, ok: Boolean(text) };
+      if (!text) {
+        const detail = "Provider returned no text";
+        attempts.push({
+          credential: credential.name, provider: credential.provider, model,
+          status: 502, elapsed_ms, detail,
+        });
+        console.log("[KXKO_AI] model_failed", JSON.stringify({
+          credential: credential.name, provider: credential.provider,
+          model, status: 502, elapsed_ms, detail,
+        }));
+        continue;
+      }
+
+      attempts.push({
+        credential: credential.name, provider: credential.provider, model,
+        status: response.status, elapsed_ms, detail: null,
+      });
+      console.log("[KXKO_AI] model_succeeded", JSON.stringify({
+        credential: credential.name, provider: credential.provider,
+        model, status: response.status, elapsed_ms,
+      }));
+      return { model, text, elapsed_ms };
     } catch (error) {
-      return { model, status: 0, elapsed_ms: Date.now() - started, detail: safeDetail(error, credential.key), text: "", ok: false };
+      const elapsed_ms = Date.now() - started;
+      const detail = safeDetail(error, credential.key);
+      attempts.push({
+        credential: credential.name, provider: credential.provider, model,
+        status: 0, elapsed_ms, detail,
+      });
+      console.log("[KXKO_AI] model_transport_failed", JSON.stringify({
+        credential: credential.name, provider: credential.provider,
+        model, elapsed_ms, detail,
+      }));
     }
-  }));
-  let winner: { model: string; text: string; elapsed_ms: number } | null = null;
-  for (const result of results) {
-    attempts.push({ credential: credential.name, provider: credential.provider, model: result.model,
-      status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail });
-    if (result.ok && result.text && !winner) winner = { model: result.model, text: result.text, elapsed_ms: result.elapsed_ms };
-    console.log(result.ok ? "[KXKO_AI] model_succeeded" : "[KXKO_AI] model_failed",
-      JSON.stringify({ credential: credential.name, provider: credential.provider, model: result.model,
-        status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail }));
   }
-  return winner;
+  return null;
 }
 
 Deno.serve(async (req) => {
