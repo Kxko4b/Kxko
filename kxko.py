@@ -1038,35 +1038,18 @@ def answer_owner_messages(messages):
 
     for message_id, conversation_id, message_type, body in messages:
         try:
-            # API 6 is an NVIDIA development-only credential. Keep it out of
-            # normal owner replies and production work; expose an explicit,
-            # sandbox-only connectivity test so the route is actually exercised.
+            # API #6 is Cerebras and stays disabled to prevent unexpected paid usage.
+            # API #7 is the newly configured Cohere trial credential.
             api6_test = re.search(
-                r"\b(?:test|check|diagnose)\s+(?:nvidia\s+)?api\s*#?6\b",
+                r"\b(?:test|check|diagnose)\s+(?:cerebras\s+)?api\s*#?6\b",
                 str(body or "").casefold(),
             )
             if api6_test:
-                test_result = AI.generate_json(
-                    "You are testing NVIDIA API connectivity for Kxko. "
-                    "Return a tiny harmless Python function that adds two numbers. "
-                    "This is a connectivity test only: do not suggest deployment, "
-                    "production use, external actions, or modifying any existing files. "
-                    "Keep the explanation and test plan concise.",
-                    {
-                        "sandbox_only": True,
-                        "request": "Connectivity test. Generate a small isolated Python addition function.",
-                    },
-                    required_fields=("code", "explanation", "test_plan"),
-                )
-                code = test_result.get("code")
-                explanation = test_result.get("explanation")
-                if not all(isinstance(value, str) and value.strip()
-                           for value in (code, explanation, test_result.get("test_plan"))):
-                    raise ValueError("NVIDIA returned an invalid sandbox test result.")
                 answer = (
-                    "API 6 test succeeded: NVIDIA returned a valid sandbox-only code response. "
-                    + redact_sensitive(explanation).strip()[:700]
-                    + " No files were changed and nothing was deployed."
+                    "API #6 is Cerebras. Kxko has deliberately disabled it by default "
+                    "because its promotional credits require a payment method and can "
+                    "lead to paid usage after the credits run out. No request was sent. "
+                    "Cohere API #7 is enabled as a trial provider."
                 )
             else:
                 calculation = direct_calculation_reply(body)
@@ -2159,18 +2142,11 @@ class AIProvider:
             "ollama_coder": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.coding_model),
             "ollama_decision": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.decision_model),
             "openrouter_decision": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "decision_eval"),
-            "nvidia_dev_test": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "nvidia_dev_test"),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
         }
-        if required_fields and set(required_fields) >= {"code", "explanation", "test_plan"}:
-            # This explicit sandbox-only test must reach NVIDIA even when the
-            # normal production fallback chain is disabled.
-            if not isinstance(user, dict) or user.get("sandbox_only") is not True:
-                raise ValueError("NVIDIA development generation requires sandbox_only=true.")
-            order = ["nvidia_dev_test"]
-        elif not self.fallback_enabled:
+        if not self.fallback_enabled:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
             # Try every configured cloud credential through the Supabase gateway first.
