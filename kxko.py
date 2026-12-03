@@ -960,9 +960,9 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
-    # API 6 connectivity checks are conversational diagnostics, not general
-    # autonomous work tasks; answer_owner_messages executes the sandbox test.
-    if re.search(r"\b(?:test|check|diagnose)\s+(?:nvidia\s+)?api\s*#?6\b", body):
+    # API 6 is a paid Cerebras provider kept disabled by default.
+    # Treat checks as diagnostics so the owner receives the cost-policy explanation.
+    if re.search(r"\b(?:test|check|diagnose)\s+(?:cerebras\s+)?api\s*#?6\b", body):
         return False
     # Corrections and desktop/context updates are work-relevant even when phrased
     # as statements rather than imperative commands.
@@ -2204,7 +2204,7 @@ class AIProvider:
                 else "phone response" if required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}
                 else "generation"
             )
-            gateway_task = "decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work"
+            gateway_task = "decision_eval" if provider == "openrouter_decision" else "complex_work"
             attempt_event_id = str(uuid.uuid4())
             record_ai_api_activity(stage, provider, selected_model, "started", {
                 "task": gateway_task if provider in ("openrouter_assist", "openrouter_decision") else None
@@ -4260,14 +4260,13 @@ def autonomous_cycle(run_deadline=None):
         return approved_result
 
     phone_messages = pending_phone_messages()
-    # Handle explicit API 6 diagnostics before task activation/planning. This
-    # prevents a connectivity check from being mistaken for ordinary work and
-    # guarantees it uses the isolated NVIDIA-only route.
+    # Handle API 6 diagnostics before task activation/planning. Cerebras is
+    # disabled by default because it can incur charges after promotional credits.
     if phone_messages and re.search(
-        r"\b(?:test|check|diagnose|run)\s+(?:the\s+)?(?:nvidia\s+)?api\s*#?6\b",
+        r"\b(?:test|check|diagnose|run)\s+(?:the\s+)?(?:cerebras\s+)?api\s*#?6\b",
         str(phone_messages[-1][3] or "").casefold(),
     ):
-        print("OWNER API 6 DIAGNOSTIC: routing directly to sandbox-only NVIDIA test.")
+        print("OWNER API 6 DIAGNOSTIC: reporting Cerebras paid-provider status; no API request will be sent.")
         answer_owner_messages(phone_messages)
         sync_phone_outbox()
         return True
