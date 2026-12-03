@@ -972,6 +972,34 @@ def owner_message_requires_action(messages):
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
 
+def direct_calculation_reply(message):
+    """Answer simple one-operation arithmetic questions without depending on an AI provider."""
+    if not isinstance(message, str):
+        return None
+    match = re.search(
+        r"(?i)(?:what\s+is\s+)?(-?\d+(?:\.\d+)?)\s*([+\-×x*/÷])\s*(-?\d+(?:\.\d+)?)",
+        message.strip(),
+    )
+    if not match:
+        return None
+    left, operator, right = match.groups()
+    a, b = float(left), float(right)
+    if operator == "+":
+        result = a + b
+    elif operator == "-":
+        result = a - b
+    elif operator in ("×", "x", "*"):
+        result = a * b
+    else:
+        if b == 0:
+            return "That calculation is undefined because division by zero is not allowed."
+        result = a / b
+    if not math.isfinite(result):
+        return None
+    rendered = str(int(result)) if result.is_integer() else f"{result:.10g}"
+    return rendered
+
+
 def answer_owner_messages(messages):
     """Answer conversational owner messages that do not request work."""
     goals = [
@@ -986,23 +1014,35 @@ def answer_owner_messages(messages):
 
     for message_id, conversation_id, message_type, body in messages:
         try:
-            reply = AI.generate_json(
-                ANSWER_SYSTEM,
-                {
-                    "owner_message": body,
-                    "recent_phone_conversation": recent_phone_conversation(conversation_id),
-                    "active_goals": goals,
-                    "projects": projects,
-                    "recent_activity": recent,
-                },
-                required_fields=("goal", "summary", "phone_reply"),
-            )
-            text = reply.get("phone_reply")
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("The answer was empty.")
-            answer = redact_sensitive(text).strip()[:4000]
-            if not answer:
-                raise ValueError("The answer was empty after redaction.")
+            calculation = direct_calculation_reply(body)
+            if calculation is not None:
+                answer = calculation
+            else:
+                reply = AI.generate_json(
+                    ANSWER_SYSTEM,
+                    {
+                        "owner_message": body,
+                        "recent_phone_conversation": recent_phone_conversation(conversation_id),
+                        "active_goals": goals,
+                        "projects": projects,
+                        "recent_activity": recent,
+                    },
+                    required_fields=("goal", "summary", "phone_reply"),
+                )
+                text = reply.get("phone_reply")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("The answer was empty.")
+                answer = redact_sensitive(text).strip()[:4000]
+                if not answer:
+                    raise ValueError("The answer was empty after redaction.")
+                invalid_replies = (
+                    "i didn't receive a specific question",
+                    "i did not receive a specific question",
+                    "could you let me know what you'd like me to do",
+                    "what would you like me to do",
+                )
+                if any(marker in answer.casefold() for marker in invalid_replies):
+                    raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
         except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
             print(
