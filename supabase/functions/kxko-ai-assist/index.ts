@@ -13,11 +13,13 @@ const DEFAULT_ROUTING: Record<string, string> = {
   "Kxko_Api#1": "groq",
   "Kxko_Api#2": "deepseek",
   "Kxko_Api#3": "gemini",
+  "Kxko_Api#4": "sambanova",
+  "Kxko_Api#5": "cloudflare",
   Claude_Key: "anthropic",
 };
 
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "deepseek", "gemini", "anthropic", "xai", "openai",
+  "openrouter", "groq", "deepseek", "gemini", "anthropic", "xai", "openai", "sambanova", "cloudflare",
 ]);
 
 const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEnv?: string }> = {
@@ -29,6 +31,8 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   xai: { env: "AI_XAI_MODEL", fallback: "grok-4.7", fallbackEnv: "AI_XAI_FALLBACK_MODEL" },
   // Direct OpenAI routing is supported when explicitly mapped and configured.
   openai: { env: "AI_OPENAI_MODEL", fallback: "", fallbackEnv: "AI_OPENAI_FALLBACK_MODEL" },
+  sambanova: { env: "AI_SAMBANOVA_MODEL", fallback: "DeepSeek-V3.1", fallbackEnv: "AI_SAMBANOVA_FALLBACK_MODEL" },
+  cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
 };
 
 const setting = (name: string, fallback = "") =>
@@ -74,7 +78,11 @@ function json(status: number, body: unknown): Response {
   });
 }
 
-function modelsFor(provider: string, task: string): string[] {
+async function modelsFor(
+  provider: string,
+  task: string,
+  credentialKey: string,
+): Promise<string[]> {
   const cfg = MODEL_SETTINGS[provider];
   if (!cfg) return [];
   let primary = setting(cfg.env, cfg.fallback);
@@ -83,12 +91,80 @@ function modelsFor(provider: string, task: string): string[] {
   }
 
   if (provider === "groq") {
-    // Ordered by intended capability: largest GPT-OSS first, then Qwen 27B,
-    // then the smaller GPT-OSS fallback. A custom fallback is tried last.
     return [...new Set([
       primary,
       "qwen/qwen3.8-27b",
       "openai/gpt-oss-20b",
+      setting(cfg.fallbackEnv ?? ""),
+    ].filter(Boolean))];
+  }
+
+  if (provider === "sambanova") {
+    // Free tier model allowlist; intersect with the account's live catalogue
+    // so retired or unavailable model IDs are not sent.
+    const freeModels = [
+      "DeepSeek-V3.1",
+      "DeepSeek-V3.2",
+      "Meta-Llama-3.3-70B-Instruct",
+      "gpt-oss-120b",
+      "gemma-4-31B-it",
+    ];
+    try {
+      const response = await fetch("https://api.sambanova.ai/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const available = new Set((data?.data ?? []).map((m: any) => m?.id).filter((id: any) => typeof id === "string"));
+        const liveFree = freeModels.filter((id) => available.has(id));
+        if (liveFree.length) return [...new Set([...liveFree, setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] sambanova_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return [...new Set([...freeModels, setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
+  }
+
+  if (provider === "cloudflare") {
+    const accountId = setting("CLOUDFLARE_ACCOUNT_ID");
+    if (!accountId) {
+      console.log("[KXKO_AI] cloudflare_skipped_missing_account_id");
+      return [];
+    }
+    try {
+      const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?task=Text%20Generation&per_page=100`;
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const catalog = Array.isArray(data?.result) ? data.result : [];
+        const freeModels = catalog
+          .filter((m: any) => (m?.properties?.task ?? m?.task) === "Text Generation")
+          .filter((m: any) => m?.properties?.premium === false || m?.premium === false)
+          .map((m: any) => m?.name ?? m?.id)
+          .filter((id: any) => typeof id === "string" && id.startsWith("@cf/"));
+        if (freeModels.length) {
+          console.log("[KXKO_AI] cloudflare_free_models_discovered", JSON.stringify({ count: freeModels.length }));
+          return [...new Set([...freeModels, setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
+        }
+      } else {
+        console.log("[KXKO_AI] cloudflare_model_discovery_failed", JSON.stringify({ status: response.status }));
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] cloudflare_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    // Safe free-tier fallback models; the dynamic catalogue is preferred.
+    return [...new Set([
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+      "@cf/meta/llama-3.2-3b-instruct",
+      "@cf/openai/gpt-oss-120b",
+      "@cf/openai/gpt-oss-20b",
+      "@cf/qwen/qwen3.8-27b",
+      "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
       setting(cfg.fallbackEnv ?? ""),
     ].filter(Boolean))];
   }
@@ -151,7 +227,7 @@ function retryDelayMs(response: Response, data: any): number {
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "deepseek") {
+  if (provider === "openrouter" || provider === "groq" || provider === "deepseek" || provider === "sambanova" || provider === "cloudflare") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
@@ -224,6 +300,30 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         headers: bearer,
         body: chatBody,
       };
+    case "sambanova":
+      return {
+        url: "https://api.sambanova.ai/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: 4096,
+          response_format: { type: "json_object" },
+        }),
+      };
+    case "cloudflare": {
+      const accountId = setting("CLOUDFLARE_ACCOUNT_ID");
+      return {
+        url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`,
+        headers: bearer,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: 4096,
+          response_format: { type: "json_object" },
+        }),
+      };
+    }
     case "gemini":
       return {
         url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -566,7 +666,7 @@ Deno.serve(async (req) => {
 
   const deadline = Date.now() + TOTAL_UPSTREAM_BUDGET_MS;
   for (const credential of supported) {
-    const models = modelsFor(credential.provider, task);
+    const models = await modelsFor(credential.provider, task, credential.key);
     if (!models.length) {
       attempts.push({
         credential: credential.name,
@@ -746,12 +846,16 @@ Deno.serve(async (req) => {
           if (nextModel) continue;
           break;
         }
-        const transientProviderFailure =
-          (credential.provider === "groq" && response.status === 429) ||
-          (credential.provider === "gemini" && response.status === 503);
+        const retryableModelFailure =
+          response.status === 400 || response.status === 404 ||
+          response.status === 408 || response.status === 413 ||
+          response.status === 429 || response.status === 500 ||
+          response.status === 502 || response.status === 503 ||
+          response.status === 504;
         if (
           models.indexOf(model) < models.length - 1 &&
-          ((response.status === 400 || response.status === 404) || transientProviderFailure)
+          retryableModelFailure &&
+          response.status !== 401 && response.status !== 403
         ) {
           console.log("[KXKO_AI] trying_model_fallback", JSON.stringify({
             credential: credential.name, provider: credential.provider,
