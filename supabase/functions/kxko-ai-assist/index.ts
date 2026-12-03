@@ -97,6 +97,26 @@ async function modelsFor(
   // OpenRouter uses a fixed router ID and has no model env var.
   // Handle it before reading cfg.env (which is intentionally empty).
   if (provider === "openrouter") {
+    try {
+      const response = await fetch("https://openrouter.ai/api/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const free = (data?.data ?? [])
+          .filter((m: any) => typeof m?.id === "string")
+          .filter((m: any) => Number(m?.pricing?.prompt ?? 1) === 0 && Number(m?.pricing?.completion ?? 1) === 0)
+          .filter((m: any) => !/embedding|whisper|tts|speech|audio|image|video|guard/i.test(m.id))
+          .map((m: any) => m.id);
+        if (free.length) {
+          console.log("[KXKO_AI] openrouter_free_models_discovered", JSON.stringify({ count: free.length }));
+          return [...new Set(free)].slice(0, 24);
+        }
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] openrouter_model_discovery_failed", safeDetail(error, credentialKey));
+    }
     return ["openrouter/free"];
   }
   let primary = setting(cfg.env, cfg.fallback);
@@ -108,12 +128,26 @@ async function modelsFor(
   }
 
   if (provider === "groq") {
-    return [...new Set([
-      primary,
-      "qwen/qwen3.8-27b",
-      "openai/gpt-oss-20b",
-      setting(cfg.fallbackEnv ?? ""),
-    ].filter(Boolean))];
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const live = (data?.data ?? [])
+          .filter((m: any) => typeof m?.id === "string" && m?.active !== false)
+          .map((m: any) => m.id)
+          .filter((id: string) => !/whisper|embedding|tts|speech|audio|guard|moderation|safeguard/i.test(id));
+        if (live.length) {
+          console.log("[KXKO_AI] groq_live_models_discovered", JSON.stringify({ count: live.length, models: live }));
+          return [...new Set(live)];
+        }
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] groq_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return [...new Set([primary, "llama-3.1-8b-instant", "gemma2-9b-it", "qwen/qwen3-32b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
   }
 
   if (provider === "sambanova") {
@@ -181,6 +215,27 @@ async function modelsFor(
     ].filter(Boolean))];
   }
 
+  if (provider === "gemini") {
+    try {
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
+        headers: { "x-goog-api-key": credentialKey },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const live = (data?.models ?? [])
+          .filter((m: any) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+          .map((m: any) => String(m.name ?? "").replace(/^models\\//, ""))
+          .filter((id: string) => id && !/embedding|aqa|veo|imagen|tts|audio|robotics/i.test(id));
+        if (live.length) {
+          console.log("[KXKO_AI] gemini_text_models_discovered", JSON.stringify({ count: live.length }));
+          return [...new Set(live)];
+        }
+      }
+    } catch (error) {
+      console.log("[KXKO_AI] gemini_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+  }
   const models = [primary];
   if (cfg.fallbackEnv) {
     const builtInFallback = provider === "gemini" ? "gemini-3.6-flash" : "";
@@ -506,33 +561,67 @@ async function attemptGroqModelsInParallel(
     credential: credential.name, models, estimated_prompt_tokens: estimatedPromptTokens,
   }));
 
-  for (const model of models) {
-    if (Date.now() >= deadline - 1000) break;
-    const result = await requestGroqModel(
-      credential, model, prompt, deadline, new AbortController().signal,
-    );
+  const results = await Promise.all(models.map((model) =>
+    requestGroqModel(credential, model, prompt, deadline, new AbortController().signal)
+  ));
+  let winner: GroqModelAttempt | null = null;
+  for (const result of results) {
     if (result.ok && result.text) {
-      console.log("[KXKO_AI] groq_sequential_winner", JSON.stringify({
-        credential: credential.name, model, elapsed_ms: result.elapsed_ms,
-      }));
-      return { model, text: result.text, elapsed_ms: result.elapsed_ms };
-    }
-    const failure = {
-      credential: credential.name, provider: "groq", model,
-      status: result.status, elapsed_ms: result.elapsed_ms,
-      detail: result.detail,
-    };
-    attempts.push(failure);
-    console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
-    if (isDailyQuotaError(result.detail ?? "") || result.status === 429 ||
-        result.status === 401 || result.status === 403) {
-      console.log("[KXKO_AI] groq_provider_skipped_after_quota_or_auth_failure", JSON.stringify({
-        credential: credential.name, model, status: result.status,
-      }));
-      break;
+      if (!winner) winner = result;
+      attempts.push({ credential: credential.name, provider: "groq", model: result.model,
+        status: result.status, elapsed_ms: result.elapsed_ms, detail: null });
+    } else if (!result.cancelled) {
+      const failure = { credential: credential.name, provider: "groq", model: result.model,
+        status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail };
+      attempts.push(failure);
+      console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
     }
   }
+  if (winner?.text) {
+    console.log("[KXKO_AI] groq_catalogue_winner", JSON.stringify({
+      credential: credential.name, model: winner.model, tested_models: results.length,
+      elapsed_ms: winner.elapsed_ms,
+    }));
+    return { model: winner.model, text: winner.text, elapsed_ms: winner.elapsed_ms };
+  }
   return null;
+}
+
+async function attemptProviderModelsInParallel(
+  credential: { name: string; provider: string; key: string },
+  models: string[], prompt: string, deadline: number,
+  attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }>,
+): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
+  const results = await Promise.all(models.map(async (model) => {
+    const started = Date.now(), remaining = deadline - Date.now();
+    if (remaining <= 1000) return { model, status: 0, elapsed_ms: 0, detail: "Shared provider budget expired", text: "", ok: false };
+    try {
+      const request = requestFor(credential.provider, credential.key, model, prompt);
+      const response = await fetch(request.url, { method: "POST", headers: request.headers, body: request.body,
+        signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, remaining)) });
+      const data = await response.json().catch(() => ({}));
+      const elapsed_ms = Date.now() - started;
+      if (!response.ok) {
+        const raw = typeof data?.error?.message === "string" ? data.error.message :
+          typeof data?.error === "string" ? data.error : typeof data?.message === "string" ? data.message : "Provider returned HTTP error";
+        return { model, status: response.status, elapsed_ms, detail: safeDetail(raw, credential.key), text: "", ok: false };
+      }
+      const text = extractText(credential.provider, data).trim();
+      return { model, status: text ? response.status : 502, elapsed_ms, detail: text ? null : "Provider returned no text", text, ok: Boolean(text) };
+    } catch (error) {
+      return { model, status: 0, elapsed_ms: Date.now() - started, detail: safeDetail(error, credential.key), text: "", ok: false };
+    }
+  }));
+  let winner: { model: string; text: string; elapsed_ms: number } | null = null;
+  for (const result of results) {
+    attempts.push({ credential: credential.name, provider: credential.provider, model: result.model,
+      status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail });
+    if (result.ok && result.text && !winner) winner = { model: result.model, text: result.text, elapsed_ms: result.elapsed_ms };
+    console.log(result.ok ? "[KXKO_AI] model_succeeded" : "[KXKO_AI] model_failed",
+      JSON.stringify({ credential: credential.name, provider: credential.provider, model: result.model,
+        status: result.status, elapsed_ms: result.elapsed_ms, detail: result.detail }));
+  }
+  return winner;
 }
 
 Deno.serve(async (req) => {
@@ -639,10 +728,11 @@ Deno.serve(async (req) => {
       continue;
     }
 
-    if (credential.provider === "groq") {
-      const winner = await attemptGroqModelsInParallel(
-        credential, models, prompt, deadline, attempts,
-      );
+    if (credential.provider === "groq" || credential.provider === "openrouter" ||
+        credential.provider === "gemini" || credential.provider === "cloudflare") {
+      const winner = credential.provider === "groq"
+        ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
+        : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
       if (winner) {
         attempts.push({
           credential: credential.name, provider: "groq", model: winner.model,
@@ -661,8 +751,7 @@ Deno.serve(async (req) => {
         console.log("[KXKO_AI] total_upstream_budget_exhausted");
         break;
       }
-      // Every configured Groq model has been tried concurrently. Continue
-      // to the next provider rather than retrying the same models serially.
+      // Every discovered model for this provider was attempted concurrently.
       continue;
     }
 
