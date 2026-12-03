@@ -950,6 +950,10 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
+    # API 6 connectivity checks are conversational diagnostics, not general
+    # autonomous work tasks; answer_owner_messages executes the sandbox test.
+    if re.search(r"\b(?:test|check|diagnose)\s+(?:nvidia\s+)?api\s*#?6\b", body):
+        return False
     # Corrections and desktop/context updates are work-relevant even when phrased
     # as statements rather than imperative commands.
     contextual_patterns = (
