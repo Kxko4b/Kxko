@@ -4764,14 +4764,14 @@ def autonomous_cycle(run_deadline=None):
             if action_succeeded:
                 progress_body = (
                     "I’ve taken the first step: " + str(summary).strip()[:500]
-                    + "\\nResult: " + result_text[:900]
-                    + "\\nThis does not mean the whole request is finished; I’ll continue with the next step."
+                    + " | Result: " + result_text[:900]
+                    + " | The whole request is not finished; I’ll continue with the next step."
                 )
             else:
                 progress_body = (
                     "I tried the first step (" + action_label + "), but it failed."
-                    + "\\nWhat happened: " + result_text[:900]
-                    + "\\nI have not completed the request."
+                    + " | What happened: " + result_text[:900]
+                    + " | I have not completed the request."
                 )
             progress_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
