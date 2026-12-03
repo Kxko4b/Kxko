@@ -4606,6 +4606,36 @@ def autonomous_cycle(run_deadline=None):
             )
             continue
 
+        # A small decision model may still choose write_file for an existing
+        # path despite the prompt and the previous cycle's evaluation. Never
+        # turn that into an overwrite: deterministically inspect the existing
+        # file first, then let the next cycle use its cached contents with
+        # edit_file. This preserves the original file and avoids wasting a
+        # complete cycle on a predictable FileExistsError.
+        if kind == "write_file" and requested_external_path is None:
+            try:
+                write_target = safe_path(action["path"])
+                if write_target.is_file():
+                    print(
+                        "\\nFILE OPERATION RECOVERY: write_file -> read_file:",
+                        action["path"],
+                    )
+                    action = {"type": "read_file", "path": action["path"]}
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "The requested destination already exists. Inspect its current "
+                        "contents first; make any changes later with edit_file."
+                    )
+                    kind = "read_file"
+                    requested_external_path = None
+            except (ValueError, OSError) as error:
+                context["instruction"] = (
+                    "The requested write path could not be safely checked ("
+                    + str(error)[:200]
+                    + "). Choose a valid workspace-relative path."
+                )
+                continue
+
         if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
             local_url_action = dict(action)
             action = {
