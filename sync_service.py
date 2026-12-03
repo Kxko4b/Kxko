@@ -51,6 +51,31 @@ BLOCKED_SUFFIXES = {
 }
 
 
+def load_bridge_environment() -> None:
+    """Load only the phone-bridge secret from local ignored env files if absent."""
+    if os.environ.get("KXKO_AGENT_SECRET", "").strip():
+        return
+    for env_path in (ROOT / ".env", ROOT / ".env.local"):
+        try:
+            if not env_path.is_file():
+                continue
+            for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, value = stripped.split("=", 1)
+                if key.strip() != "KXKO_AGENT_SECRET":
+                    continue
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if value:
+                    os.environ["KXKO_AGENT_SECRET"] = value
+                    return
+        except OSError:
+            continue
+
+
 def setup_logging() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -285,7 +310,8 @@ def forward_console_logs(bridge: PhoneBridge, offsets: dict[str, int]) -> None:
             if not path.exists():
                 continue
             size = path.stat().st_size
-            offset = min(offsets.get(label, 0), size)
+            previous_offset = offsets.get(label, 0)
+            offset = 0 if size < previous_offset else previous_offset
             with path.open("rb") as stream:
                 stream.seek(offset)
                 raw = stream.read(12000)
@@ -350,10 +376,13 @@ def main() -> int:
         parser.error("--interval must be at least 10 seconds")
 
     setup_logging()
+    load_bridge_environment()
     logging.info("Kxko sync service started. Project: %s", ROOT)
     logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
     agent = start_agent() if args.manage_agent else None
     bridge = PhoneBridge()
+    logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
+    logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
     log_offsets: dict[str, int] = {}
     try:
         while True:
