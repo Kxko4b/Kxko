@@ -17,6 +17,7 @@ import time
 import signal
 import re
 import uuid
+import shutil
 from pathlib import Path
 from phone_bridge import PhoneBridge
 
@@ -321,6 +322,39 @@ def _quarantine_secondary_path(repo: Path, name: str, reason: str) -> Path:
     return destination
 
 
+def clone_secondary_repository(name: str, repo: Path, branch: str, url: str) -> bool:
+    """Clone to a temporary sibling, trying SSH then HTTPS, and publish atomically."""
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    temporary = repo.with_name(repo.name + ".clone-" + uuid.uuid4().hex[:8])
+    urls = [url]
+    if url.startswith("git@github.com:"):
+        urls.append("https://github.com/" + url.split(":", 1)[1])
+    elif url.startswith("https://github.com/"):
+        urls.append("git@github.com:" + url.removeprefix("https://github.com/"))
+    errors = []
+    try:
+        for candidate in urls:
+            result = subprocess.run(
+                ["git", "clone", "--origin", REMOTE, "--branch", branch, candidate, str(temporary)],
+                cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True,
+            )
+            if result.returncode == 0:
+                if repo.exists() or repo.is_symlink():
+                    raise RuntimeError(f"{name} destination unexpectedly exists; refusing to replace it.")
+                os.replace(str(temporary), str(repo))
+                logging.info("Successfully cloned %s (%s) into %s using %s transport.",
+                             name, branch, repo, "HTTPS" if candidate.startswith("https://") else "SSH")
+                return True
+            errors.append(f"{candidate}: {result.stderr.strip() or result.stdout.strip()}")
+            if temporary.exists():
+                shutil.rmtree(temporary, ignore_errors=True)
+        logging.error("Could not clone %s using SSH or HTTPS: %s", name, " | ".join(errors))
+        return False
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+
+
 def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> bool:
     repo.parent.mkdir(parents=True, exist_ok=True)
     logging.info("Ensuring workspace repository %s at %s (branch %s).", name, repo, branch)
@@ -341,39 +375,16 @@ def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> b
         if not is_checkout:
             preserved = _quarantine_secondary_path(repo, name, "non_git_workspace")
             logging.info("%s was not a Git checkout; preserved its contents before recloning.", name)
-            result = subprocess.run(
-                ["git", "clone", "--origin", REMOTE, "--branch", branch, url, str(repo)],
-                cwd=ROOT, text=True, encoding="utf-8", errors="replace",
-                capture_output=True,
-            )
-            if result.returncode:
-                logging.error("Could not clone %s: %s", name, result.stderr.strip())
-                # Keep any partial clone for diagnosis and restore the preserved
-                # workspace path so no pre-existing files disappear.
-                if repo.exists() or repo.is_symlink():
-                    try:
-                        _quarantine_secondary_path(repo, name, "failed_clone")
-                    except OSError:
-                        logging.exception("Could not preserve partial failed clone for %s.", name)
+            if not clone_secondary_repository(name, repo, branch, url):
                 if not repo.exists() and not repo.is_symlink():
                     os.replace(str(preserved), str(repo))
                     logging.warning("Restored the original %s workspace path after clone failure.", name)
                 return False
-            logging.info("Successfully cloned canonical %s (%s) into %s.", name, branch, repo)
             return True
 
     if not is_checkout:
         # The path did not exist before this cycle; create the canonical clone.
-        result = subprocess.run(
-            ["git", "clone", "--origin", REMOTE, "--branch", branch, url, str(repo)],
-            cwd=ROOT, text=True, encoding="utf-8", errors="replace",
-            capture_output=True,
-        )
-        if result.returncode:
-            logging.error("Could not clone %s: %s", name, result.stderr.strip())
-            return False
-        logging.info("Cloned canonical %s (%s) into %s.", name, branch, repo)
-        return True
+        return clone_secondary_repository(name, repo, branch, url)
 
     configured_url = repo_git(repo, "remote", "get-url", REMOTE, check=False)
     actual_url = configured_url.stdout.strip() if configured_url.returncode == 0 else ""
