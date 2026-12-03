@@ -262,6 +262,162 @@ def sync_once(push_local: bool = False) -> bool:
     return False
 
 
+
+# Secondary owner repositories live inside Kxko's workspace so its file tools can
+# read and edit them. Each repository keeps its own branch and Git history.
+SECONDARY_REPOSITORIES = (
+    ("V2", ROOT / "workspace" / "repos" / "V2", "main",
+     "git@github.com:Kxko4b/V2.git"),
+    ("Kxko-brief", ROOT / "workspace" / "repos" / "Kxko-brief", "master",
+     "git@github.com:Kxko4b/Kxko-brief.git"),
+)
+
+
+def repo_git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        ["git", *args], cwd=repo, text=True, encoding="utf-8",
+        errors="replace", capture_output=True,
+    )
+    if check and result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip()
+                           or f"git {' '.join(args)} failed in {repo}")
+    return result
+
+
+def repo_changed_paths(repo: Path) -> list[str]:
+    raw = repo_git(repo, "status", "--porcelain=v1", "-z",
+                   "--untracked-files=all").stdout
+    entries = raw.split("\\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        paths.append(entry[3:])
+        if entry[:2].strip() in {"R", "C"} and i < len(entries):
+            paths.append(entries[i])
+            i += 1
+    return paths
+
+
+def repo_backup(repo: Path, name: str) -> Path:
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    bundle = BACKUP_DIR / f"{name}-{stamp}.bundle"
+    repo_git(repo, "bundle", "create", str(bundle), "--all")
+    return bundle
+
+
+def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> bool:
+    if not repo.exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        logging.info("%s is not cloned yet; cloning its %s branch.", name, branch)
+        result = subprocess.run(
+            ["git", "clone", "--branch", branch, url, str(repo)],
+            cwd=ROOT, text=True, encoding="utf-8", errors="replace",
+            capture_output=True,
+        )
+        if result.returncode:
+            logging.error("Could not clone %s: %s", name, result.stderr.strip())
+            return False
+        logging.info("Cloned %s into %s.", name, repo)
+        return True
+
+    if not (repo / ".git").exists():
+        logging.error("%s exists but is not a Git repository; leaving it untouched: %s",
+                      name, repo)
+        return False
+
+    logging.info("Checking secondary repository %s (%s/%s).", name, REMOTE, branch)
+    repo_git(repo, "fetch", REMOTE, branch)
+    counts = repo_git(
+        repo, "rev-list", "--left-right", "--count", f"HEAD...{REMOTE}/{branch}"
+    ).stdout.strip()
+    ahead, behind = (int(value) for value in counts.split())
+    dirty = repo_changed_paths(repo)
+    staged = repo_git(repo, "diff", "--cached", "--quiet", check=False).returncode != 0
+
+    if ahead and behind:
+        logging.error("%s has diverged (local ahead %s, remote ahead %s); no changes applied.",
+                      name, ahead, behind)
+        return False
+
+    if dirty:
+        if staged:
+            logging.error("%s has staged changes; refusing to alter its index.", name)
+            return False
+        if behind:
+            logging.warning("%s has uncommitted changes while GitHub is ahead; "
+                            "leaving both sides untouched.", name)
+            return False
+        unsafe = [path for path in dirty if not is_safe_path(path)]
+        if unsafe:
+            logging.error("%s contains files excluded from auto-upload: %s",
+                          name, ", ".join(unsafe[:20]))
+            return False
+        repo_git(repo, "add", "--", *dirty)
+        staged_paths = [
+            path for path in repo_git(repo, "diff", "--cached", "--name-only", "-z").stdout.split("\\0")
+            if path
+        ]
+        if not staged_paths or any(not is_safe_path(path) for path in staged_paths):
+            repo_git(repo, "reset", check=False)
+            logging.error("%s staged-file safety check failed; nothing pushed.", name)
+            return False
+        stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        repo_git(repo, "commit", "-m", f"Kxko sync: {name} local changes {stamp}")
+        logging.info("%s committed %s safe local file(s).", name, len(staged_paths))
+        pushed = repo_git(repo, "push", REMOTE, branch, check=False)
+        if pushed.returncode:
+            logging.error("%s push failed; local commit is preserved: %s",
+                          name, pushed.stderr.strip())
+            return False
+        logging.info("%s local changes pushed to GitHub.", name)
+        return False
+
+    if ahead:
+        changed = repo_git(
+            repo, "diff", "--name-only", f"{REMOTE}/{branch}..HEAD"
+        ).stdout.splitlines()
+        unsafe = [path for path in changed if not is_safe_path(path)]
+        if unsafe:
+            logging.error("%s has local commits containing excluded files: %s",
+                          name, ", ".join(unsafe[:20]))
+            return False
+        pushed = repo_git(repo, "push", REMOTE, branch, check=False)
+        if pushed.returncode:
+            logging.error("%s push failed; local commits are preserved: %s",
+                          name, pushed.stderr.strip())
+            return False
+        logging.info("%s pushed %s local commit(s).", name, ahead)
+        return False
+
+    if behind:
+        backup = repo_backup(repo, name.lower().replace("-", "_"))
+        logging.info("Backed up %s before pull: %s", name, backup)
+        pulled = repo_git(repo, "merge", "--ff-only", f"{REMOTE}/{branch}", check=False)
+        if pulled.returncode:
+            logging.error("%s fast-forward failed; no automatic conflict resolution: %s",
+                          name, pulled.stderr.strip())
+            return False
+        logging.info("%s pulled %s remote commit(s).", name, behind)
+        return True
+
+    logging.info("%s is up to date.", name)
+    return False
+
+
+def sync_secondary_repositories() -> bool:
+    updated = False
+    for name, repo, branch, url in SECONDARY_REPOSITORIES:
+        try:
+            updated = sync_secondary_repository(name, repo, branch, url) or updated
+        except Exception:
+            logging.exception("Secondary repository sync failed for %s.", name)
+    return updated
+
 def _rotate_agent_log() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     if AGENT_LOG_FILE.exists() and AGENT_LOG_FILE.stat().st_size >= MAX_LOG_FILE_BYTES:
@@ -393,6 +549,8 @@ def main() -> int:
             updated = False
             try:
                 updated = sync_once(push_local=args.push_local)
+                # Pulls from either secondary repo also require one clean agent restart.
+                updated = sync_secondary_repositories() or updated
             except Exception:
                 logging.exception("Sync check failed; will retry.")
             finally:
