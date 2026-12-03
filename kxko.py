@@ -1823,7 +1823,7 @@ class AIProvider:
                 detail = ""
             message = "HTTP " + str(error.code)
             if detail:
-                message += ": " + detail[:5000]
+                message += ": " + detail[:24000]
             raise RuntimeError(message) from error
 
     def _call_ollama(self, system, user, budget, required_fields, model=None):
@@ -4711,6 +4711,48 @@ def autonomous_cycle(run_deadline=None):
         if signature in recent_actions:
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
+
+            if kind == "list_files":
+                # The workspace inventory is already captured at the start of
+                # every cycle. Repeating list_files cannot add information;
+                # move directly to inspecting an existing project file.
+                preferred_names = (
+                    "repos/V2/index.html",
+                    "repos/V2/app.js",
+                    "repos/V2/briefing.js",
+                    "repos/V2/live.js",
+                    "repos/Kxko-brief/app/src/main/AndroidManifest.xml",
+                )
+                available_files = {
+                    str(path).replace("\\", "/").lstrip("./").casefold()
+                    for path in (files if isinstance(files, list) else [])
+                }
+                recovery_action = None
+                for candidate_path in preferred_names:
+                    if candidate_path.casefold() not in available_files:
+                        continue
+                    candidate = {"type": "read_file", "path": candidate_path}
+                    candidate_signature = json.dumps(
+                        candidate, sort_keys=True, ensure_ascii=False
+                    )
+                    if (
+                        candidate_signature not in recent_actions
+                        and action_failure_signature(candidate) not in failed_actions
+                    ):
+                        recovery_action = candidate
+                        break
+                if recovery_action is not None:
+                    action = recovery_action
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "The workspace inventory is already available; inspect an existing "
+                        "V2 source file and use its contents to choose a concrete next step."
+                    )
+                    kind = action["type"]
+                    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+                    failure_signature = action_failure_signature(action)
+                    print("REPETITION RECOVERY: list_files ->", action["path"])
+                    break
 
             if kind == "inspect_blender_file":
                 cached_inspection = context.get("previous_blender_inspection")
