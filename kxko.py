@@ -1022,11 +1022,42 @@ def answer_owner_messages(messages):
 
     for message_id, conversation_id, message_type, body in messages:
         try:
-            calculation = direct_calculation_reply(body)
-            if calculation is not None:
-                answer = calculation
+            # API 6 is an NVIDIA development-only credential. Keep it out of
+            # normal owner replies and production work; expose an explicit,
+            # sandbox-only connectivity test so the route is actually exercised.
+            api6_test = re.search(
+                r"\\b(?:test|check|diagnose)\\s+(?:nvidia\\s+)?api\\s*#?6\\b",
+                str(body or "").casefold(),
+            )
+            if api6_test:
+                test_result = AI.generate_json(
+                    "You are testing NVIDIA API connectivity for Kxko. "
+                    "Return a tiny harmless Python function that adds two numbers. "
+                    "This is a connectivity test only: do not suggest deployment, "
+                    "production use, external actions, or modifying any existing files. "
+                    "Keep the explanation and test plan concise.",
+                    {
+                        "sandbox_only": True,
+                        "request": "Connectivity test. Generate a small isolated Python addition function.",
+                    },
+                    required_fields=("code", "explanation", "test_plan"),
+                )
+                code = test_result.get("code")
+                explanation = test_result.get("explanation")
+                if not all(isinstance(value, str) and value.strip()
+                           for value in (code, explanation, test_result.get("test_plan"))):
+                    raise ValueError("NVIDIA returned an invalid sandbox test result.")
+                answer = (
+                    "API 6 test succeeded: NVIDIA returned a valid sandbox-only code response. "
+                    + redact_sensitive(explanation).strip()[:700]
+                    + " No files were changed and nothing was deployed."
+                )
             else:
-                reply = AI.generate_json(
+                calculation = direct_calculation_reply(body)
+                if calculation is not None:
+                    answer = calculation
+                else:
+                    reply = AI.generate_json(
                     ANSWER_SYSTEM,
                     {
                         "owner_message": body,
@@ -1035,22 +1066,22 @@ def answer_owner_messages(messages):
                         "projects": projects,
                         "recent_activity": recent,
                     },
-                    required_fields=("goal", "summary", "phone_reply"),
-                )
-                text = reply.get("phone_reply")
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError("The answer was empty.")
-                answer = redact_sensitive(text).strip()[:4000]
-                if not answer:
-                    raise ValueError("The answer was empty after redaction.")
-                invalid_replies = (
-                    "i didn't receive a specific question",
-                    "i did not receive a specific question",
-                    "could you let me know what you'd like me to do",
-                    "what would you like me to do",
-                )
-                if any(marker in answer.casefold() for marker in invalid_replies):
-                    raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
+                        required_fields=("goal", "summary", "phone_reply"),
+                    )
+                    text = reply.get("phone_reply")
+                    if not isinstance(text, str) or not text.strip():
+                        raise ValueError("The answer was empty.")
+                    answer = redact_sensitive(text).strip()[:4000]
+                    if not answer:
+                        raise ValueError("The answer was empty after redaction.")
+                    invalid_replies = (
+                        "i didn't receive a specific question",
+                        "i did not receive a specific question",
+                        "could you let me know what you'd like me to do",
+                        "what would you like me to do",
+                    )
+                    if any(marker in answer.casefold() for marker in invalid_replies):
+                        raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
         except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
             print(
