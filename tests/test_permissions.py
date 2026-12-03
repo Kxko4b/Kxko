@@ -38,6 +38,14 @@ class ActionValidationTests(unittest.TestCase):
             },
             "update_project": {"id": 1, "status": "paused"},
             "browser_search": {"query": "topic"}, "browser_open": {"url": "https://example.com"},
+            "request_permission": {
+                "action": {"type": "launch_program", "name": "Notepad", "reason": "Open a text editor"},
+                "summary": "Open Notepad", "reason": "Kxko needs an editor for this task"
+            },
+            "external_interaction": {
+                "kind": "create_account", "service": "Example service", "recipient": "Kxko",
+                "message": "Create a Kxko account", "purpose": "Enable a Kxko-owned integration"
+            },
             "list_applications": {}, "open_application": {"name": "Editor", "reason": "Edit a project"},
             "get_active_window": {},
             "observe_desktop": {},
