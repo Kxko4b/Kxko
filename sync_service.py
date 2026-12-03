@@ -267,7 +267,7 @@ def _redact_console_text(value: str) -> str:
     """Redact common credential formats before console text leaves this PC."""
     patterns = [
         (r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+", r"\1[REDACTED]"),
-        (r"(?i)((?:api[_-]?key|secret|password|access[_-]?token)\s*[:=]\s*["']?)[^\s,"';}]+", r"\1[REDACTED]"),
+        (r"(?i)((?:api[_-]?key|secret|password|access[_-]?token)\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]"),
         (r"(?i)\b(?:gsk_|sk-)[A-Za-z0-9_-]{12,}\b", "[REDACTED_API_KEY]"),
         (r"\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", "[REDACTED_JWT]"),
     ]
