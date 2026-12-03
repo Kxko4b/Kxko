@@ -310,24 +310,76 @@ def repo_backup(repo: Path, name: str) -> Path:
     return bundle
 
 
+def _quarantine_secondary_path(repo: Path, name: str, reason: str) -> Path:
+    """Preserve a non-repository workspace path outside the live checkout."""
+    quarantine_dir = STATE_DIR / "secondary_repo_quarantine"
+    quarantine_dir.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    destination = quarantine_dir / f"{name}-{reason}-{stamp}-{uuid.uuid4().hex[:8]}"
+    os.replace(str(repo), str(destination))
+    logging.warning("%s existing workspace path was preserved at %s.", name, destination)
+    return destination
+
+
 def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> bool:
-    if not repo.exists():
-        repo.parent.mkdir(parents=True, exist_ok=True)
-        logging.info("%s is not cloned yet; cloning its %s branch.", name, branch)
+    repo.parent.mkdir(parents=True, exist_ok=True)
+
+    # A directory can exist without being a checkout (for example, if the
+    # agent created placeholder files there). Preserve it, then clone the
+    # canonical repository into the exact workspace path.
+    is_checkout = False
+    if repo.exists() or repo.is_symlink():
+        probe = repo_git(repo, "rev-parse", "--show-toplevel", check=False) if repo.is_dir() else None
+        if probe is not None and probe.returncode == 0:
+            try:
+                checkout_root = Path(probe.stdout.strip()).resolve()
+                is_checkout = checkout_root == repo.resolve()
+            except (OSError, RuntimeError):
+                is_checkout = False
+
+        if not is_checkout:
+            preserved = _quarantine_secondary_path(repo, name, "non_git_workspace")
+            logging.info("%s was not a Git checkout; preserved its contents before recloning.", name)
+            result = subprocess.run(
+                ["git", "clone", "--origin", REMOTE, "--branch", branch, url, str(repo)],
+                cwd=ROOT, text=True, encoding="utf-8", errors="replace",
+                capture_output=True,
+            )
+            if result.returncode:
+                logging.error("Could not clone %s: %s", name, result.stderr.strip())
+                # Keep any partial clone for diagnosis and restore the preserved
+                # workspace path so no pre-existing files disappear.
+                if repo.exists() or repo.is_symlink():
+                    try:
+                        _quarantine_secondary_path(repo, name, "failed_clone")
+                    except OSError:
+                        logging.exception("Could not preserve partial failed clone for %s.", name)
+                if not repo.exists() and not repo.is_symlink():
+                    os.replace(str(preserved), str(repo))
+                    logging.warning("Restored the original %s workspace path after clone failure.", name)
+                return False
+            logging.info("Successfully cloned canonical %s (%s) into %s.", name, branch, repo)
+            return True
+
+    if not is_checkout:
+        # The path did not exist before this cycle; create the canonical clone.
         result = subprocess.run(
-            ["git", "clone", "--branch", branch, url, str(repo)],
+            ["git", "clone", "--origin", REMOTE, "--branch", branch, url, str(repo)],
             cwd=ROOT, text=True, encoding="utf-8", errors="replace",
             capture_output=True,
         )
         if result.returncode:
             logging.error("Could not clone %s: %s", name, result.stderr.strip())
             return False
-        logging.info("Cloned %s into %s.", name, repo)
+        logging.info("Cloned canonical %s (%s) into %s.", name, branch, repo)
         return True
 
-    if not (repo / ".git").exists():
-        logging.error("%s exists but is not a Git repository; leaving it untouched: %s",
-                      name, repo)
+    configured_url = repo_git(repo, "remote", "get-url", REMOTE, check=False)
+    actual_url = configured_url.stdout.strip() if configured_url.returncode == 0 else ""
+    normalized = lambda value: value.lower().removesuffix(".git").replace("https://github.com/", "").replace("git@github.com:", "")
+    if not actual_url or normalized(actual_url) != normalized(url):
+        logging.error("%s checkout remote mismatch (expected %s, found %s); refusing to sync the wrong repository.",
+                      name, url, actual_url or "<missing>")
         return False
 
     logging.info("Checking secondary repository %s (%s/%s).", name, REMOTE, branch)
