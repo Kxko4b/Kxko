@@ -1026,7 +1026,7 @@ def answer_owner_messages(messages):
             # normal owner replies and production work; expose an explicit,
             # sandbox-only connectivity test so the route is actually exercised.
             api6_test = re.search(
-                r"\\b(?:test|check|diagnose)\\s+(?:nvidia\\s+)?api\\s*#?6\\b",
+                r"\b(?:test|check|diagnose)\s+(?:nvidia\s+)?api\s*#?6\b",
                 str(body or "").casefold(),
             )
             if api6_test:
