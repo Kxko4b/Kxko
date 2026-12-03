@@ -13,7 +13,7 @@ const TOTAL_UPSTREAM_BUDGET_MS = 32000;
 // current NVIDIA terms and explicitly enables this flag in Supabase secrets.
 // Adult approval has been confirmed. Enable NVIDIA by default for the isolated
 // development-only task; an explicit false environment setting can disable it.
-const CEREBRAS_PAID_ENABLED = setting("CEREBRAS_PAID_ENABLED") === "true";
+const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
   OPENROUTER_API_KEY: "openrouter",
