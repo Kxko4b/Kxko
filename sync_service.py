@@ -287,7 +287,7 @@ def repo_git(repo: Path, *args: str, check: bool = True) -> subprocess.Completed
 def repo_changed_paths(repo: Path) -> list[str]:
     raw = repo_git(repo, "status", "--porcelain=v1", "-z",
                    "--untracked-files=all").stdout
-    entries = raw.split("\\0")
+    entries = raw.split("\0")
     paths: list[str] = []
     i = 0
     while i < len(entries):
