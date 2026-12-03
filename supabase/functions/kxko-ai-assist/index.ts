@@ -709,6 +709,7 @@ Deno.serve(async (req) => {
   }> = [];
 
   const deadline = Date.now() + TOTAL_UPSTREAM_BUDGET_MS;
+  let firstWinner: { task: string; provider: string; credential: string; model: string; text: string } | null = null;
   for (const credential of supported) {
     const models = await modelsFor(credential.provider, task, credential.key);
     if (!models.length) {
@@ -734,14 +735,12 @@ Deno.serve(async (req) => {
         ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
         : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
       if (winner) {
-        return json(200, {
-          task,
-          provider: credential.provider,
-          credential: credential.name,
-          model: winner.model,
-          text: winner.text,
-          attempts,
-        });
+        if (!firstWinner) firstWinner = {
+          task, provider: credential.provider, credential: credential.name,
+          model: winner.model, text: winner.text,
+        };
+        // Continue through every configured provider/model catalogue this cycle.
+        continue;
       }
       if (Date.now() >= deadline) {
         console.log("[KXKO_AI] total_upstream_budget_exhausted");
@@ -887,17 +886,12 @@ Deno.serve(async (req) => {
           credential: credential.name, provider: credential.provider, model,
           status: response.status, elapsed_ms: elapsed, detail: null,
         });
-        return json(200, {
-          task,
-          provider: credential.provider,
-          credential: credential.name,
-          model,
-          text: output,
-          attempts,
-          ...(credential.provider === "nvidia"
-            ? { usage_scope: "development_testing_only", deploy_to_production: false }
-            : {}),
-        });
+        if (!firstWinner) firstWinner = {
+          task, provider: credential.provider, credential: credential.name,
+          model, text: output,
+        };
+        providerSucceeded = true;
+        break;
       }
 
       const failure = {
@@ -914,11 +908,21 @@ Deno.serve(async (req) => {
       break;
     }
 
-    if (providerSucceeded) break;
+    if (providerSucceeded) continue;
     if (Date.now() >= deadline) {
       console.log("[KXKO_AI] total_upstream_budget_exhausted");
       break;
     }
+  }
+
+  if (firstWinner) {
+    return json(200, {
+      ...firstWinner,
+      attempts,
+      ...(firstWinner.provider === "nvidia"
+        ? { usage_scope: "development_testing_only", deploy_to_production: false }
+        : {}),
+    });
   }
 
   return json(502, {
