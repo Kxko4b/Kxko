@@ -271,7 +271,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
     model,
     messages: [{ role: "user", content: prompt }],
     ...(provider === "groq" ? {
-      max_completion_tokens: 2048,
+      max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024,
       response_format: { type: "json_object" },
       // These reasoning controls are GPT-OSS-specific; don't send them to Qwen.
       ...(model.startsWith("openai/gpt-oss") ? {
@@ -518,78 +518,50 @@ async function attemptGroqModelsInParallel(
     elapsed_ms: number; detail: string | null;
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  const controllers = models.map(() => new AbortController());
-  console.log("[KXKO_AI] groq_parallel_started", JSON.stringify({
-    credential: credential.name,
-    models,
-    concurrent_requests: models.length,
+  // Avoid multiplying prompt-token usage across concurrent free-tier calls.
+  const estimatedPromptTokens = Math.ceil(prompt.length / 4);
+  if (estimatedPromptTokens > 5000) {
+    console.log("[KXKO_AI] groq_skipped_prompt_too_large", JSON.stringify({
+      credential: credential.name, estimated_prompt_tokens: estimatedPromptTokens,
+      max_estimated_prompt_tokens: 5000,
+    }));
+    attempts.push({
+      credential: credential.name, provider: "groq", model: "",
+      status: 413, elapsed_ms: 0,
+      detail: "Prompt too large for Groq free-tier token-per-minute budget",
+    });
+    return null;
+  }
+
+  console.log("[KXKO_AI] groq_sequential_started", JSON.stringify({
+    credential: credential.name, models, estimated_prompt_tokens: estimatedPromptTokens,
   }));
 
-  return await new Promise((resolve) => {
-    let remaining = models.length;
-    let winnerChosen = false;
-
-    const recordFailure = (model: string, result: GroqModelAttempt) => {
-      attempts.push({
-        credential: credential.name,
-        provider: "groq",
-        model,
-        status: result.status,
-        elapsed_ms: result.elapsed_ms,
-        detail: result.detail,
-      });
-      console.log("[KXKO_AI] credential_failed", JSON.stringify({
-        credential: credential.name,
-        provider: "groq",
-        model,
-        status: result.status,
-        elapsed_ms: result.elapsed_ms,
-        detail: result.detail,
+  for (const model of models) {
+    if (Date.now() >= deadline - 1000) break;
+    const result = await requestGroqModel(
+      credential, model, prompt, deadline, new AbortController().signal,
+    );
+    if (result.ok && result.text) {
+      console.log("[KXKO_AI] groq_sequential_winner", JSON.stringify({
+        credential: credential.name, model, elapsed_ms: result.elapsed_ms,
       }));
-      remaining--;
-      if (remaining === 0 && !winnerChosen) resolve(null);
+      return { model, text: result.text, elapsed_ms: result.elapsed_ms };
+    }
+    const failure = {
+      credential: credential.name, provider: "groq", model,
+      status: result.status, elapsed_ms: result.elapsed_ms,
+      detail: result.detail,
     };
-
-    models.forEach((model, index) => {
-      void requestGroqModel(
-        credential, model, prompt, deadline, controllers[index].signal,
-      ).then((result) => {
-        if (result.cancelled || winnerChosen) return;
-
-        if (result.ok && result.text) {
-          winnerChosen = true;
-          console.log("[KXKO_AI] groq_parallel_winner", JSON.stringify({
-            credential: credential.name,
-            model: result.model,
-            elapsed_ms: result.elapsed_ms,
-            launched_models: models.length,
-          }));
-          // First valid model response wins. Cancel any slower requests so
-          // they do not keep generating after Kxko already has an answer.
-          controllers.forEach((controller, otherIndex) => {
-            if (otherIndex !== index) controller.abort();
-          });
-          resolve({
-            model: result.model,
-            text: result.text,
-            elapsed_ms: result.elapsed_ms,
-          });
-          return;
-        }
-
-        recordFailure(model, result);
-      }).catch((error) => {
-        if (winnerChosen || controllers[index].signal.aborted) return;
-        recordFailure(model, {
-          ok: false,
-          model,
-          status: 0,
-          elapsed_ms: 0,
-          detail: safeDetail(error, credential.key),
-        });
-      });
-    });
-  });
+    attempts.push(failure);
+    console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
+    if (isDailyQuotaError(result.detail ?? "")) {
+      console.log("[KXKO_AI] groq_daily_quota_exhausted_skip_model", JSON.stringify({
+        credential: credential.name, model,
+      }));
+    }
+  }
+  return null;
 }
 
 Deno.serve(async (req) => {
