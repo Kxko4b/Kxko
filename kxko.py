@@ -2521,6 +2521,21 @@ def safe_path(relative, approved_path=None):
     target = (candidate if candidate.is_absolute() else WORKSPACE / candidate).resolve()
     workspace = WORKSPACE.resolve()
 
+    # Never let Kxko create placeholder files in a secondary repository path.
+    # The sync manager must clone the real Git repository first.
+    try:
+        relative_target = target.relative_to(workspace)
+    except ValueError:
+        relative_target = None
+    if relative_target is not None and len(relative_target.parts) >= 2:
+        if tuple(part.casefold() for part in relative_target.parts[:2]) == ("repos", "v2"):
+            checkout_marker = WORKSPACE / "repos" / "V2" / ".git"
+            if not checkout_marker.exists():
+                raise FileNotFoundError(
+                    "V2 repository is not synced yet. Do not create placeholder files; "
+                    "wait for the sync manager to clone Kxko4b/V2 into repos/V2."
+                )
+
     if target == workspace:
         raise ValueError("Workspace root access is forbidden.")
     if not target.is_relative_to(workspace):
