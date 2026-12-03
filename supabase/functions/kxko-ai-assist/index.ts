@@ -5,8 +5,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const MAX_PROMPT_CHARS = 40000;
-const PER_PROVIDER_TIMEOUT_MS = 22000;
-const TOTAL_UPSTREAM_BUDGET_MS = 112000;
+const PER_PROVIDER_TIMEOUT_MS = 8000;
+const TOTAL_UPSTREAM_BUDGET_MS = 32000;
 
 // NVIDIA trial access is deliberately opt-in and development-only. It stays
 // unavailable unless an adult account holder has reviewed and accepted the
@@ -128,13 +128,13 @@ async function modelsFor(
     try {
       const response = await fetch("https://api.sambanova.ai/v1/models", {
         headers: { Authorization: `Bearer ${credentialKey}` },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(2500),
       });
       if (response.ok) {
         const data = await response.json();
         const available = new Set((data?.data ?? []).map((m: any) => m?.id).filter((id: any) => typeof id === "string"));
         const liveFree = freeModels.filter((id) => available.has(id));
-        if (liveFree.length) return [...new Set([...liveFree, setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
+        if (liveFree.length) return [...new Set([...liveFree.slice(0, 2), setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
       }
     } catch (error) {
       console.log("[KXKO_AI] sambanova_model_discovery_failed", safeDetail(error, credentialKey));
@@ -176,11 +176,6 @@ async function modelsFor(
     return [...new Set([
       "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
-      "@cf/meta/llama-3.2-3b-instruct",
-      "@cf/openai/gpt-oss-120b",
-      "@cf/openai/gpt-oss-20b",
-      "@cf/qwen/qwen3.8-27b",
-      "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
       setting(cfg.fallbackEnv ?? ""),
     ].filter(Boolean))];
   }
@@ -436,7 +431,7 @@ async function requestGroqModel(
       if (
         response.status === 429 &&
         !isDailyQuotaError(rawDetail) &&
-        retries < 2
+        retries < 1
       ) {
         const delay = retryDelayMs(response, data);
         if (
@@ -447,7 +442,7 @@ async function requestGroqModel(
           retries++;
           console.log("[KXKO_AI] groq_parallel_rate_limit_wait", JSON.stringify({
             credential: credential.name, model, retry: retries,
-            max_retries: 2, delay_ms: delay,
+            max_retries: 1, delay_ms: delay,
           }));
           const waited = await waitForGroqRetry(delay + 250, cancelSignal);
           if (!waited) {
@@ -528,10 +523,12 @@ async function attemptGroqModelsInParallel(
     };
     attempts.push(failure);
     console.log("[KXKO_AI] credential_failed", JSON.stringify(failure));
-    if (isDailyQuotaError(result.detail ?? "")) {
-      console.log("[KXKO_AI] groq_daily_quota_exhausted_skip_model", JSON.stringify({
-        credential: credential.name, model,
+    if (isDailyQuotaError(result.detail ?? "") || result.status === 429 ||
+        result.status === 401 || result.status === 403) {
+      console.log("[KXKO_AI] groq_provider_skipped_after_quota_or_auth_failure", JSON.stringify({
+        credential: credential.name, model, status: result.status,
       }));
+      break;
     }
   }
   return null;
@@ -708,7 +705,7 @@ Deno.serve(async (req) => {
         if (credential.provider === "groq" && response.status === 429 && groqRetries < 2) {
           const delay = retryDelayMs(response, data);
           // Keep enough time for another full provider request before retrying.
-          if (delay > 0 && delay <= 80000 && Date.now() + delay + PER_PROVIDER_TIMEOUT_MS + 1000 < deadline) {
+          if (delay > 0 && delay <= 1500 && Date.now() + delay + PER_PROVIDER_TIMEOUT_MS + 1000 < deadline) {
             groqRetries++;
             console.log("[KXKO_AI] groq_rate_limit_wait", JSON.stringify({
               credential: credential.name, model, retry: groqRetries,
@@ -740,41 +737,6 @@ Deno.serve(async (req) => {
           ? data.error.message
           : typeof data?.error === "string" ? data.error : "Provider returned HTTP error";
 
-        // Retry only short-lived capacity/rate-limit failures. Never retry
-        // authentication, billing, or daily-quota failures.
-        const retryAfterHeader = Number(response.headers.get("retry-after") ?? "");
-        const groqMatch = rawDetail.match(/try again in ([0-9.]+)s/i);
-        const groqDelayMs = groqMatch ? Math.ceil(Number(groqMatch[1]) * 1000) : 0;
-        const retryDelayMs = credential.provider === "groq" && response.status === 429
-          ? (retryAfterHeader > 0 ? retryAfterHeader * 1000 : groqDelayMs)
-          : credential.provider === "gemini" && response.status === 503 ? 1200 : 0;
-        if (retryDelayMs > 0 && retryDelayMs <= 45000 && Date.now() + retryDelayMs + 500 < deadline) {
-          console.log("[KXKO_AI] transient_retry_scheduled", JSON.stringify({
-            credential: credential.name, provider: credential.provider, model,
-            status: response.status, delay_ms: retryDelayMs,
-          }));
-          await new Promise((resolve) => setTimeout(resolve, retryDelayMs + 200));
-          const retryStarted = Date.now();
-          try {
-            response = await fetch(request.url, {
-              method: "POST",
-              headers: request.headers,
-              body: request.body,
-              signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, Math.max(1000, deadline - Date.now()))),
-            });
-            data = await response.json().catch(() => ({}));
-            console.log("[KXKO_AI] transient_retry_result", JSON.stringify({
-              credential: credential.name, provider: credential.provider, model,
-              status: response.status, elapsed_ms: Date.now() - retryStarted,
-            }));
-          } catch (error) {
-            console.log("[KXKO_AI] transient_retry_transport_failed", JSON.stringify({
-              credential: credential.name, provider: credential.provider,
-              model, detail: safeDetail(error, credential.key),
-            }));
-          }
-        }
-      }
       if (!response.ok) {
         const rawDetail = typeof data?.error?.message === "string"
           ? data.error.message
