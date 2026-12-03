@@ -1696,9 +1696,32 @@ class AIProvider:
 
     def _call_ollama(self, system, user, budget, required_fields, model=None):
         selected_model = model or self.model
+        # The local decision model has a smaller context window than the cloud
+        # gateway. Feed it the same task-aware compact context instead of the
+        # entire raw planner state (which previously overflowed Ollama's context).
+        compact_task = (
+            "decision_eval"
+            if set(required_fields) >= {"assessment", "usefulness", "next_direction"}
+            else "complex_work"
+        )
+        local_user = compact_gateway_user_context(user, compact_task)
+        # Keep the active instruction and owner message, dropping bulky history
+        # first if the local model still receives an unusually large context.
+        if isinstance(local_user, dict):
+            for key in (
+                "workspace", "recent_history", "recent_actions",
+                "previous_evaluations", "recently_failed_actions",
+                "previous_blender_inspection", "previous_file_read",
+                "projects", "active_project_focus",
+            ):
+                if len(json.dumps(local_user, ensure_ascii=False)) <= 6500:
+                    break
+                local_user.pop(key, None)
+        local_user_json = json.dumps(local_user, ensure_ascii=False, separators=(",", ":"))
+        print("AI LOCAL CONTEXT:", len(local_user_json), "characters")
         messages = [
             {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(user, ensure_ascii=False)}
+            {"role": "user", "content": local_user_json}
         ]
         last_error = None
         for attempt in range(3):
@@ -3437,9 +3460,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         content = action["content"]
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Recheck after creating parent folders, then use exclusive creation so
-        # existing files are never silently replaced (including race winners).
+        # Never silently replace an existing file. Give the planner an explicit
+        # recovery instruction so it switches to the guarded edit_file action.
         path = safe_path(action["path"], approved_path)
+        if path.exists():
+            raise FileExistsError(
+                "File already exists: " + str(action["path"])
+                + ". Use edit_file to update this existing workspace file; "
+                  "write_file is only for creating new files."
+            )
         with path.open("x", encoding="utf-8") as file:
             file.write(content)
         return "Successfully wrote " + str(action["path"])
