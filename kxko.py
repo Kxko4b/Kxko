@@ -2196,17 +2196,28 @@ def application_action(action):
                     "instead of launching a duplicate."
                 )
             focused = application_manager.focus_application(existing["process_id"])
+            # A failed foreground-focus request is NOT a reason to launch another
+            # copy. Windows may deny SetForegroundWindow even though the process
+            # and its window are healthy. Keep the existing instance as the work
+            # target and let the next observation/screenshot inspect it.
             if focused:
                 application_manager.close_owned_applications(except_name=app["name"])
-                # Remember the exact app Kxko selected. Screenshot capture can
-                # target its window directly even when another app is foreground.
-                save_current_work_app(app["name"])
-                TRACKED_PROCESS_IDS.add(existing["process_id"])
-                return "Reusing and focusing existing " + app["name"] + " instance (PID " + str(existing["process_id"]) + ")."
-            # Even if Windows refuses to focus the reused window, it remains the
-            # selected work target and can be captured directly by HWND.
+            else:
+                print(
+                    "APPLICATION FOCUS DEFERRED: reusing existing "
+                    + app["name"] + " PID " + str(existing["process_id"])
+                    + "; refusing to launch a duplicate."
+                )
             save_current_work_app(app["name"])
-            print("APPLICATION REUSE FAILED: existing window could not be focused; trying a fresh instance.")
+            TRACKED_PROCESS_IDS.add(existing["process_id"])
+            return (
+                "Reusing existing " + app["name"] + " instance (PID "
+                + str(existing["process_id"]) + ")."
+                if focused else
+                "Existing " + app["name"] + " instance found (PID "
+                + str(existing["process_id"])
+                + "); Windows did not allow focus, so I will inspect it without launching another."
+            )
 
         # Close previous Kxko-owned apps before switching. Reused owner-owned
         # instances are never in this registry and are therefore left untouched.
