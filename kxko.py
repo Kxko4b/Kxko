@@ -1715,6 +1715,9 @@ class AIProvider:
             "openrouter_assist_url",
             "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist"
         ).rstrip("/")
+        # One failed gateway request can represent several exhausted upstream
+        # credentials. Avoid hammering the same gateway on every cycle.
+        self.gateway_cooldown_until = 0.0
         self.complex_task_provider_order = fallback.get(
             "complex_task_provider_order", ["openrouter_assist", "ollama"]
         )
@@ -2006,6 +2009,18 @@ class AIProvider:
             order = ["openrouter_assist", "ollama_decision", "ollama"]
         failures = []
         for provider in order:
+            if provider in ("openrouter_assist", "openrouter_decision"):
+                cooldown_remaining = self.gateway_cooldown_until - time.monotonic()
+                if cooldown_remaining > 0:
+                    failures.append(
+                        provider + ": gateway cooling down for "
+                        + str(int(cooldown_remaining)) + "s after upstream failure"
+                    )
+                    print(
+                        "AI GATEWAY COOLDOWN: skipping hosted providers for",
+                        int(cooldown_remaining), "seconds; trying local fallback."
+                    )
+                    continue
             handler = handlers.get(provider)
             if handler is None:
                 failures.append(provider + ": unsupported provider")
@@ -2046,6 +2061,25 @@ class AIProvider:
                 raise
             except Exception as error:
                 raw_error = str(error)
+                if provider in ("openrouter_assist", "openrouter_decision"):
+                    quota_failure = bool(re.search(
+                        r"\\b429\\b|quota|rate.?limit|daily allocation",
+                        raw_error, re.IGNORECASE
+                    ))
+                    transient_failure = bool(re.search(
+                        r"\\b(?:502|503|504)\\b|timeout|temporarily unavailable",
+                        raw_error, re.IGNORECASE
+                    ))
+                    if quota_failure or transient_failure:
+                        cooldown_seconds = 300 if quota_failure else 60
+                        self.gateway_cooldown_until = max(
+                            self.gateway_cooldown_until,
+                            time.monotonic() + cooldown_seconds
+                        )
+                        print(
+                            "AI GATEWAY COOLDOWN SET:",
+                            cooldown_seconds, "seconds; local fallbacks remain enabled."
+                        )
                 safe_error = redact_sensitive(raw_error)[:1800]
                 failures.append(provider + ": " + safe_error)
                 remember("ai_provider", {
