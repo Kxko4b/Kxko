@@ -15,7 +15,10 @@ import subprocess
 import sys
 import time
 import signal
+import re
+import uuid
 from pathlib import Path
+from phone_bridge import PhoneBridge
 
 ROOT = Path(__file__).resolve().parent
 BRANCH = "main"
@@ -24,6 +27,8 @@ INTERVAL_SECONDS = 60
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 BACKUP_DIR = STATE_DIR / "backups"
 LOG_FILE = STATE_DIR / "sync_service.log"
+AGENT_LOG_FILE = STATE_DIR / "kxko_console.log"
+MAX_LOG_FILE_BYTES = 5 * 1024 * 1024
 
 # Only ordinary source/documentation files may be auto-pushed.
 ALLOWED_EXTENSIONS = {
@@ -232,18 +237,85 @@ def sync_once(push_local: bool = False) -> bool:
     return False
 
 
+def _rotate_agent_log() -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if AGENT_LOG_FILE.exists() and AGENT_LOG_FILE.stat().st_size >= MAX_LOG_FILE_BYTES:
+        previous = AGENT_LOG_FILE.with_suffix(".log.1")
+        try:
+            previous.unlink(missing_ok=True)
+            AGENT_LOG_FILE.replace(previous)
+        except OSError:
+            logging.warning("Could not rotate Kxko console log; keeping current file.")
+
+
 def start_agent() -> subprocess.Popen:
-    """Start Kxko as a child so a pulled code update can restart it safely."""
+    """Start Kxko and persist its stdout/stderr for remote diagnostics."""
+    _rotate_agent_log()
     command = [sys.executable, str(ROOT / "kxko.py"), "--loop"]
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    process = subprocess.Popen(command, cwd=ROOT, creationflags=flags)
-    logging.info("Started Kxko agent (PID %s).", process.pid)
+    log_handle = open(AGENT_LOG_FILE, "a", encoding="utf-8", buffering=1)
+    process = subprocess.Popen(
+        command, cwd=ROOT, creationflags=flags,
+        stdout=log_handle, stderr=subprocess.STDOUT,
+    )
+    process._kxko_log_handle = log_handle
+    logging.info("Started Kxko agent (PID %s); console output: %s.", process.pid, AGENT_LOG_FILE)
     return process
+
+
+def _redact_console_text(value: str) -> str:
+    """Redact common credential formats before console text leaves this PC."""
+    patterns = [
+        (r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+", r"\\1[REDACTED]"),
+        (r"(?i)((?:api[_-]?key|secret|password|access[_-]?token)\\s*[:=]\\s*)[^\\s,;]+", r"\\1[REDACTED]"),
+        (r"(?i)\\b(?:gsk_|sk-)[A-Za-z0-9_-]{12,}\\b", "[REDACTED_API_KEY]"),
+        (r"\\beyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b", "[REDACTED_JWT]"),
+    ]
+    text = value
+    for pattern, replacement in patterns:
+        text = re.sub(pattern, replacement, text)
+    return text
+
+
+def forward_console_logs(bridge: PhoneBridge, offsets: dict[str, int]) -> None:
+    """Forward bounded, redacted Kxko/sync output into the private activity feed."""
+    if not bridge.enabled:
+        return
+    for label, path in (("kxko_stdout_stderr", AGENT_LOG_FILE), ("sync_service", LOG_FILE)):
+        try:
+            if not path.exists():
+                continue
+            size = path.stat().st_size
+            offset = min(offsets.get(label, 0), size)
+            with path.open("rb") as stream:
+                stream.seek(offset)
+                raw = stream.read(12000)
+                new_offset = stream.tell()
+            if not raw:
+                offsets[label] = new_offset
+                continue
+            message = _redact_console_text(raw.decode("utf-8", errors="replace"))
+            if not message.strip():
+                offsets[label] = new_offset
+                continue
+            bridge.add_activity(
+                str(uuid.uuid4()),
+                "powershell_console",
+                f"Console log update: {label} ({len(message)} characters)",
+                "info",
+                {"source": label, "text": message, "redacted": True},
+            )
+            offsets[label] = new_offset
+        except Exception as error:
+            logging.warning("Console log forwarding failed for %s: %s", label, error)
 
 
 def stop_agent(process: subprocess.Popen) -> None:
     """Ask the agent to stop cleanly before falling back to termination."""
     if process.poll() is not None:
+        handle = getattr(process, "_kxko_log_handle", None)
+        if handle:
+            handle.close()
         return
     logging.info("Requesting a clean Kxko restart for the GitHub update.")
     try:
@@ -260,6 +332,9 @@ def stop_agent(process: subprocess.Popen) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+    handle = getattr(process, "_kxko_log_handle", None)
+    if handle:
+        handle.close()
 
 
 def main() -> int:
@@ -279,16 +354,21 @@ def main() -> int:
     logging.info("Kxko sync service started. Project: %s", ROOT)
     logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
     agent = start_agent() if args.manage_agent else None
+    bridge = PhoneBridge()
+    log_offsets: dict[str, int] = {}
     try:
         while True:
             try:
                 updated = sync_once(push_local=args.push_local)
+                forward_console_logs(bridge, log_offsets)
                 if args.manage_agent:
                     if updated:
-                        if agent is not None and agent.poll() is None:
+                        if agent is not None:
                             stop_agent(agent)
-                        agent = start_agent()
-                        logging.info("Kxko restarted with the newly pulled GitHub version.")
+                            agent = None
+                        logging.info("GitHub update pulled; restarting the sync manager in-place.")
+                        # Replace this process rather than spawning a second manager.
+                        os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
                     elif managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
                         logging.warning("Managed Kxko process is not running; starting it again.")
