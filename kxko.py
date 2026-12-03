@@ -843,8 +843,9 @@ ANSWER_SYSTEM = (
     'understanding; do not repeat the old mistaken assumption. Do not list project statuses unless asked. '
     'Never answer a different question from the one asked. '
     'Use only the context provided. Never claim that you did work, opened something, or finished a task '
-    'unless recent_activity shows it. If the owner asks you to do something, say you have noted it and '
-    'have not started it yet. Return JSON with goal (short text), summary (short text) and phone_reply (your answer).'
+    'unless recent_activity shows it. Do not replace a direct answer with a generic acknowledgement. '
+    'Answer the actual question first. For a work request, keep the reply brief and do not claim completion. '
+    'Return JSON with goal (short text), summary (short text) and phone_reply (your answer).'
 )
 
 
@@ -3630,7 +3631,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "list_files":
         workspace = WORKSPACE.resolve()
         files = []
+        excluded_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv"}
         for path in WORKSPACE.rglob("*"):
+            if any(part.lower() in excluded_dirs for part in path.parts):
+                continue
             if not path.is_file():
                 continue
             try:
