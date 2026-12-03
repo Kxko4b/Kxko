@@ -575,7 +575,7 @@ Deno.serve(async (req) => {
   const credentials = Object.entries(routeMap).map(([name, provider]) => ({
     name,
     provider,
-    key: setting(name),
+    key: setting(name === "Kxko_Api#6" ? "KXKO_API_6" : name),
   }));
   const configuredCredentials = credentials.filter((item) => item.key);
   const isNvidiaDevTask = task === "nvidia_dev_test";
