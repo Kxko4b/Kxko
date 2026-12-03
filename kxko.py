@@ -2103,9 +2103,10 @@ class AIProvider:
                 else "phone response" if required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}
                 else "generation"
             )
+            gateway_task = "decision_eval" if provider == "openrouter_decision" else "complex_work"
             attempt_event_id = str(uuid.uuid4())
             record_ai_api_activity(stage, provider, selected_model, "started", {
-                "task": ("decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work") if provider in ("openrouter_assist", "openrouter_decision", "nvidia_dev_test") else None
+                "task": gateway_task if provider in ("openrouter_assist", "openrouter_decision") else None
             }, attempt_event_id)
             started = time.monotonic()
             try:
@@ -2187,7 +2188,7 @@ class AIProvider:
                                 "http_status": safe_attempt["status"],
                                 "elapsed_ms": safe_attempt["elapsed_ms"],
                                 "detail": safe_attempt["detail"],
-                                "task": ("decision_eval" if provider == "openrouter_decision" else "nvidia_dev_test" if provider == "nvidia_dev_test" else "complex_work"),
+                                "task": gateway_task,
                             })
                             print("AI API ATTEMPT FAILED:", json.dumps(safe_attempt, ensure_ascii=False))
                         for missing in gateway_error.get("missing_credentials", []):
