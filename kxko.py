@@ -4617,7 +4617,7 @@ def autonomous_cycle(run_deadline=None):
                 write_target = safe_path(action["path"])
                 if write_target.is_file():
                     print(
-                        "\\nFILE OPERATION RECOVERY: write_file -> read_file:",
+                        "\nFILE OPERATION RECOVERY: write_file -> read_file:",
                         action["path"],
                     )
                     action = {"type": "read_file", "path": action["path"]}
