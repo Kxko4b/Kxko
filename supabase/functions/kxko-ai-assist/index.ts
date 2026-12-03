@@ -111,7 +111,7 @@ async function modelsFor(
           .map((m: any) => m.id);
         if (free.length) {
           console.log("[KXKO_AI] openrouter_free_models_discovered", JSON.stringify({ count: free.length }));
-          return [...new Set(free)].slice(0, 24);
+          return [...new Set(free)];
         }
       }
     } catch (error) {
