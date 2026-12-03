@@ -1,0 +1,2 @@
+Harmless sync trigger.
+This file exists only to create a new commit and prompt the Windows sync manager to pull the latest main branch.
