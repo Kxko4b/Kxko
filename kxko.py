@@ -873,8 +873,11 @@ def owner_task_replaces_active_work(messages):
         return False
     body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
     new_task_patterns = (
-        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
+        # Explicit diagnostic/task prefixes are common in phone instructions.
+        r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
+        r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
+        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\s+(?:the|your|this|my|all|everything)\b",
         r"\b(?:i want you to|i need you to|your task is to)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
@@ -974,10 +977,12 @@ def owner_message_requires_action(messages):
     if any(re.search(pattern, body) for pattern in compound_task_patterns):
         return True
     task_patterns = (
-        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on)\b",
-        r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|remove|test|run|continue|finish|complete)\b",
+        r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
+        r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
+        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose)\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
         r"\b(?:continue|resume)\s+(?:modeling|modelling|working|building)\b",
         r"\b(?:continue|resume)\s+(?:to\s+)?(?:model|build|work)\b",
