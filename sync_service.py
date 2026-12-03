@@ -323,6 +323,7 @@ def _quarantine_secondary_path(repo: Path, name: str, reason: str) -> Path:
 
 def sync_secondary_repository(name: str, repo: Path, branch: str, url: str) -> bool:
     repo.parent.mkdir(parents=True, exist_ok=True)
+    logging.info("Ensuring workspace repository %s at %s (branch %s).", name, repo, branch)
 
     # A directory can exist without being a checkout (for example, if the
     # agent created placeholder files there). Preserve it, then clone the
@@ -591,7 +592,9 @@ def main() -> int:
     load_bridge_environment()
     logging.info("Kxko sync service started. Project: %s", ROOT)
     logging.info("Local upload: %s", "ENABLED (filtered)" if args.push_local else "disabled")
-    agent = start_agent() if args.manage_agent else None
+    # Sync every configured repository before starting Kxko so the first workspace
+    # listing already contains the connected owner repositories.
+    agent = None
     bridge = PhoneBridge()
     logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
     logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
@@ -599,12 +602,17 @@ def main() -> int:
     try:
         while True:
             updated = False
+            # Keep the primary Kxko repository and secondary workspace repositories
+            # independent: a failure syncing the main repo must never skip V2.
             try:
-                updated = sync_once(push_local=args.push_local)
-                # Pulls from either secondary repo also require one clean agent restart.
+                updated = sync_once(push_local=args.push_local) or updated
+            except Exception:
+                logging.exception("Primary Kxko repository sync failed; continuing with secondary repositories.")
+
+            try:
                 updated = sync_secondary_repositories() or updated
             except Exception:
-                logging.exception("Sync check failed; will retry.")
+                logging.exception("Secondary repository sync pass failed; will retry.")
             finally:
                 # Forward diagnostics even when GitHub fetch/sync fails.
                 # Flush handlers first so the latest manager output is readable.
