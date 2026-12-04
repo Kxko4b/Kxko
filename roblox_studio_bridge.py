@@ -107,6 +107,13 @@ class RobloxStudioBridge:
                         "port": bridge.port,
                     })
                     return
+                if path == "/v1/plugin/hello":
+                    if not self._authorized():
+                        self._reply(401, {"error": "unauthorized"})
+                        return
+                    bridge.plugin_last_seen = time.time()
+                    self._reply(200, {"ok": True, "plugin_connected": True})
+                    return
                 if path != "/v1/plugin/poll":
                     self._reply(404, {"error": "not_found"})
                     return
