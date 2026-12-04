@@ -3276,7 +3276,7 @@ def deduplicate_rail_builder_plugin_xml(xml_text):
     # Preserve every byte of the XML outside the CDATA payload. ElementTree is
     # used to validate structure, not to serialize/reformat Studio metadata.
     source_pattern = re.compile(
-        r'(<ProtectedString\\b(?=[^>]*\\bname=["\\']Source["\\'])[^>]*>)(.*?)(</ProtectedString>)',
+        r'(<ProtectedString\b(?=[^>]*\bname=["\']Source["\'])[^>]*>)(.*?)(</ProtectedString>)',
         re.DOTALL,
     )
     matches = list(source_pattern.finditer(xml_text))
@@ -3342,7 +3342,7 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         exact_source_path = "%LOCALAPPDATA%\\Roblox\\Plugins\\LocalScript.rbxmx"
         if (
             isinstance(cached_read, dict)
-            and str(cached_read.get("path", "")).replace("/", "\\\\").casefold()
+            and str(cached_read.get("path", "")).replace("/", "\\").casefold()
                 == exact_source_path.casefold()
             and isinstance(cached_read.get("content"), str)
             and not cached_read.get("truncated")
