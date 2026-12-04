@@ -5,11 +5,14 @@ from pathlib import Path
 from roblox_studio_installer import install_plugin
 
 
+PLUGIN_FILENAME = "RobloxStudioBridge.plugin.lua"
+
+
 class RobloxStudioInstallerTests(unittest.TestCase):
     def test_installs_missing_plugin(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "source.plugin.lua"
+            source = root / PLUGIN_FILENAME
             target_dir = root / "Plugins"
             source.write_text("-- Kxko bridge", encoding="utf-8")
 
@@ -20,7 +23,7 @@ class RobloxStudioInstallerTests(unittest.TestCase):
                 studio_running=False,
             )
 
-            target = target_dir / "KxkoBridge.plugin.lua"
+            target = target_dir / PLUGIN_FILENAME
             self.assertTrue(result["success"])
             self.assertEqual(result["status"], "installed")
             self.assertTrue(target.is_file())
@@ -30,10 +33,10 @@ class RobloxStudioInstallerTests(unittest.TestCase):
     def test_updates_existing_plugin_and_keeps_backup(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "source.plugin.lua"
+            source = root / PLUGIN_FILENAME
             target_dir = root / "Plugins"
             target_dir.mkdir()
-            target = target_dir / "KxkoBridge.plugin.lua"
+            target = target_dir / PLUGIN_FILENAME
             source.write_text("-- new bridge", encoding="utf-8")
             target.write_text("-- old bridge", encoding="utf-8")
 
@@ -54,10 +57,10 @@ class RobloxStudioInstallerTests(unittest.TestCase):
     def test_leaves_identical_plugin_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "source.plugin.lua"
+            source = root / PLUGIN_FILENAME
             target_dir = root / "Plugins"
             target_dir.mkdir()
-            target = target_dir / "KxkoBridge.plugin.lua"
+            target = target_dir / PLUGIN_FILENAME
             source.write_text("-- same bridge", encoding="utf-8")
             target.write_text("-- same bridge", encoding="utf-8")
 
