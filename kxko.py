@@ -5056,6 +5056,32 @@ def autonomous_cycle(run_deadline=None):
         # with this decision on the next iteration.
         pending_result = None
 
+    # Keep the one owner-approved Rail Builder XML read independently of
+    # the rolling event log. This cache is narrowly scoped to that exact file
+    # and is only populated when redaction leaves the source unchanged.
+    if previous_file_read is None:
+        try:
+            with database_connection() as con:
+                cache_row = con.execute(
+                    "SELECT value FROM agent_state WHERE key='rail_builder_plugin_source_cache'"
+                ).fetchone()
+            if cache_row:
+                cached = json.loads(cache_row[0])
+                cached_path = str(cached.get("path", "")).replace("/", "\\").casefold()
+                cached_content = cached.get("content")
+                if (
+                    cached_path.endswith("\\roblox\\plugins\\localscript.rbxmx")
+                    and isinstance(cached_content, str)
+                    and len(cached_content) <= MAX_FILE_SIZE
+                ):
+                    previous_file_read = {
+                        "path": cached.get("path", ""),
+                        "content": cached_content,
+                        "truncated": False,
+                    }
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+            pass
+
     if previous_decisions:
         try:
             latest_decision = json.loads(previous_decisions[0][0])
@@ -6070,6 +6096,31 @@ def autonomous_cycle(run_deadline=None):
         )
 
     print("\nRESULT:", result)
+
+    # Persist a successful read of only the exact diagnosed Rail Builder source
+    # so retries cannot lose it when the rolling operational history advances.
+    if kind == "read_file" and isinstance(result, str) and not action_result_failed(result):
+        try:
+            if is_roblox_plugin_read_target(action):
+                safe_cached_source = redact_sensitive(result)
+                if safe_cached_source == result and len(result) <= MAX_FILE_SIZE:
+                    with database_connection() as con:
+                        con.execute(
+                            "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (
+                                "rail_builder_plugin_source_cache",
+                                json.dumps({
+                                    "path": action.get("path", ""),
+                                    "content": result,
+                                    "updated_at": now(),
+                                }, ensure_ascii=False),
+                            ),
+                        )
+                    print("RAIL BUILDER SOURCE CACHE: saved exact approved XML read.")
+        except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+            print("RAIL BUILDER SOURCE CACHE: could not persist read:", str(error)[:180])
+
     remember("result", result)
 
     # Task acknowledgements are sent before work begins. If the model did not
