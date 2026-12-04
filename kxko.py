@@ -925,7 +925,17 @@ def recover_unactivated_replacement_task():
                 exists = con.execute(
                     "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
                 ).fetchone()
-            if not exists:
+                mode_row = con.execute(
+                    "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
+                ).fetchone()
+            # Older versions marked the owner's game switch as activated while
+            # preserving any Roblox goal, including the stale Rail Builder task.
+            # Replay that exact processed message once when the mode migration is absent.
+            game_mode_migration_needed = (
+                roblox_game_development_requested(candidate, [])
+                and (not mode_row or mode_row[0] != "game_development")
+            )
+            if not exists or game_mode_migration_needed:
                 return candidate
     return []
 
@@ -946,7 +956,17 @@ def activate_replacement_owner_task(messages):
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
-        if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
+        already_activated = con.execute(
+            "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
+        ).fetchone()
+        current_game_mode = con.execute(
+            "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
+        ).fetchone()
+        game_mode_migration_needed = (
+            roblox_game_development_requested(messages, [])
+            and (not current_game_mode or current_game_mode[0] != "game_development")
+        )
+        if already_activated and not game_mode_migration_needed:
             return False
 
         if preserve_roblox and roblox_game_development_requested(messages, []):
@@ -1024,7 +1044,8 @@ def activate_replacement_owner_task(messages):
             )
 
         con.execute(
-            "INSERT INTO agent_state(key, value) VALUES (?, ?)",
+            "INSERT INTO agent_state(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (state_key, timestamp)
         )
 
