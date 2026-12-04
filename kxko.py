@@ -3028,13 +3028,20 @@ def normalize_workspace_path(relative):
 
 
 def roblox_game_mode_active():
-    """Return whether the persisted owner task locks Kxko to live Roblox game work."""
+    """Return whether any persisted active Roblox task owns the current work scope."""
     try:
         with database_connection() as con:
-            row = con.execute(
+            mode = con.execute(
                 "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
             ).fetchone()
-        return bool(row and row[0] == "game_development")
+            active_goal = con.execute(
+                "SELECT 1 FROM goals WHERE status='active' "
+                "AND lower(description) LIKE '%roblox%' LIMIT 1"
+            ).fetchone()
+        return bool(
+            (mode and mode[0] == "game_development")
+            or active_goal
+        )
     except sqlite3.Error:
         # Fail closed for repository access if the scope state cannot be verified.
         return True
