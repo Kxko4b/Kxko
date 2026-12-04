@@ -305,11 +305,9 @@ def sync_once(push_local: bool = False) -> bool:
 
 
 
-# Secondary owner repositories live inside Kxko's workspace so its file tools can
-# read and edit them. Each repository keeps its own branch and Git history.
+# Only repositories explicitly retained by the owner are synced into the workspace.
+# V2 was permanently removed by the owner and must never be cloned or recreated.
 SECONDARY_REPOSITORIES = (
-    ("V2", ROOT / "workspace" / "repos" / "V2", "main",
-     "git@github.com:Kxko4b/V2.git"),
     ("Kxko-brief", ROOT / "workspace" / "repos" / "Kxko-brief", "master",
      "git@github.com:Kxko4b/Kxko-brief.git"),
 )
@@ -657,7 +655,7 @@ def main() -> int:
         while True:
             updated = False
             # Keep the primary Kxko repository and secondary workspace repositories
-            # independent: a failure syncing the main repo must never skip V2.
+            # independent: a failure syncing the main repo must never skip retained secondary repositories.
             try:
                 updated = sync_once(push_local=args.push_local) or updated
             except Exception:
