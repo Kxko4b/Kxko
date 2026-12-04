@@ -34,6 +34,7 @@ import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
 from roblox_studio_bridge import RobloxStudioBridge
+from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -4288,8 +4289,24 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         result = ROBLOX_BRIDGE.execute(
             action["operation"], arguments,
             timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
-            approved=approved_permission,
         )
+        # Every successful game-building/editing operation enters the visual QA
+        # loop. The observer only reports; the next reasoning cycle decides how
+        # to improve the scene, so screenshots never directly execute actions.
+        if result.get("success") is True and action["operation"] in {
+            "create_instance", "update_instance", "delete_instance", "write_script",
+        }:
+            print("ROBLOX VISUAL QA: capturing the existing Studio window...")
+            visual = inspect_roblox_studio(
+                endpoint=CONFIG.get("endpoint", "http://127.0.0.1:11434"),
+                timeout=min(120, max(10, int(budget.check_time()))) if budget else 90,
+                brief=str(action.get("summary", "")),
+            )
+            result["visual_inspection"] = visual
+            if visual.get("status") == "analysed":
+                print("ROBLOX VISUAL QA: analysed with", visual.get("model"))
+            else:
+                print("ROBLOX VISUAL QA unavailable:", visual.get("reason", "unknown"))
         return json.dumps(result, ensure_ascii=False)
 
     if kind == "inspect_blender_file":
