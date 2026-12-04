@@ -5117,13 +5117,11 @@ def autonomous_cycle(run_deadline=None):
             context["rejected_decision"] = decision
 
             if kind == "roblox_studio":
-                # Advance after a repeated Studio operation without spending
-                # another slow model call on the same request.
+                # Only passive connection/Explorer checks are safe repetition recovery.
+                # Never auto-repeat Output or playtest while the known plugin Lua error persists.
                 recovery_actions = [
                     {"type": "roblox_studio", "operation": "status", "arguments": "{}"},
                     {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"},
-                    {"type": "roblox_studio", "operation": "output", "arguments": "{}"},
-                    {"type": "roblox_studio", "operation": "playtest", "arguments": "{}"},
                 ]
                 recovery_action = next(
                     (
@@ -5138,14 +5136,27 @@ def autonomous_cycle(run_deadline=None):
                     action = recovery_action
                     decision["action"] = action
                     decision["summary"] = (
-                        "The previous Studio operation was already attempted. Advance to "
-                        "the next untried live-session inspection or verification operation."
+                        "The previous Studio operation was already attempted. Perform only "
+                        "the next untried passive connection or Explorer check; do not run "
+                        "Output or playtest until the plugin error is fixed."
                     )
                     kind = action["type"]
                     signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
                     failure_signature = action_failure_signature(action)
                     print("REPETITION RECOVERY: roblox_studio ->", action["operation"])
                     break
+
+                # Status and Explorer have already been attempted or failed. Stop this
+                # cycle cleanly instead of making up more Studio operations or spending
+                # five more model calls on the same unresolved plugin error.
+                waiting_detail = (
+                    "Roblox Studio is waiting for the existing plugin Lua error to be fixed. "
+                    "Passive status/Explorer checks are exhausted; Output and playtest are suppressed."
+                )
+                remember("roblox_studio_waiting", waiting_detail)
+                print("ROBLOX STUDIO WAITING:", waiting_detail)
+                sync_phone_outbox()
+                return True
 
             if kind == "list_files":
                 # The workspace inventory is already captured at the start of
