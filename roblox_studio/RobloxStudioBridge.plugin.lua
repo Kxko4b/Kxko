@@ -164,17 +164,32 @@ local function toColor3(value)
 end
 
 local ALLOWED_CLASSES = {
-    Part = true, MeshPart = true, Model = true, Folder = true,
-    SpawnLocation = true, Script = true, LocalScript = true, ModuleScript = true,
-    Attachment = true, ProximityPrompt = true, ClickDetector = true,
-    PointLight = true, SpotLight = true, SurfaceLight = true,
-    RemoteEvent = true, RemoteFunction = true, StringValue = true,
+    -- Geometry and model containers
+    Part = true, MeshPart = true, WedgePart = true, CornerWedgePart = true,
+    TrussPart = true, Seat = true, VehicleSeat = true, SpawnLocation = true,
+    Model = true, Folder = true, Configuration = true,
+    -- Scripts, values and interaction
+    Script = true, LocalScript = true, ModuleScript = true, StringValue = true,
     BoolValue = true, IntValue = true, NumberValue = true, Vector3Value = true,
-    Color3Value = true, Decal = true, Texture = true, SurfaceAppearance = true,
-    SpecialMesh = true, WeldConstraint = true, Motor6D = true, Sound = true,
-    Animation = true, ParticleEmitter = true, Beam = true, Trail = true,
-    BillboardGui = true, SurfaceGui = true, ScreenGui = true, TextLabel = true,
-    TextButton = true, UIListLayout = true, UICorner = true, UIStroke = true,
+    Vector2Value = true, CFrameValue = true, Color3Value = true, ObjectValue = true,
+    ProximityPrompt = true, ClickDetector = true, RemoteEvent = true, RemoteFunction = true,
+    -- Appearance and effects
+    Decal = true, Texture = true, SurfaceAppearance = true, SpecialMesh = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true, ParticleEmitter = true,
+    Beam = true, Trail = true, Sound = true, Animation = true,
+    -- Joints and physics
+    Attachment = true, WeldConstraint = true, Motor6D = true, HingeConstraint = true,
+    BallSocketConstraint = true, SpringConstraint = true, RopeConstraint = true,
+    RodConstraint = true, PrismaticConstraint = true, CylindricalConstraint = true,
+    UniversalConstraint = true, NoCollisionConstraint = true, AlignPosition = true,
+    AlignOrientation = true, VectorForce = true, LinearVelocity = true,
+    AngularVelocity = true, Torque = true,
+    -- UI
+    BillboardGui = true, SurfaceGui = true, ScreenGui = true, Frame = true,
+    ScrollingFrame = true, TextLabel = true, TextButton = true, TextBox = true,
+    ImageLabel = true, ImageButton = true, UIListLayout = true, UIGridLayout = true,
+    UIPageLayout = true, UIPadding = true, UIAspectRatioConstraint = true,
+    UIScale = true, UICorner = true, UIStroke = true, UIGradient = true,
 }
 local ALLOWED_PROPERTIES = {
     Name = true, Anchored = true, CanCollide = true, Transparency = true,
@@ -258,7 +273,9 @@ local function execute(command)
         return {success = true, path = target:GetFullName(), class_name = target.ClassName, source = source}
     elseif op == "create_instance" then
         local className = args.class_name
-        if not ALLOWED_CLASSES[className] then error("Instance class is not allowlisted") end
+        if type(className) ~= "string" or not ALLOWED_CLASSES[className] then
+            error("Instance class " .. tostring(className) .. " is not allowlisted. Use a supported Roblox class name.")
+        end
         local parent = resolvePath(args.parent_path or "game.Workspace")
         if not parent then error("Parent path not found") end
         local instance = Instance.new(className)
