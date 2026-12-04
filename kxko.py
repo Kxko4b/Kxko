@@ -5028,7 +5028,7 @@ def autonomous_cycle(run_deadline=None):
                 and not action_result_failed(pending_result[2])
             ):
                 recorded_kind = recorded_action.get("type")
-                recorded_path = str(recorded_action.get("path", "")).replace("/", "\\\\").casefold()
+                recorded_path = str(recorded_action.get("path", "")).replace("/", "\\").casefold()
                 if recorded_kind == "edit_file":
                     newer_successful_edits.add(recorded_path)
                 elif recorded_kind == "read_file" and recorded_path not in newer_successful_edits:
