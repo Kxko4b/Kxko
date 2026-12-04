@@ -33,6 +33,7 @@ import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
 from roblox_studio_bridge import RobloxStudioBridge
+from roblox_studio_installer import install_plugin
 from pathlib import Path
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
@@ -5566,6 +5567,14 @@ def main():
     print("Workspace:", WORKSPACE)
     print("Active goals:", sum(1 for g in get_goals() if g[2] == "active"))
     print("Projects:", len(get_projects()))
+    install_result = install_plugin()
+    print("ROBLOX STUDIO PLUGIN INSTALL:", install_result.get("status"), "-", install_result.get("message"))
+    if install_result.get("backup_path"):
+        print("ROBLOX STUDIO PLUGIN BACKUP:", install_result["backup_path"])
+    if install_result.get("restart_required"):
+        print("ROBLOX STUDIO: restart required to load the updated plugin.")
+    elif not install_result.get("success"):
+        print("ROBLOX STUDIO PLUGIN: automatic installation needs attention; see status above.")
     ROBLOX_BRIDGE.start()
     print("ROBLOX STUDIO BRIDGE: listening only on 127.0.0.1:8765")
     print("ROBLOX STUDIO PLUGIN TOKEN FILE:", ROBLOX_BRIDGE.token_path)
