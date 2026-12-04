@@ -2882,7 +2882,7 @@ def workspace_blend_filename_from_message(messages, workspace=None):
     return None
 
 
-def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_task_messages, projects, goals=None):
+def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_task_messages, projects, goals=None, context=None):
     """Keep the explicit Roblox task moving when a small model emits invalid or looping actions."""
     owner_text = " ".join(str(row[3]) for row in owner_task_messages if len(row) > 3).casefold()
     active_goal_text = " ".join(
@@ -2915,6 +2915,22 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
 
     if "roblox" not in owner_text and not persistent_roblox_goal:
         return action
+
+    # If the owner-approved XML source is already cached, bypass another model
+    # guess (including repeated read/status actions) and deterministically move
+    # straight to the one constrained repair action.
+    if persistent_roblox_goal and isinstance(context, dict):
+        repair_decision = owner_task_model_failure_fallback(
+            owner_task_messages, goals, context
+        )
+        if (
+            isinstance(repair_decision, dict)
+            and isinstance(repair_decision.get("action"), dict)
+            and repair_decision["action"].get("type") == "edit_file"
+        ):
+            decision["summary"] = repair_decision.get("summary", "Apply the verified Rail Builder duplicate removal.")
+            return repair_decision["action"]
+
     roblox_project_exists = any(
         isinstance(project, dict)
         and "roblox" in str(project.get("name", "")).casefold()
@@ -3347,6 +3363,20 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
             and isinstance(cached_read.get("content"), str)
             and not cached_read.get("truncated")
         ):
+            cached_source = cached_read["content"]
+            if cached_source.count("-- Kxko Rail Builder v3") == 1:
+                return {
+                    "goal": "Verify the Rail Builder plugin source repair",
+                    "summary": (
+                        "The exact installed Rail Builder source now contains one script copy. "
+                        "Move on to a live Studio status check; do not rewrite or reread it."
+                    ),
+                    "action": {
+                        "type": "roblox_studio",
+                        "operation": "status",
+                        "arguments": "{}",
+                    },
+                }
             try:
                 repaired_xml = deduplicate_rail_builder_plugin_xml(cached_read["content"])
                 return {
@@ -4977,6 +5007,7 @@ def autonomous_cycle(run_deadline=None):
     # ISO timestamps (not event IDs), so compare the timestamp strings. Do not
     # assume the newest decision was the read: later failures must not hide it.
     pending_result = None
+    newer_successful_edits = set()
     for item in operational_memory:
         if len(item) < 3:
             continue
@@ -4991,12 +5022,17 @@ def autonomous_cycle(run_deadline=None):
             recorded_action = recorded_decision.get("action", {})
             if (
                 isinstance(recorded_action, dict)
-                and recorded_action.get("type") == "read_file"
                 and pending_result is not None
                 and str(pending_result[0]) >= str(item[0])
+                and isinstance(pending_result[2], str)
+                and not action_result_failed(pending_result[2])
             ):
-                read_result = pending_result[2]
-                if isinstance(read_result, str) and not action_result_failed(read_result):
+                recorded_kind = recorded_action.get("type")
+                recorded_path = str(recorded_action.get("path", "")).replace("/", "\\\\").casefold()
+                if recorded_kind == "edit_file":
+                    newer_successful_edits.add(recorded_path)
+                elif recorded_kind == "read_file" and recorded_path not in newer_successful_edits:
+                    read_result = pending_result[2]
                     previous_file_read = {
                         "path": recorded_action.get("path", ""),
                         "content": read_result[:MAX_FILE_SIZE],
@@ -5331,7 +5367,7 @@ def autonomous_cycle(run_deadline=None):
         action = coerce_model_action(decision.get("action", {}))
 
         action = apply_owner_task_action_fallback(
-            action, decision, owner_task_active, owner_task_messages, projects, goals
+            action, decision, owner_task_active, owner_task_messages, projects, goals, context
         )
         if isinstance(decision, dict):
             decision["action"] = action
