@@ -883,6 +883,8 @@ def owner_task_replaces_active_work(messages):
         return False
     body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
     new_task_patterns = (
+        # Explicit PRIORITY: prefixes may be followed directly by an imperative.
+        r"^\s*priority\s*:\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         # Explicit diagnostic/task prefixes are common in phone instructions.
         r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
         r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
@@ -918,7 +920,7 @@ def recover_unactivated_replacement_task():
 
 
 def activate_replacement_owner_task(messages):
-    """Persist an explicit replacement task exactly once and pause unrelated active projects."""
+    """Persist a new owner task while retaining an existing matching Roblox project."""
     if not messages or not owner_message_requires_action(messages):
         return False
     message_id, _, _, body = messages[-1]
@@ -927,6 +929,8 @@ def activate_replacement_owner_task(messages):
 
     state_key = "replacement_owner_task:" + str(message_id)
     timestamp = now()
+    preserve_roblox = bool(re.search(r"\\broblox\\b", str(body or ""), re.IGNORECASE))
+    cleanup = "Skipped; preserving the live Roblox Studio session." if preserve_roblox else None
     with database_connection() as con:
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -934,24 +938,55 @@ def activate_replacement_owner_task(messages):
         if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
             return False
 
-        # Preserve old work for later, but remove it from the active queue.
-        con.execute(
-            "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
-            (timestamp,)
-        )
-        con.execute(
-            "UPDATE projects SET status='paused' WHERE status='active'"
-        )
-        con.execute(
-            "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-            (timestamp, timestamp, str(body).strip()[:2000])
-        )
+        if preserve_roblox:
+            # A Roblox repair instruction continues the existing Roblox work.
+            # Supersede unrelated goals/projects, but keep the Roblox goal and
+            # project tasks intact so the live place and integration are not orphaned.
+            existing_roblox_goal = con.execute(
+                "SELECT 1 FROM goals WHERE status='active' AND lower(description) LIKE '%roblox%' LIMIT 1"
+            ).fetchone()
+            con.execute(
+                "UPDATE goals SET status='superseded', updated=? "
+                "WHERE status='active' AND lower(description) NOT LIKE '%roblox%'",
+                (timestamp,)
+            )
+            con.execute(
+                "UPDATE projects SET status='paused' WHERE status='active' "
+                "AND lower(coalesce(name,'')) NOT LIKE '%roblox%' "
+                "AND lower(coalesce(description,'')) NOT LIKE '%roblox%'"
+            )
+            if not existing_roblox_goal:
+                con.execute(
+                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+                    (timestamp, timestamp, str(body).strip()[:2000])
+                )
+        else:
+            # A genuinely unrelated replacement pauses the previous work.
+            con.execute(
+                "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
+                (timestamp,)
+            )
+            con.execute(
+                "UPDATE projects SET status='paused' WHERE status='active'"
+            )
+            con.execute(
+                "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+                (timestamp, timestamp, str(body).strip()[:2000])
+            )
+
         con.execute(
             "INSERT INTO agent_state(key, value) VALUES (?, ?)",
             (state_key, timestamp)
         )
-    cleanup = application_manager.close_owned_applications()
-    print("OWNER TASK ACTIVATED: previous active work paused; replacement goal persisted; old Kxko-owned apps cleanup:", cleanup)
+
+    if not preserve_roblox:
+        cleanup = application_manager.close_owned_applications()
+    print(
+        "OWNER TASK ACTIVATED:",
+        "continuing existing Roblox work and preserving Studio" if preserve_roblox
+        else "previous active work paused; replacement goal persisted",
+        "app cleanup:", cleanup,
+    )
     return True
 
 
