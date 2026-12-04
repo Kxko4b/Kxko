@@ -4133,14 +4133,35 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
 
     if kind == "edit_file":
         path = safe_path(action["path"], approved_path)
-        if not path.is_relative_to(WORKSPACE.resolve()):
-            raise ValueError("Editing is restricted to files inside Kxko's workspace.")
+        in_workspace = path.is_relative_to(WORKSPACE.resolve())
+        approved_rail_builder_source = False
+        if not in_workspace:
+            # The only external edit exception is the exact Rail Builder XML
+            # named in Studio's stack trace, and only when this action's exact
+            # resolved path matches the one-time approved path.
+            try:
+                external_target = external_path_target(action)
+                approved_target = Path(approved_path).resolve() if approved_path else None
+                approved_rail_builder_source = (
+                    external_target is not None
+                    and external_target == path
+                    and approved_target == path
+                )
+            except (OSError, ValueError, PermissionError):
+                approved_rail_builder_source = False
+        if not in_workspace and not approved_rail_builder_source:
+            raise ValueError(
+                "Editing outside the workspace is restricted to the exact "
+                "owner-approved Rail Builder plugin source."
+            )
 
         editable_extensions = {
             ".html", ".htm", ".css", ".js", ".mjs", ".json",
-            ".md", ".txt", ".py", ".xml", ".svg", ".yml",
+            ".md", ".txt", ".py", ".xml", ".rbxmx", ".svg", ".yml",
             ".yaml", ".toml", ".ini", ".sql", ".csv",
         }
+        if path.suffix.casefold() == ".rbxmx" and not approved_rail_builder_source:
+            raise ValueError("RBXMX editing is limited to the exact owner-approved Rail Builder plugin source.")
         if path.suffix.casefold() not in editable_extensions:
             raise ValueError("This file type is not editable through edit_file.")
         if not path.is_file():
