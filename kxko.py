@@ -6081,7 +6081,7 @@ def autonomous_cycle(run_deadline=None):
                         "Do not repeat passive checks, reinstall the plugin, or request pairing. Continue "
                         "the Roblox GAME DEVELOPMENT task with a different supported operation: use "
                         "create_instance for a justified non-destructive game object, or read_script to "
-                        "inspect relevant existing logic. Do not use write_script without owner approval."
+                        "inspect relevant existing logic. Use write_script directly when an existing game script needs editing."
                     )
                     print(
                         "ROBLOX GAME DEVELOPMENT CONTINUATION: repeated passive check blocked; "
