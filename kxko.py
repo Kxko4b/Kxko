@@ -2392,6 +2392,13 @@ class AIProvider:
                 str(original_user_chars), "->", str(len(compact_user_json)), "characters"
             )
         prompt = (
+            (
+                "You are NVIDIA acting as Kxko's independent problem-solving escalation model. "
+                "Inspect the supplied error, logs, code and context carefully. Identify the likely "
+                "root cause, distinguish evidence from assumptions, and return a concrete, testable repair "
+                "in the required JSON schema. Do not claim to have executed or verified anything.\n"
+                if task == "problem_escalation" else ""
+            ) +
             "You are Kxko's reasoning provider. Follow the system instructions and return "
             "ONLY one valid JSON object matching this schema. Do not use markdown fences.\n"
             "Use the available reasoning budget fully: do not make the answer artificially brief. "
@@ -2492,6 +2499,7 @@ class AIProvider:
             "ollama_coder": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.coding_model),
             "ollama_decision": lambda system, user, budget, fields: self._call_ollama(system, user, budget, fields, self.decision_model),
             "openrouter_decision": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "decision_eval"),
+            "nvidia_escalation": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "problem_escalation"),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
@@ -2501,19 +2509,17 @@ class AIProvider:
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
             # Evaluations are lightweight and frequent. Keep them local so a
             # throttled gateway cannot generate repeated multi-provider retries.
-            order = ["ollama_decision"]
+            order = ["ollama_decision", "nvidia_escalation", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
             # Cloud first, then two local models. If every API fails, a local model
             # still gets the final opportunity to author the owner's actual reply.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
+            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
-            # Cloud first, then local decision model and the main local model.
-            # The main local model is the final authoring fallback for owner replies.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
+            # NVIDIA diagnoses a failed hosted route before local fallback.
+            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
         else:
-            # Keep the same cloud-first policy for routine and complex requests:
-            # the secured gateway cycles through configured API credentials before local fallback.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
+            # NVIDIA is called only if the primary hosted route fails.
+            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
         failures = []
         for provider in order:
             if provider in ("openrouter_assist", "openrouter_decision"):
@@ -2540,6 +2546,7 @@ class AIProvider:
                 self.decision_model if provider == "ollama_decision" else
                 self.coding_model if provider == "ollama_coder" else
                 self.model if provider == "ollama" else
+                "nvidia_problem_solver" if provider == "nvidia_escalation" else
                 "supabase_gateway" if provider in ("openrouter_assist", "openrouter_decision") else
                 self.openai_model if provider == "openai" else
                 self.anthropic_model if provider == "anthropic" else
@@ -2553,7 +2560,12 @@ class AIProvider:
                 else "phone response" if required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}
                 else "generation"
             )
-            gateway_task = "decision_eval" if provider == "openrouter_decision" else "complex_work"
+            gateway_task = (
+                "problem_escalation" if provider == "nvidia_escalation" else
+                "decision_eval" if provider == "openrouter_decision" else "complex_work"
+            )
+            if provider == "nvidia_escalation":
+                stage = "problem escalation"
             attempt_event_id = str(uuid.uuid4())
             record_ai_api_activity(stage, provider, selected_model, "started", {
                 "task": gateway_task if provider in ("openrouter_assist", "openrouter_decision") else None
@@ -2622,7 +2634,7 @@ class AIProvider:
                 })
                 # The Supabase gateway reports each server-side credential attempt.
                 # Surface only credential labels, provider, status and timing—never keys.
-                if provider in ("openrouter_assist", "openrouter_decision"):
+                if provider in ("openrouter_assist", "openrouter_decision", "nvidia_escalation"):
                     try:
                         body_start = raw_error.find("{")
                         gateway_error = json.loads(raw_error[body_start:]) if body_start >= 0 else {}
