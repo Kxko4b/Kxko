@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 MAX_BODY = 1_000_000
 ALLOWED_OPERATIONS = {
     "status", "explorer", "read_script", "create_instance",
-    "write_script", "output", "playtest",
+    "write_script", "update_instance", "delete_instance", "output", "playtest",
 }
 ALLOWED_CLASSES = {
     "Part", "MeshPart", "Model", "Folder", "SpawnLocation",
@@ -32,7 +32,7 @@ ALLOWED_PROPERTIES = {
     "Name", "Anchored", "CanCollide", "Transparency", "Material",
     "Size", "Position", "Color", "Orientation", "Shape",
     "CastShadow", "Reflectance", "Value", "Enabled", "Brightness",
-    "Range", "MaxActivationDistance", "ActionText", "ObjectText",
+    "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureID", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "Lifetime", "Rate", "Rotation", "RotSpeed", "LightEmission", "ZIndex", "Visible", "Active", "CFrame",
 }
 
 
@@ -183,11 +183,6 @@ class RobloxStudioBridge:
             raise ValueError("Roblox Studio arguments must be a JSON object.")
         if len(_json_bytes(arguments)) > MAX_BODY:
             raise ValueError("Roblox Studio request is too large.")
-        if operation == "write_script" and not approved:
-            return {
-                "success": False,
-                "error": "Updating an existing script requires explicit owner approval.",
-            }
         if operation == "create_instance":
             class_name = arguments.get("class_name")
             if class_name not in ALLOWED_CLASSES:
@@ -195,10 +190,16 @@ class RobloxStudioBridge:
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
                 raise ValueError("Instance properties contain unsupported fields.")
-        if operation in {"read_script", "write_script"}:
+        if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
             path = arguments.get("path")
             if not isinstance(path, str) or not path.startswith("game.") or len(path) > 300:
-                raise ValueError("Script path must be a bounded game-relative Explorer path.")
+                raise ValueError("Target path must be a bounded game-relative Explorer path.")
+            if operation == "delete_instance" and len(path.split(".")) < 3:
+                raise ValueError("Deleting a top-level service or the game root is not allowed.")
+        if operation == "update_instance":
+            properties = arguments.get("properties", {})
+            if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
+                raise ValueError("Instance properties contain unsupported fields.")
         self.start()
         command_id = secrets.token_hex(16)
         event = threading.Event()
