@@ -73,7 +73,7 @@ local help = Instance.new("TextLabel")
 help.Size = UDim2.new(1, -24, 0, 70)
 help.Position = UDim2.fromOffset(12, 136)
 help.BackgroundTransparency = 1
-help.Text = "Keep Roblox Studio open. The plugin communicates only with the local Kxko bridge at 127.0.0.1:8765. Existing-script edits require owner approval in Kxko."
+help.Text = "Keep Roblox Studio open. The plugin communicates only with the local Kxko bridge at 127.0.0.1:8765. Kxko can create and edit game objects and scripts in the active place."
 help.TextColor3 = Color3.fromRGB(170, 175, 185)
 help.Font = Enum.Font.Gotham
 help.TextSize = 11
@@ -169,7 +169,11 @@ local ALLOWED_CLASSES = {
     PointLight = true, SpotLight = true, SurfaceLight = true,
     RemoteEvent = true, RemoteFunction = true, StringValue = true,
     BoolValue = true, IntValue = true, NumberValue = true, Vector3Value = true,
-    Color3Value = true,
+    Color3Value = true, Decal = true, Texture = true, SurfaceAppearance = true,
+    SpecialMesh = true, WeldConstraint = true, Motor6D = true, Sound = true,
+    Animation = true, ParticleEmitter = true, Beam = true, Trail = true,
+    BillboardGui = true, SurfaceGui = true, ScreenGui = true, TextLabel = true,
+    TextButton = true, UIListLayout = true, UICorner = true, UIStroke = true,
 }
 local ALLOWED_PROPERTIES = {
     Name = true, Anchored = true, CanCollide = true, Transparency = true,
@@ -177,6 +181,13 @@ local ALLOWED_PROPERTIES = {
     Orientation = true, Shape = true, CastShadow = true, Reflectance = true,
     Value = true, Enabled = true, Brightness = true, Range = true,
     MaxActivationDistance = true, ActionText = true, ObjectText = true,
+    Texture = true, TextureId = true, MeshId = true, Text = true,
+    TextColor3 = true, TextSize = true, TextTransparency = true,
+    BackgroundTransparency = true, Image = true, ImageColor3 = true,
+    ImageTransparency = true, Volume = true, PlaybackSpeed = true,
+    Looped = true, SoundId = true, AnimationId = true,
+    StudsPerTileU = true, StudsPerTileV = true, LightEmission = true,
+    ZIndex = true, Visible = true, Active = true, Rotation = true,
 }
 
 local function applyProperties(instance, properties)
@@ -187,7 +198,7 @@ local function applyProperties(instance, properties)
         end
         if key == "Size" or key == "Position" then
             value = toVector3(value)
-        elseif key == "Color" then
+        elseif key == "Color" or key == "TextColor3" or key == "ImageColor3" then
             value = toColor3(value)
         elseif key == "Material" and type(value) == "string" then
             value = Enum.Material[value]
@@ -241,6 +252,19 @@ local function execute(command)
             instance.Source = args.source
         end
         return {success = true, path = instance:GetFullName(), class_name = instance.ClassName}
+    elseif op == "update_instance" then
+        local target = resolvePath(args.path)
+        if not target or target == game then error("Target instance not found or protected") end
+        applyProperties(target, args.properties or {})
+        return {success = true, path = target:GetFullName(), class_name = target.ClassName}
+    elseif op == "delete_instance" then
+        local target = resolvePath(args.path)
+        if not target or target == game or target.Parent == game then
+            error("Target not found; game root and top-level services are protected")
+        end
+        local oldPath = target:GetFullName()
+        target:Destroy()
+        return {success = true, deleted_path = oldPath}
     elseif op == "write_script" then
         local target = resolvePath(args.path)
         if not target or not (target:IsA("Script") or target:IsA("LocalScript") or target:IsA("ModuleScript")) then
