@@ -3356,10 +3356,11 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
     if installed_plugin_repair:
         cached_read = context.get("previous_file_read") if isinstance(context, dict) else None
         exact_source_path = "%LOCALAPPDATA%\\Roblox\\Plugins\\LocalScript.rbxmx"
+        cached_path = str(cached_read.get("path", "")).replace("/", "\\").casefold() if isinstance(cached_read, dict) else ""
+        exact_source_suffix = "\\roblox\\plugins\\localscript.rbxmx"
         if (
             isinstance(cached_read, dict)
-            and str(cached_read.get("path", "")).replace("/", "\\").casefold()
-                == exact_source_path.casefold()
+            and (cached_path == exact_source_path.casefold() or cached_path.endswith(exact_source_suffix))
             and isinstance(cached_read.get("content"), str)
             and not cached_read.get("truncated")
         ):
@@ -4952,22 +4953,7 @@ def autonomous_cycle(run_deadline=None):
             )
 
     memory = get_memory(30)
-    # Planner continuation state must not disappear merely because more than
-    # 30 events were recorded after a successful external-file read. Retrieve
-    # decision/result pairs independently of the short conversational window.
-    with database_connection() as con:
-        operational_rows = con.execute(
-            "SELECT time, category, content FROM events "
-            "WHERE category IN ('decision', 'result') ORDER BY id DESC LIMIT 500"
-        ).fetchall()
-    operational_memory = [
-        (
-            row[0],
-            row[1],
-            redact_sensitive(row[2]) if memory_settings()["redact_sensitive"] else row[2],
-        )
-        for row in operational_rows
-    ]
+    operational_memory = memory
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
     if any(
