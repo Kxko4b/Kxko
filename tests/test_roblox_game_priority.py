@@ -1,0 +1,177 @@
+import contextlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import kxko
+
+
+GAME_SWITCH = (
+    "CORRECTION — the active task is Roblox GAME DEVELOPMENT, not GitHub sync, "
+    "repository commits, Rail Builder repair, or updating the Studio bridge. "
+    "Do not commit or push anything. Continue in the already-open Studio session "
+    "and existing Place1. Focus on building the Roblox game."
+)
+
+
+class RobloxGamePriorityTests(unittest.TestCase):
+    def owner_message(self, body=GAME_SWITCH):
+        return [("owner-message", "conversation", "message", body)]
+
+    def stale_recovery_goal(self):
+        return [(
+            41,
+            "UPDATE: pull GitHub main and continue the Roblox Rail Builder plugin recovery task",
+            "active",
+        )]
+
+    def test_owner_correction_replaces_stale_recovery_goal(self):
+        messages = self.owner_message()
+        self.assertTrue(kxko.owner_message_requires_action(messages))
+        self.assertTrue(kxko.owner_task_replaces_active_work(messages))
+        self.assertTrue(kxko.roblox_game_development_requested(messages, self.stale_recovery_goal()))
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, self.stale_recovery_goal()))
+
+    def test_explicit_stop_rail_builder_and_resume_game_is_game_development(self):
+        messages = self.owner_message(
+            "Stop the GitHub synchronisation and Rail Builder recovery task for now. "
+            "Resume the Roblox game project in the existing Roblox Studio session. "
+            "Treat building the Roblox game as the highest-priority active goal."
+        )
+        self.assertTrue(kxko.owner_task_replaces_active_work(messages))
+        self.assertTrue(kxko.roblox_game_development_requested(messages, []))
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, self.stale_recovery_goal()))
+
+    def test_direct_rail_builder_repair_is_still_classified_as_plugin_repair(self):
+        messages = self.owner_message(
+            "Fix the duplicate Rail Builder toolbar button in the installed Roblox Studio plugin."
+        )
+        self.assertFalse(kxko.roblox_game_development_requested(messages, []))
+        self.assertTrue(kxko.roblox_plugin_repair_requested(messages, []))
+
+    def test_paused_plugin_mention_does_not_activate_plugin_repair(self):
+        messages = self.owner_message(
+            "Stop the Rail Builder plugin repair for now. Resume Roblox game development in Place1."
+        )
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, self.stale_recovery_goal()))
+        self.assertTrue(kxko.roblox_game_development_requested(messages, self.stale_recovery_goal()))
+
+    def test_deterministic_fallback_chooses_live_studio_explorer(self):
+        action = kxko.roblox_game_development_action(
+            self.owner_message(),
+            self.stale_recovery_goal(),
+            {"recent_actions": [], "recently_failed_actions": []},
+        )
+        self.assertEqual(action["type"], "roblox_studio")
+        self.assertEqual(action["operation"], "explorer")
+        arguments = json.loads(action["arguments"])
+        self.assertEqual(arguments["root_path"], "game.ServerScriptService")
+
+    def test_deterministic_fallback_reads_script_from_previous_explorer(self):
+        previous_explorer = {
+            "result": json.dumps({
+                "success": True,
+                "tree": {
+                    "path": "ServerScriptService",
+                    "class_name": "Folder",
+                    "children": [{
+                        "path": "ServerScriptService.PointController",
+                        "class_name": "Script",
+                        "children": [],
+                    }],
+                },
+            }),
+        }
+        action = kxko.roblox_game_development_action(
+            self.owner_message(),
+            self.stale_recovery_goal(),
+            {
+                "recent_actions": [],
+                "recently_failed_actions": [],
+                "previous_roblox_explorer": previous_explorer,
+            },
+        )
+        self.assertEqual(action["operation"], "read_script")
+        self.assertEqual(
+            json.loads(action["arguments"])["path"],
+            "game.ServerScriptService.PointController",
+        )
+
+    def test_repeated_fallback_explorer_uses_a_different_container(self):
+        first = {
+            "type": "roblox_studio",
+            "operation": "explorer",
+            "arguments": json.dumps({"root_path": "game.ServerScriptService", "max_depth": 5}, separators=(",", ":")),
+        }
+        action = kxko.roblox_game_development_action(
+            self.owner_message(),
+            self.stale_recovery_goal(),
+            {
+                "recent_actions": [json.dumps(first, sort_keys=True, ensure_ascii=False)],
+                "recently_failed_actions": [],
+            },
+        )
+        self.assertEqual(action["operation"], "explorer")
+        self.assertEqual(json.loads(action["arguments"])["root_path"], "game.ReplicatedStorage")
+
+    def test_activation_supersedes_stale_rail_builder_goal_and_preserves_studio(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            connection = sqlite3.connect(db_path)
+            connection.execute(
+                "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, updated TEXT, description TEXT, status TEXT)"
+            )
+            connection.execute(
+                "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, description TEXT, status TEXT)"
+            )
+            connection.execute(
+                "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+                ("old", "old", "UPDATE GitHub recovery and Roblox Rail Builder plugin repair",),
+            )
+            connection.execute(
+                "INSERT INTO projects(name, description, status) VALUES (?, ?, 'active')",
+                ("Rail Builder repair", "Fix duplicate Roblox plugin toolbar button"),
+            )
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                try:
+                    yield connection
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            messages = self.owner_message()
+            with patch.object(kxko, "database_connection", fake_database_connection), \
+                 patch.object(kxko, "now", return_value="new"), \
+                 patch.object(kxko.application_manager, "close_owned_applications") as close_apps:
+                self.assertTrue(kxko.activate_replacement_owner_task(messages))
+
+            goals = connection.execute(
+                "SELECT description, status FROM goals ORDER BY id"
+            ).fetchall()
+            projects = connection.execute(
+                "SELECT name, status FROM projects"
+            ).fetchall()
+            mode = connection.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
+            ).fetchone()
+            connection.close()
+
+        self.assertEqual(goals[0][1], "superseded")
+        self.assertEqual(goals[1], ("Roblox game development in existing Place1", "active"))
+        self.assertEqual(projects[0], ("Rail Builder repair", "paused"))
+        self.assertEqual(mode[0], "game_development")
+        close_apps.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
