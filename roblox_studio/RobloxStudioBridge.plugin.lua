@@ -383,6 +383,11 @@ startReconnectLoop = function(token)
             task.wait(5)
         end
         reconnectRunning = false
+        -- A disconnect can happen just as the first successful handshake is
+        -- finishing. Re-arm the retry loop rather than leaving Studio offline.
+        if not connected then
+            startReconnectLoop(token)
+        end
     end)
 end
 
