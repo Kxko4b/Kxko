@@ -5136,11 +5136,24 @@ def autonomous_cycle(run_deadline=None):
             sync_phone_outbox()
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
-    files = execute_action({"type": "list_files"}, budget=budget)
     goals_before_consolidation = get_goals()
+    active_roblox_scope = roblox_game_mode_active() or any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and goal[2] == "active"
+        and "roblox" in str(goal[1]).casefold()
+        for goal in goals_before_consolidation
+    )
+    if active_roblox_scope:
+        # Do not even inventory repository files while the owner has assigned
+        # Roblox work. The existing Studio session is the sole work surface.
+        files = []
+        print("WORKSPACE INVENTORY SKIPPED: active Roblox task is Studio-only.")
+    else:
+        files = execute_action({"type": "list_files"}, budget=budget)
+
     if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
         consolidate_website_projects()
-        consolidate_duplicate_v2_website_projects()
     else:
         print(
             "WEBSITE CONSOLIDATION SKIPPED:",
