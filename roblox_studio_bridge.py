@@ -1,0 +1,230 @@
+"""Authenticated localhost bridge between Kxko and the Roblox Studio plugin.
+
+The HTTP server binds only to 127.0.0.1. Studio commands are queued in-process;
+the plugin must poll and explicitly return each result. No eval/loadstring endpoint.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+MAX_BODY = 1_000_000
+ALLOWED_OPERATIONS = {
+    "status", "explorer", "read_script", "create_instance",
+    "write_script", "output", "playtest",
+}
+ALLOWED_CLASSES = {
+    "Part", "MeshPart", "Model", "Folder", "SpawnLocation",
+    "Script", "LocalScript", "ModuleScript", "Attachment",
+    "ProximityPrompt", "ClickDetector", "PointLight", "SpotLight",
+    "SurfaceLight", "RemoteEvent", "RemoteFunction", "StringValue",
+    "BoolValue", "IntValue", "NumberValue", "Vector3Value", "Color3Value",
+}
+ALLOWED_PROPERTIES = {
+    "Name", "Anchored", "CanCollide", "Transparency", "Material",
+    "Size", "Position", "Color", "Orientation", "Shape",
+    "CastShadow", "Reflectance", "Value", "Enabled", "Brightness",
+    "Range", "MaxActivationDistance", "ActionText", "ObjectText",
+}
+
+
+def _json_bytes(value):
+    return json.dumps(value, ensure_ascii=False).encode("utf-8")
+
+
+class RobloxStudioBridge:
+    def __init__(self, token_path: Path, host="127.0.0.1", port=8765):
+        if host != "127.0.0.1":
+            raise ValueError("Roblox bridge must bind to loopback only.")
+        self.host = host
+        self.port = int(port)
+        self.token_path = Path(token_path)
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        self.token = self._load_token()
+        self.commands = queue.Queue(maxsize=32)
+        self.pending = {}
+        self.lock = threading.RLock()
+        self.server = None
+        self.thread = None
+        self.plugin_last_seen = 0.0
+
+    def _load_token(self):
+        try:
+            token = self.token_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+        if len(token) < 40:
+            token = secrets.token_urlsafe(48)
+            self.token_path.write_text(token, encoding="utf-8")
+            try:
+                os.chmod(self.token_path, 0o600)
+            except OSError:
+                pass
+        return token
+
+    def start(self):
+        if self.server:
+            return self
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "KxkoRobloxBridge/1.0"
+
+            def log_message(self, *_args):
+                return
+
+            def _reply(self, status, payload=None):
+                body = b"" if payload is None else _json_bytes(payload)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def _authorized(self):
+                supplied = self.headers.get("X-Kxko-Token", "")
+                return secrets.compare_digest(supplied, bridge.token)
+
+            def do_GET(self):
+                path = urlparse(self.path).path
+                if path == "/health":
+                    self._reply(200, {
+                        "ok": True,
+                        "plugin_connected": time.time() - bridge.plugin_last_seen < 30,
+                        "plugin_last_seen": bridge.plugin_last_seen or None,
+                        "bind": bridge.host,
+                        "port": bridge.port,
+                    })
+                    return
+                if path != "/v1/plugin/poll":
+                    self._reply(404, {"error": "not_found"})
+                    return
+                if not self._authorized():
+                    self._reply(401, {"error": "unauthorized"})
+                    return
+                bridge.plugin_last_seen = time.time()
+                try:
+                    command = bridge.commands.get(timeout=15)
+                except queue.Empty:
+                    self._reply(204)
+                    return
+                self._reply(200, command)
+
+            def do_POST(self):
+                if urlparse(self.path).path != "/v1/plugin/result":
+                    self._reply(404, {"error": "not_found"})
+                    return
+                if not self._authorized():
+                    self._reply(401, {"error": "unauthorized"})
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if size < 2 or size > MAX_BODY:
+                        raise ValueError("invalid_body_size")
+                    data = json.loads(self.rfile.read(size).decode("utf-8"))
+                    command_id = data.get("id")
+                    if not isinstance(command_id, str) or len(command_id) > 80:
+                        raise ValueError("invalid_command_id")
+                    with bridge.lock:
+                        item = bridge.pending.get(command_id)
+                        if item is None:
+                            self._reply(404, {"error": "unknown_command"})
+                            return
+                        item["result"] = data.get("result")
+                        item["event"].set()
+                    bridge.plugin_last_seen = time.time()
+                    self._reply(200, {"ok": True})
+                except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                    self._reply(400, {"error": str(error)[:160]})
+
+        self.server = ThreadingHTTPServer((self.host, self.port), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            name="kxko-roblox-studio-bridge",
+            daemon=True,
+        )
+        self.thread.start()
+        return self
+
+    def health(self):
+        self.start()
+        connected = time.time() - self.plugin_last_seen < 30
+        return {
+            "ok": True,
+            "plugin_connected": connected,
+            "plugin_last_seen": self.plugin_last_seen or None,
+            "url": f"http://{self.host}:{self.port}",
+            "token_file": str(self.token_path),
+        }
+
+    def execute(self, operation, arguments, timeout=35, approved=False):
+        if operation not in ALLOWED_OPERATIONS:
+            raise ValueError("Unsupported Roblox Studio operation.")
+        if not isinstance(arguments, dict):
+            raise ValueError("Roblox Studio arguments must be a JSON object.")
+        if len(_json_bytes(arguments)) > MAX_BODY:
+            raise ValueError("Roblox Studio request is too large.")
+        if operation == "write_script" and not approved:
+            return {
+                "success": False,
+                "error": "Updating an existing script requires explicit owner approval.",
+            }
+        if operation == "create_instance":
+            class_name = arguments.get("class_name")
+            if class_name not in ALLOWED_CLASSES:
+                raise ValueError("Instance class is not allowlisted.")
+            properties = arguments.get("properties", {})
+            if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
+                raise ValueError("Instance properties contain unsupported fields.")
+        if operation in {"read_script", "write_script"}:
+            path = arguments.get("path")
+            if not isinstance(path, str) or not path.startswith("game.") or len(path) > 300:
+                raise ValueError("Script path must be a bounded game-relative Explorer path.")
+        self.start()
+        command_id = secrets.token_hex(16)
+        event = threading.Event()
+        pending = {"event": event, "result": None}
+        with self.lock:
+            self.pending[command_id] = pending
+        command = {
+            "id": command_id,
+            "operation": operation,
+            "arguments": arguments,
+        }
+        try:
+            self.commands.put(command, timeout=2)
+        except queue.Full:
+            with self.lock:
+                self.pending.pop(command_id, None)
+            return {"success": False, "error": "Studio command queue is full."}
+        if not event.wait(max(1, min(int(timeout), 90))):
+            with self.lock:
+                self.pending.pop(command_id, None)
+            return {
+                "success": False,
+                "error": "Timed out waiting for the Roblox Studio plugin. Confirm the plugin is installed, connected, and Studio is open.",
+                "command_id": command_id,
+            }
+        with self.lock:
+            self.pending.pop(command_id, None)
+        return pending["result"] if isinstance(pending["result"], dict) else {
+            "success": False, "error": "Plugin returned an invalid result."
+        }
+
+    def close(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+            self.thread = None
