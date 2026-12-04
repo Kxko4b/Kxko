@@ -904,9 +904,6 @@ def owner_task_replaces_active_work(messages):
         r"\b(?:stop|pause|suspend)\s+(?:the\s+)?(?:github\s+sync(?:hronisation|ization)?|rail\s+builder(?:\s+recovery)?|plugin\s+repair|repository\s+recovery)\b.{0,240}\b(?:resume|continue|instead|game\s+development|highest[- ]priority)\b",
         r"\bactive\s+task\s+is\s+roblox\b.{0,240}\bnot\b",
 
-        r"\b(?:stop|pause|suspend)\s+(?:the\s+)?(?:github\s+sync(?:hronisation|ization)?|rail\s+builder(?:\s+recovery)?|plugin\s+repair|repository\s+recovery)\b.{0,240}\b(?:resume|continue|instead|game\s+development|highest[- ]priority)\b",
-        r"\bactive\s+task\s+is\s+roblox\b.{0,240}\bnot\b",
-
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
 
@@ -5804,11 +5801,7 @@ def autonomous_cycle(run_deadline=None):
             and "roblox" in roblox_scope_text
             and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
         )
-        if roblox_game_scope and kind in {
-            "read_file", "write_file", "edit_file", "list_files", "list_external_files",
-            "browser_search", "browser_open", "create_project_plan",
-            "update_project_task", "register_project", "update_project",
-        }:
+        if roblox_game_scope and kind != "roblox_studio":
             fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
             if fallback_action is None:
                 fallback_action = {
