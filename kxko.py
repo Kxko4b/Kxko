@@ -4866,7 +4866,7 @@ def autonomous_cycle(run_deadline=None):
         }:
             normalized_target = str(action.get("path", "")).replace("\\", "/").casefold().lstrip("./")
             allowed_plugin_source = (
-                normalized_target.startswith("roblox_studio/")
+                (normalized_target.startswith("roblox_studio/") or "/roblox_studio/" in normalized_target)
                 or normalized_target.endswith("/roblox_studio_bridge.py")
                 or normalized_target.endswith("/roblox_studio_installer.py")
                 or normalized_target.endswith("/kxko.py")
