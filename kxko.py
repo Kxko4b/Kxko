@@ -83,7 +83,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "provider_order": ["ollama"],
         "timeout_seconds": 45,
-        "local_timeout_seconds": 240,
+        "local_timeout_seconds": 60,
         "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
         "openrouter_assist_model": "openrouter/free",
@@ -166,10 +166,11 @@ def load_config(path=None):
         raise ValueError("ai_fallback must be a JSON object.")
     fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
     config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
-    # The previous 120-second default is too short for cold starts on this
-    # low-power local machine; migrate that default while preserving custom values.
-    if ai_fallback.get("local_timeout_seconds") == 120:
-        config["ai_fallback"]["local_timeout_seconds"] = 240
+    # Local decision calls must be bounded; the gateway is the primary provider
+    # and a local timeout should not stall an autonomous cycle for minutes.
+    # Migrate the previous built-in 120/240-second defaults to 60 seconds.
+    if ai_fallback.get("local_timeout_seconds") in (120, 240):
+        config["ai_fallback"]["local_timeout_seconds"] = 60
     # Migrate the previous built-in provider orders to the new secured OpenRouter
     # proxy. Explicitly customised orders remain untouched.
     if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
@@ -1996,7 +1997,7 @@ class AIProvider:
         # Structured decision calls get one inference only. Retrying the same
         # multi-second prompt locally caused 30-120 second stalls and repeated actions.
         attempt_limit = 1 if structured_decision else 2
-        output_limit = min(self.max_tokens, 768 if structured_decision else self.max_tokens)
+        output_limit = min(self.max_tokens, 256 if structured_decision else self.max_tokens)
         for attempt in range(attempt_limit):
             timeout = self._timeout(budget, "ollama")
             payload = {
