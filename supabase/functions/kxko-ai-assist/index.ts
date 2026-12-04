@@ -311,9 +311,17 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
   }
 }
 
-function isDailyQuotaError(detail: string): boolean {
+function quotaKind(detail: string): "rpd" | "token" | "rpm" | "unknown" {
   const normalized = detail.toLowerCase();
-  return /daily.{0,30}(token|request|quota|limit)|(?:token|request|quota|limit).{0,30}daily|tokens per day|requests per day|rpd|tpd|daily allowance|per-day quota/.test(normalized);
+  if (/\brpd\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
+  if (/\btpm\b|\btpd\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
+  if (/\brpm\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
+  return "unknown";
+}
+
+function isDailyQuotaError(detail: string): boolean {
+  return quotaKind(detail) === "rpd" ||
+    /daily.{0,30}(token|quota|limit)|(?:token|quota|limit).{0,30}daily|tokens per day|tpd|daily allowance|per-day quota/i.test(detail);
 }
 
 function safeDetail(value: unknown, key: string): string {
@@ -725,7 +733,7 @@ async function attemptProviderModelsInParallel(
         if ([401, 403, 429].includes(response.status)) {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
-            model, status: response.status, daily_quota: isDailyQuotaError(raw),
+            model, status: response.status, daily_quota: isDailyQuotaError(raw), quota_kind: quotaKind(raw),
             remaining_models_skipped: Math.max(0, candidates.length - candidates.indexOf(model) - 1),
             reason: response.status === 429 ? "Credential rate limit or quota exhausted" : "Credential authentication or permission failure",
           }));
@@ -1015,7 +1023,7 @@ Deno.serve(async (req) => {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
             model, status: response.status,
-            daily_quota: isDailyQuotaError(rawDetail),
+            daily_quota: isDailyQuotaError(rawDetail), quota_kind: quotaKind(rawDetail),
           }));
           break;
         }
