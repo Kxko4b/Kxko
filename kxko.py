@@ -2451,8 +2451,9 @@ class AIProvider:
         if not self.fallback_enabled:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
-            # One cloud-gateway evaluation, then one lightweight local evaluator.
-            order = ["openrouter_decision", "ollama_decision"]
+            # Evaluations are lightweight and frequent. Keep them local so a
+            # throttled gateway cannot generate repeated multi-provider retries.
+            order = ["ollama_decision"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
             # Prefer the hosted gateway; only use one local fallback if it is unavailable.
             order = ["openrouter_assist", "ollama_decision"]
@@ -2547,7 +2548,10 @@ class AIProvider:
                         raw_error, re.IGNORECASE
                     ))
                     if quota_failure or transient_failure:
-                        cooldown_seconds = 30 if quota_failure else 15
+                        # Rate limits are usually account/provider-pool wide.
+                        # A short cooldown caused the same exhausted gateway to be
+                        # retried every cycle; back off substantially instead.
+                        cooldown_seconds = 600 if quota_failure else 120
                         self.gateway_cooldown_until = max(
                             self.gateway_cooldown_until,
                             time.monotonic() + cooldown_seconds
