@@ -233,8 +233,8 @@ class RobloxStudioBridge:
                 evidence = {}
         except (OSError, ValueError):
             evidence = {}
-        place_id = result.get("place_id") or evidence.get("place_id")
-        if operation == "status" and result.get("place_id"):
+        place_id = result.get("place_id") if result.get("place_id") is not None else evidence.get("place_id")
+        if operation == "status" and result.get("place_id") is not None:
             if evidence.get("place_id") != result.get("place_id"):
                 evidence = {"place_id": result.get("place_id"), "operations": {}}
         if operation == "playtest" and result.get("is_playing") is not True:
@@ -256,7 +256,7 @@ class RobloxStudioBridge:
             operations = evidence.get("operations", {})
             place_id = evidence.get("place_id")
             required = {"status", "explorer", "create_instance", "playtest"}
-            if not place_id or not required.issubset(operations):
+            if place_id is None or not required.issubset(operations):
                 return False
             now = time.time()
             return all(
