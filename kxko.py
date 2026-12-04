@@ -1036,6 +1036,24 @@ def owner_message_requires_action(messages):
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
 
+def should_consolidate_website_projects(owner_task_messages, goals):
+    """Do not let legacy V2 discovery reactivate while Roblox is the owner's active task."""
+    active_roblox_goal = any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and goal[2] == "active"
+        and "roblox" in str(goal[1]).casefold()
+        for goal in (goals or [])
+    )
+    incoming_roblox_task = False
+    if owner_task_messages and owner_message_requires_action(owner_task_messages):
+        incoming_text = " ".join(
+            str(row[3]) for row in owner_task_messages if len(row) > 3
+        ).casefold()
+        incoming_roblox_task = "roblox" in incoming_text
+    return not (active_roblox_goal or incoming_roblox_task)
+
+
 def direct_calculation_reply(message):
     """Answer simple one-operation arithmetic questions without depending on an AI provider."""
     if not isinstance(message, str):
@@ -4643,8 +4661,15 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     files = execute_action({"type": "list_files"}, budget=budget)
-    consolidate_website_projects()
-    consolidate_duplicate_v2_website_projects()
+    goals_before_consolidation = get_goals()
+    if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
+        consolidate_website_projects()
+        consolidate_duplicate_v2_website_projects()
+    else:
+        print(
+            "WEBSITE CONSOLIDATION SKIPPED:",
+            "an active Roblox task takes priority; V2 must not be reactivated."
+        )
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.
