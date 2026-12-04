@@ -32,6 +32,7 @@ from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT,
 import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
+from roblox_studio_bridge import RobloxStudioBridge
 from pathlib import Path
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
@@ -2703,6 +2704,7 @@ ACTION_FIELDS = {
     "inspect_blender_file": {"path"},
     "add_blender_objects_to_file": {"path", "objects"},
     "list_blender_projects": set(),
+    "roblox_studio": {"operation", "arguments"},
 }
 
 
@@ -3289,6 +3291,7 @@ def project_work_instruction(focus_items):
         "creating new files with write_file and updating existing text files with edit_file. "
         "Use read_file to inspect source, then edit_file to replace its complete content; "
         "write_file is only for new paths and never overwrites existing files. "
+        "For Roblox Studio work, use the roblox_studio action against the live Studio session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, output, playtest, and owner-approved write_script. Check status before edits, inspect the exact Explorer path, then create/modify objects in Studio and verify Output/playtest. Existing-script replacement requires owner approval. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
@@ -3538,6 +3541,9 @@ def upload_kxko_artifact(render_file, title="Kxko render", description=""):
         return {"success": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
 
+ROBLOX_BRIDGE = RobloxStudioBridge(ROOT / "memory" / "roblox_studio_token.txt")
+
+
 def execute_action(action, budget=None, approved_path=None, progress_callback=None, approved_permission=False, internal=False):
     if budget is not None:
         budget.check_time()
@@ -3547,6 +3553,20 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             raise ValueError("Malformed internal screenshot request.")
     else:
         validate_action(action)
+
+    if kind == "roblox_studio":
+        try:
+            arguments = json.loads(action["arguments"])
+        except (TypeError, ValueError) as error:
+            raise ValueError("Roblox Studio arguments must be valid JSON.") from error
+        if not isinstance(arguments, dict):
+            raise ValueError("Roblox Studio arguments must decode to a JSON object.")
+        result = ROBLOX_BRIDGE.execute(
+            action["operation"], arguments,
+            timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
+            approved=approved_permission,
+        )
+        return json.dumps(result, ensure_ascii=False)
 
     if kind == "inspect_blender_file":
         result = blender_tools.inspect_existing_file(
@@ -5399,6 +5419,9 @@ def main():
     print("Workspace:", WORKSPACE)
     print("Active goals:", sum(1 for g in get_goals() if g[2] == "active"))
     print("Projects:", len(get_projects()))
+    ROBLOX_BRIDGE.start()
+    print("ROBLOX STUDIO BRIDGE: listening only on 127.0.0.1:8765")
+    print("ROBLOX STUDIO PLUGIN TOKEN FILE:", ROBLOX_BRIDGE.token_path)
 
     if args.cycles < 0:
         raise ValueError("--cycles cannot be negative")
