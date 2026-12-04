@@ -2780,6 +2780,26 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         return action
     if action_type == "open_application" and "roblox" in str(action.get("name", "")).casefold():
         return action
+
+    # Once a Roblox project exists, project-plan/task bookkeeping is not
+    # implementation progress. The small local decision model was repeatedly
+    # emitting update_project_task and malformed create_project_plan actions,
+    # exhausting the cycle without touching Studio. Route those choices to the
+    # live Studio bridge instead of allowing another duplicate plan/task update.
+    if roblox_project_exists and action_type in {
+        "create_project_plan", "update_project_task", "update_project",
+        "register_project",
+    }:
+        decision["summary"] = (
+            "Stop repeating Roblox project bookkeeping. Inspect the live Roblox "
+            "Studio place through the authenticated bridge and continue implementation."
+        )
+        return {
+            "type": "roblox_studio",
+            "operation": "explorer",
+            "arguments": "{}",
+        }
+
     if action_type == "create_project_plan" and not roblox_project_exists:
         return action
 
