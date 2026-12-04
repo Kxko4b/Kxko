@@ -226,6 +226,16 @@ class RobloxStudioBridge:
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
                 raise ValueError("Instance properties contain unsupported fields.")
+            if class_name in {"Script", "LocalScript", "ModuleScript"}:
+                if "source" not in arguments and isinstance(properties.get("Source"), str):
+                    arguments["source"] = properties.pop("Source")
+                if not isinstance(arguments.get("source"), str):
+                    raise ValueError(
+                        "Creating a Roblox script requires the complete script text in arguments.source. "
+                        "No empty script was created. Inspect the live Explorer and existing game structure first."
+                    )
+                if len(arguments["source"].encode("utf-8")) > 50000:
+                    raise ValueError("New script source must be no larger than 50 KB.")
         if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
             path = arguments.get("path")
             # Models sometimes omit the conventional "game." prefix. Accept
