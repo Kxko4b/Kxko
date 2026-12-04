@@ -211,18 +211,54 @@ async function permissionRequest(b: any) {
   if (!hash || !action || typeof action !== "object" || Array.isArray(action)) {
     return { error: "action object and action_hash are required" };
   }
+
   const summary = text(b.summary, 500) || "Kxko requests one-time permission";
   const reason = text(b.reason, 1000);
   const filter = encodeURIComponent(JSON.stringify({ hash }));
+  const nowFilter = encodeURIComponent(new Date().toISOString());
+
+  // A one-time approval remains authoritative for this exact action until it
+  // expires. Do not create a fresh prompt each time the agent re-plans the same
+  // operation after consuming the approved request.
   const existing = await rest("GET", "kxko_permission_requests",
-    "?select=id&owner_id=eq." + OWNER_ID + "&status=eq.pending&expires_at=gt." +
-    encodeURIComponent(new Date().toISOString()) + "&action=cs." + filter + "&limit=1");
-  if (existing?.length) return { created: false, already_pending: true };
+    "?select=id,status&owner_id=eq." + OWNER_ID +
+    "&status=in.(pending,approved)&expires_at=gt." + nowFilter +
+    "&action=cs." + filter + "&order=requested_at.desc&limit=20");
+
+  const pending = (existing ?? []).find((row: any) => row.status === "pending");
+  if (pending) {
+    console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
+      action_hash: hash, status: "pending", request_id: pending.id,
+    }));
+    return { created: false, already_pending: true, request_id: pending.id };
+  }
+
+  const approved = (existing ?? []).filter((row: any) => row.status === "approved");
+  if (approved.length) {
+    const ids = approved.map((row: any) => row.id).filter(isUuid);
+    const audits = ids.length
+      ? await rest("GET", "kxko_permission_audit",
+          "?select=request_id&owner_id=eq." + OWNER_ID +
+          "&actor=eq.kxko&request_id=in.(" + ids.join(",") + ")")
+      : [];
+    const consumed = new Set((audits ?? []).map((row: any) => row.request_id));
+    const unclaimed = approved.find((row: any) => !consumed.has(row.id));
+    const existingRequest = unclaimed ?? approved[0];
+    const state = unclaimed ? "already_approved" : "already_consumed";
+    console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
+      action_hash: hash, status: state, request_id: existingRequest.id,
+    }));
+    return { created: false, [state]: true, request_id: existingRequest.id };
+  }
+
   await rest("POST", "kxko_permission_requests", "", {
     owner_id: OWNER_ID, summary, reason,
     action: { action, hash },
   }, "return=minimal");
-  await pushKxkoNotification("Kxko needs your permission", (summary + (reason ? "\\n" + reason : "")).slice(0, 500));
+  await pushKxkoNotification(
+    "Kxko needs your permission",
+    (summary + (reason ? "\\n" + reason : "")).slice(0, 500)
+  );
   return { created: true };
 }
 
