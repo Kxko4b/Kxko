@@ -4,6 +4,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 import kxko
 from roblox_studio_bridge import RobloxStudioBridge
@@ -57,7 +58,8 @@ class RobloxStudioBridgeTests(unittest.TestCase):
     def test_existing_script_write_is_allowed_without_extra_approval(self):
         # The Studio plugin is the authenticated, loopback-only execution boundary.
         # The active Roblox development goal itself is the owner's authorisation.
-        result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
+        with patch("threading.Event.wait", return_value=True):
+            result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
         self.assertNotIn("owner approval", result.get("error", ""))
 
     def test_instance_edit_and_delete_are_supported(self):
