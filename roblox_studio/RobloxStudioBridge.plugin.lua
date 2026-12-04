@@ -302,28 +302,69 @@ local function pollLoop(token)
     end
 end
 
-connectButton.MouseButton1Click:Connect(function()
-    local token = tokenBox.Text:gsub("%s+", "")
+local pollRunning = false
+local reconnectRunning = false
+
+local function connectWithToken(token)
+    token = tostring(token or ""):gsub("%s+", "")
     if #token < 40 then
         statusLabel.Text = "Token is missing or invalid"
-        return
-    end
-    plugin:SetSetting("KxkoBridgeToken", token)
-    connected = false
-    local ok, response = pcall(request, "GET", "/health", token)
-    -- /health is intentionally public on loopback; a successful response proves
-    -- Studio can reach the local bridge before authenticated polling starts.
-    if not ok or not response.Success then
-        statusLabel.Text = "Cannot reach 127.0.0.1:8765"
         statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
-        return
+        return false
     end
+
+    plugin:SetSetting("KxkoBridgeToken", token)
+    local ok, response = pcall(request, "GET", "/health", token)
+    -- /health is intentionally public on loopback; it proves Studio can reach
+    -- the local bridge before authenticated polling starts.
+    if not ok or not response.Success then
+        statusLabel.Text = "Bridge unavailable · reconnecting automatically"
+        statusLabel.TextColor3 = Color3.fromRGB(235, 170, 100)
+        return false
+    end
+
     connected = true
     statusLabel.Text = "Connected · waiting for Kxko commands"
     statusLabel.TextColor3 = Color3.fromRGB(130, 220, 150)
-    task.spawn(pollLoop, token)
+    if not pollRunning then
+        pollRunning = true
+        task.spawn(function()
+            pollLoop(token)
+            pollRunning = false
+        end)
+    end
+    return true
+end
+
+local function startReconnectLoop(token)
+    if reconnectRunning or connected then return end
+    reconnectRunning = true
+    task.spawn(function()
+        -- Retry quietly while Studio and Kxko start in either order.
+        while not connected do
+            if connectWithToken(token) then break end
+            task.wait(5)
+        end
+        reconnectRunning = false
+    end)
+end
+
+connectButton.MouseButton1Click:Connect(function()
+    local token = tokenBox.Text:gsub("%s+", "")
+    if not connectWithToken(token) then
+        startReconnectLoop(token)
+    end
 end)
 
 OPEN_BUTTON.Click:Connect(function()
     widget.Enabled = not widget.Enabled
 end)
+
+-- Once the owner has paired this plugin once, reconnect automatically on
+-- every future Studio launch and retry if the local bridge starts a little later.
+local savedToken = plugin:GetSetting("KxkoBridgeToken")
+if type(savedToken) == "string" and #savedToken >= 40 then
+    tokenBox.Text = savedToken
+    statusLabel.Text = "Saved token found · connecting to local Kxko bridge"
+    startReconnectLoop(savedToken)
+end
