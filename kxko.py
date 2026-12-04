@@ -1685,13 +1685,26 @@ def roblox_action_evaluation(action, result):
             payload.get("error", "The bridge returned no successful result.")
             if isinstance(payload, dict) else str(result)
         )
-        return {
-            "assessment": "The Roblox Studio operation did not succeed: " + str(detail)[:220],
-            "usefulness": "low",
-            "next_direction": (
+        detail_text = str(detail)
+        if "Script not found at the requested Explorer path" in detail_text:
+            next_direction = (
+                "The requested script path does not exist in the game Explorer. Do NOT retry "
+                "write_script, invent a path, or target RobloxStudioBridge.plugin.lua / any plugin "
+                "container. First run explorer on game.ServerScriptService, game.ReplicatedStorage, "
+                "and game.StarterPlayer. Only read or edit a Script/LocalScript/ModuleScript whose "
+                "exact full game-relative path appears in that returned Explorer tree. If no suitable "
+                "game script exists, choose a small justified create_instance operation instead."
+            )
+        else:
+            next_direction = (
                 "Diagnose this exact operation error. Do not assume plugin pairing is missing "
-                "unless the bridge explicitly reports that the plugin is disconnected."
-            ),
+                "unless the bridge explicitly reports that the plugin is disconnected. Do not repeat "
+                "the failed operation unchanged."
+            )
+        return {
+            "assessment": "The Roblox Studio operation did not succeed: " + detail_text[:220],
+            "usefulness": "low",
+            "next_direction": next_direction,
         }
 
     operation = str(action.get("operation", "Studio operation"))
@@ -4065,6 +4078,22 @@ def validate_action(action):
     if kind == "roblox_studio":
         if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
             raise ValueError("Unsupported Roblox Studio operation.")
+        if action["operation"] in {"read_script", "write_script", "update_instance", "delete_instance"}:
+            try:
+                roblox_args = json.loads(action.get("arguments", "{}"))
+            except (TypeError, ValueError):
+                roblox_args = {}
+            target_path = str(roblox_args.get("path", ""))
+            path_segments = [part.casefold() for part in target_path.split(".")]
+            if any(
+                segment.endswith(".plugin.lua")
+                or segment in {"plugins", "plugin", "user_robloxstudiobridge"}
+                for segment in path_segments
+            ):
+                raise ValueError(
+                    "Roblox game-development actions cannot target Studio plugin files or plugin containers. "
+                    "Use exact paths from the live game Explorer, beginning with game."
+                )
     if kind == "external_interaction":
         if action["kind"] not in {"create_account", "contact_person"}:
             raise ValueError("External interaction kind must be create_account or contact_person.")
@@ -5556,7 +5585,12 @@ def autonomous_cycle(run_deadline=None):
                 "Only use action types listed in AVAILABLE ACTIONS. There is no create_roblox_game or "
                 "create_robolex_game action. For Roblox work, use the authenticated roblox_studio bridge "
                 "against the live Studio session. Start with status, then inspect Explorer and continue "
-                "with concrete supported Studio operations. A successful status or Explorer result proves "
+                "with concrete supported Studio operations. For read_script/write_script, use ONLY exact "
+                "game-relative paths returned by the current Explorer tree; never invent script paths or "
+                "target the Studio bridge/plugin itself. If a script path fails, stop retrying it and inspect "
+                "the actual game Explorer before choosing another operation. Do not invent player movement "
+                "mechanics or create a random script just to appear productive. "
+                "A successful status or Explorer result proves "
                 "the live bridge operation worked; never call a successful JSON-string result a failure or "
                 "recommend installer/pairing after success. After Explorer, do not repeat passive checks: "
                 "make a concrete game change with create_instance/update_instance, or inspect and edit a "
