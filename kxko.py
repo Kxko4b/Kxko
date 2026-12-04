@@ -2776,19 +2776,20 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
             "reason": "to research Roblox game design and begin building the owner's requested game",
         }
 
+    if action_type == "roblox_studio":
+        return action
+    if action_type == "open_application" and "roblox" in str(action.get("name", "")).casefold():
+        return action
+    if action_type == "create_project_plan" and not roblox_project_exists:
+        return action
+
     stale_or_looping_action = action_type in {
         "create_robx_game", "create_robolex_game",
         "create_blender_scene", "add_blender_objects",
         "list_blender_projects", "browser_search",
-    } or (
-        action_type == "open_application"
-        and (
-            "roblox" in str(action.get("name", "")).casefold()
-            or "blender" in str(action.get("name", "")).casefold()
-        )
-    )
+    }
 
-    if not stale_or_looping_action:
+    if not stale_or_looping_action and action_type not in {"observe_desktop", "get_active_window"}:
         return action
 
     if not roblox_project_exists:
@@ -2815,9 +2816,13 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         }
 
     decision["summary"] = (
-        "Inspect Roblox Studio and continue building the active Roblox game instead of repeating setup or stale Blender work."
+        "Use the authenticated Roblox Studio bridge against the live place. Start by checking the plugin connection and current place metadata; do not substitute desktop screenshots or standalone files."
     )
-    return {"type": "observe_desktop"}
+    return {
+        "type": "roblox_studio",
+        "operation": "status",
+        "arguments": "{}",
+    }
 
 
 
