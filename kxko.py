@@ -2755,7 +2755,7 @@ def external_path_target(action):
             raise PermissionError("External directory listing is limited to the local Roblox data folder.")
         if not target.exists() or not target.is_dir():
             raise FileNotFoundError("The requested Roblox plugin directory does not exist.")
-        if action.get("pattern") not in ("*.rbxmx", "*.rbxm", "*.lua"):
+        if action.get("pattern") not in ("*.rbxmx", "*.rbxm", "*.rbxm*", "*.lua"):
             raise ValueError("Roblox plugin listing supports only .rbxmx, .rbxm, or .lua files.")
         return target
 
@@ -4161,7 +4161,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if not path.is_dir():
             return "Directory does not exist."
         pattern = action["pattern"]
-        if pattern not in ("*.rbxmx", "*.rbxm", "*.lua"):
+        if pattern not in ("*.rbxmx", "*.rbxm", "*.rbxm*", "*.lua"):
             raise ValueError("Unsupported Roblox plugin file pattern.")
         # Search only plugin package/source filenames. Never read or return file contents.
         # Resolve every hit and keep it inside the approved Roblox data directory.
@@ -4444,7 +4444,7 @@ AVAILABLE ACTIONS (use exact JSON fields):
 - preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then request one-time owner approval for that exact URL before using browser_open; no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
-- list_external_files: {"type":"list_external_files","path":"%LOCALAPPDATA%\\Roblox","pattern":"*.rbxmx"} (READ-ONLY; recursively lists matching plugin filenames and relative paths only, never file contents. This is limited to %LOCALAPPDATA%\\Roblox and always requires one-time owner approval. Supported patterns: *.rbxmx, *.rbxm, *.lua. Use it only to locate the installed Roblox plugin involved in the current repair. After locating the exact plugin file, request a separate one-time approval to read that exact file with read_file.)
+- list_external_files: {"type":"list_external_files","path":"%LOCALAPPDATA%\\Roblox","pattern":"*.rbxmx"} (READ-ONLY; recursively lists matching plugin filenames and relative paths only, never file contents. This is limited to %LOCALAPPDATA%\\Roblox and always requires one-time owner approval. Supported patterns: *.rbxmx, *.rbxm, *.rbxm*, *.lua. Use it only to locate the installed Roblox plugin involved in the current repair. After locating the exact plugin file, request a separate one-time approval to read that exact file with read_file.)
 - list_files: {"type":"list_files"}
 - diary: {"type":"diary","content":"A concise entry about meaningful work, learning, and next direction."}
 - create_goal: {"type":"create_goal","description":"..."}
