@@ -88,6 +88,37 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bridge.execute("execute_code", {})
 
+    def test_roblox_action_accepts_object_arguments_and_normalizes_to_json(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "create_instance",
+            "arguments": {
+                "class_name": "Part",
+                "name": "TestPart",
+                "parent_path": "game.Workspace",
+            },
+        }
+        kxko.validate_action(action)
+        self.assertIsInstance(action["arguments"], str)
+        self.assertEqual(json.loads(action["arguments"])["class_name"], "Part")
+
+    def test_roblox_script_source_is_moved_out_of_properties(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "create_instance",
+            "arguments": {
+                "class_name": "Script",
+                "name": "TestScript",
+                "parent_path": "game.ServerScriptService",
+                "properties": {"Source": "print('hello')"},
+            },
+        }
+        kxko.validate_action(action)
+        arguments = json.loads(action["arguments"])
+        properties = arguments.pop("properties")
+        self.assertEqual(properties, {})
+        self.assertEqual(arguments["source"], "print('hello')")
+
     def test_common_building_classes_are_allowlisted(self):
         for class_name in (
             "Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart",
