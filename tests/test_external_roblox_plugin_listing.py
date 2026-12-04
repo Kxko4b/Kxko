@@ -9,7 +9,7 @@ import kxko
 
 
 class ExternalRobloxPluginListingTests(unittest.TestCase):
-    def test_listing_is_read_only_scoped_and_non_recursive(self):
+    def test_listing_is_read_only_scoped_and_recursive(self):
         with tempfile.TemporaryDirectory() as temp:
             roblox_root = Path(temp) / "Roblox"
             installed = roblox_root / "123456" / "InstalledPlugins"
@@ -21,41 +21,41 @@ class ExternalRobloxPluginListingTests(unittest.TestCase):
 
             with patch.dict(os.environ, {"LOCALAPPDATA": temp}):
                 root_action = {
-                "type": "list_external_files",
-                "path": str(roblox_root),
-                "pattern": "*.rbxm",
-            }
-            resolved = kxko.external_path_target(root_action)
-            self.assertEqual(resolved, roblox_root.resolve())
+                    "type": "list_external_files",
+                    "path": str(roblox_root),
+                    "pattern": "*.rbxm",
+                }
+                resolved = kxko.external_path_target(root_action)
+                self.assertEqual(resolved, roblox_root.resolve())
 
-            root_result = json.loads(
-                kxko.execute_action(root_action, approved_path=str(resolved))
-            )
-            self.assertEqual(len(root_result["entries"]), 1)
-            self.assertEqual(
-                root_result["entries"][0]["relative_path"],
-                str(Path("123456") / "InstalledPlugins" / "10366079803" / "Plugin.rbxm"),
-            )
-            self.assertTrue(root_result["recursive"])
-
-            plugin_action = {
-                "type": "list_external_files",
-                "path": str(plugin_dir),
-                "pattern": "*.rbxm",
-            }
-            approved_dir = kxko.external_path_target(plugin_action)
-            plugin_result = json.loads(
-                kxko.execute_action(
-                    plugin_action,
-                    approved_path=str(approved_dir),
+                root_result = json.loads(
+                    kxko.execute_action(root_action, approved_path=str(resolved))
                 )
-            )
-            self.assertEqual(
-                [item["name"] for item in plugin_result["entries"]],
-                ["Plugin.rbxm"],
-            )
-            self.assertEqual(plugin_result["entries"][0]["relative_path"], "Plugin.rbxm")
-            self.assertEqual(plugin_result["entries"][0]["size_bytes"], 7)
+                self.assertEqual(len(root_result["entries"]), 1)
+                self.assertEqual(
+                    root_result["entries"][0]["relative_path"],
+                    str(Path("123456") / "InstalledPlugins" / "10366079803" / "Plugin.rbxm"),
+                )
+                self.assertTrue(root_result["recursive"])
+
+                plugin_action = {
+                    "type": "list_external_files",
+                    "path": str(plugin_dir),
+                    "pattern": "*.rbxm",
+                }
+                approved_dir = kxko.external_path_target(plugin_action)
+                plugin_result = json.loads(
+                    kxko.execute_action(
+                        plugin_action,
+                        approved_path=str(approved_dir),
+                    )
+                )
+                self.assertEqual(
+                    [item["name"] for item in plugin_result["entries"]],
+                    ["Plugin.rbxm"],
+                )
+                self.assertEqual(plugin_result["entries"][0]["relative_path"], "Plugin.rbxm")
+                self.assertEqual(plugin_result["entries"][0]["size_bytes"], 7)
 
     def test_listing_rejects_paths_outside_roblox_data_folder(self):
         with tempfile.TemporaryDirectory() as temp:
