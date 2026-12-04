@@ -146,6 +146,16 @@ def close_owned_applications(except_name=None):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     for pid_text, metadata in list(registry.items()):
         app_name = metadata.get("name", "") if isinstance(metadata, dict) else ""
+        # Roblox Studio is the owner's live development workspace. Even if
+        # Kxko originally launched that process, never close it as part of
+        # switching between auxiliary applications or cleaning up owned apps.
+        if _compact(app_name) in {"robloxstudio", "robloxstudiobeta"}:
+            skipped.append({
+                "process_id": pid_text,
+                "name": app_name or "Roblox Studio",
+                "reason": "Protected live Roblox Studio session",
+            })
+            continue
         if except_name and _compact(app_name) == _compact(except_name):
             continue
         try:
