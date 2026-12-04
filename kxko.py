@@ -4998,12 +4998,16 @@ def autonomous_cycle(run_deadline=None):
         # already-approved file read is still recoverable after many retries.
         operational_events = con.execute(
             "SELECT id, category, content FROM events "
-            "WHERE category IN ('decision', 'result') ORDER BY id DESC LIMIT 200"
+            "WHERE category IN ('decision', 'result') ORDER BY id DESC LIMIT 500"
         ).fetchall()
 
     if memory_settings()["redact_sensitive"]:
         previous_decisions = [(redact_sensitive(row[0]),) for row in previous_decisions]
         previous_evaluations = [(redact_sensitive(row[0]),) for row in previous_evaluations]
+        operational_events = [
+            (row[0], row[1], redact_sensitive(row[2]))
+            for row in operational_events
+        ]
 
     recent_actions = []
     failed_actions = get_recent_failed_actions()
