@@ -5148,7 +5148,7 @@ MESSAGES: You may proactively message the owner through phone_reply even when th
 
 Respect privacy and the exact one-time approval rules above. Do not use the owner’s accounts or reveal the owner’s personal information. You may otherwise use the computer and apps to pursue useful work, while respecting the stop flag, technical safeguards, laws, age limits, and service terms. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
-Return JSON with goal, summary, action. phone_reply/phone_question/phone_thought/phone_notification may be null.
+Return JSON with goal, summary, action. For an owner work message, phone_reply is required and must be your own specific response; otherwise it is optional. phone_question, phone_thought, and phone_notification are optional.
 """
 
 
