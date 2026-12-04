@@ -2698,7 +2698,8 @@ def safe_path(relative, approved_path=None):
     if not isinstance(relative, str) or not relative.strip():
         raise ValueError("A non-empty workspace-relative path is required.")
 
-    candidate = normalize_workspace_path(relative)
+    expanded = os.path.expandvars(relative)
+    candidate = normalize_workspace_path(expanded)
     target = (candidate if candidate.is_absolute() else WORKSPACE / candidate).resolve()
     workspace = WORKSPACE.resolve()
 
@@ -2728,19 +2729,37 @@ def safe_path(relative, approved_path=None):
 
 
 def external_path_target(action):
-    """Return the resolved outside-workspace target for file actions, if any."""
-    if not isinstance(action, dict) or action.get("type") not in ("read_file", "write_file"):
+    """Resolve external file targets; directory listing is read-only and Roblox-scoped."""
+    if not isinstance(action, dict):
+        return None
+    kind = action.get("type")
+    if kind not in ("read_file", "write_file", "list_external_files"):
         return None
     raw_path = action.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
-    target = normalize_workspace_path(raw_path)
+    expanded = os.path.expandvars(raw_path)
+    target = normalize_workspace_path(expanded)
     target = (target if target.is_absolute() else WORKSPACE / target).resolve()
     workspace = WORKSPACE.resolve()
     if target == workspace or target.is_relative_to(workspace):
         return None
+
+    if kind == "list_external_files":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            raise ValueError("LOCALAPPDATA is not available; cannot locate the Roblox plugin directory.")
+        roblox_root = (Path(local_app_data) / "Roblox").resolve()
+        if target != roblox_root and not target.is_relative_to(roblox_root):
+            raise PermissionError("External directory listing is limited to the local Roblox data folder.")
+        if not target.exists() or not target.is_dir():
+            raise FileNotFoundError("The requested Roblox plugin directory does not exist.")
+        if action.get("pattern") not in ("*.rbxmx", "*.rbxm", "*.lua"):
+            raise ValueError("Roblox plugin listing supports only .rbxmx, .rbxm, or .lua files.")
+        return target
+
     # Even an approved path cannot replace an existing file.
-    if action.get("type") == "write_file" and target.exists():
+    if kind == "write_file" and target.exists():
         raise FileExistsError("Existing files cannot be overwritten, including with approval.")
     return target
 
@@ -2752,6 +2771,7 @@ ACTION_FIELDS = {
     "edit_file": {"path", "content"},
     "preview_website": set(),
     "read_file": {"path"},
+    "list_external_files": {"path", "pattern"},
     "list_files": set(),
     "diary": {"content"},
     "create_goal": {"description"},
@@ -3471,6 +3491,7 @@ def validate_action(action):
 
     string_limits = {
         "path": 500,
+        "pattern": 40,
         "content": MAX_FILE_SIZE,
         "description": 2000,
         "name": 200,
@@ -4127,6 +4148,36 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             return "File exceeds reading limit."
 
         return path.read_text(encoding="utf-8")
+
+    if kind == "list_external_files":
+        path = safe_path(action["path"], approved_path)
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            raise ValueError("LOCALAPPDATA is not available.")
+        roblox_root = (Path(local_app_data) / "Roblox").resolve()
+        if path != roblox_root and not path.is_relative_to(roblox_root):
+            raise PermissionError("Listing is limited to the Roblox local data folder.")
+        if not path.is_dir():
+            return "Directory does not exist."
+        pattern = action["pattern"]
+        entries = []
+        for child in sorted(path.iterdir(), key=lambda item: item.name.casefold()):
+            if child.is_dir():
+                entries.append({"name": child.name, "kind": "directory"})
+            elif child.is_file() and child.match(pattern):
+                entries.append({
+                    "name": child.name,
+                    "kind": "file",
+                    "size_bytes": child.stat().st_size,
+                })
+            if len(entries) >= 200:
+                break
+        return json.dumps({
+            "directory": str(path),
+            "pattern": pattern,
+            "entries": entries,
+            "truncated": len(entries) >= 200,
+        }, ensure_ascii=False)
 
     if kind == "list_files":
         workspace = WORKSPACE.resolve()
