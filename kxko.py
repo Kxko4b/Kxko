@@ -3395,7 +3395,9 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
             except (ValueError, TypeError) as error:
                 print("RAIL BUILDER SOURCE REPAIR BLOCKED:", str(error)[:300])
 
-        listing_patterns = ("*.rbxm*", "*.lua")
+        # Match the exact pattern already used for the approved filename-only
+    # listing; "*.rbxm*" is not equivalent to "*.rbxmx" in the persisted key.
+    listing_patterns = ("*.rbxmx", "*.rbxm*", "*.lua")
         listings = {}
         try:
             with database_connection() as con:
@@ -4950,10 +4952,22 @@ def autonomous_cycle(run_deadline=None):
             )
 
     memory = get_memory(30)
-    # Keep a separate operational snapshot before owner-task filtering removes
-    # planner events. Successful action results are execution state, not
-    # conversational history, and must remain available to continuation logic.
-    operational_memory = memory
+    # Planner continuation state must not disappear merely because more than
+    # 30 events were recorded after a successful external-file read. Retrieve
+    # decision/result pairs independently of the short conversational window.
+    with database_connection() as con:
+        operational_rows = con.execute(
+            "SELECT time, category, content FROM events "
+            "WHERE category IN ('decision', 'result') ORDER BY id DESC LIMIT 500"
+        ).fetchall()
+    operational_memory = [
+        (
+            row[0],
+            row[1],
+            redact_sensitive(row[2]) if memory_settings()["redact_sensitive"] else row[2],
+        )
+        for row in operational_rows
+    ]
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
     if any(
@@ -5294,6 +5308,36 @@ def autonomous_cycle(run_deadline=None):
 
     signature = None
     action_attempt_limit = budget.limits["max_action_attempts_per_cycle"]
+
+    # An installed Rail Builder source repair is a deterministic, already
+    # diagnosed file task. Do not let a successful-but-irrelevant model answer
+    # send the agent back to passive Studio status/Explorer checks.
+    rail_builder_task_text = " ".join(
+        [str(row[3]) for row in owner_task_messages if len(row) > 3]
+        + [str(goal[1]) for goal in goals if isinstance(goal, (list, tuple)) and len(goal) > 1]
+    ).casefold()
+    rail_builder_repair = (
+        "roblox" in rail_builder_task_text
+        and "rail builder" in rail_builder_task_text
+        and (
+            "localscript.rbxmx" in rail_builder_task_text
+            or "duplicate" in rail_builder_task_text
+            or "toolbar" in rail_builder_task_text
+        )
+    )
+    rail_builder_decision = (
+        owner_task_model_failure_fallback(owner_task_messages, goals, context)
+        if rail_builder_repair else None
+    )
+    if (
+        isinstance(rail_builder_decision, dict)
+        and isinstance(rail_builder_decision.get("action"), dict)
+        and rail_builder_decision["action"].get("type") == "edit_file"
+    ):
+        action_attempt_limit = 1
+        print("RAIL BUILDER REPAIR OVERRIDE: using cached approved source; bypassing model selection.")
+    else:
+        rail_builder_decision = None
     active_roblox_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
@@ -5308,12 +5352,17 @@ def autonomous_cycle(run_deadline=None):
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
-            decision = AI.generate_json(
-            SYSTEM,
-            context,
-            budget=budget,
-            required_fields=("goal", "summary", "action")
-        )
+            if rail_builder_decision is not None:
+                decision = rail_builder_decision
+                rail_builder_decision = None
+                print("DETERMINISTIC RAIL BUILDER ACTION:", decision.get("action", {}).get("type"))
+            else:
+                decision = AI.generate_json(
+                    SYSTEM,
+                    context,
+                    budget=budget,
+                    required_fields=("goal", "summary", "action")
+                )
         except BudgetExceeded as error:
             remember("budget_exhausted", str(error))
             print("\nCYCLE STOPPED:", error)
