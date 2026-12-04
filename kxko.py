@@ -5916,6 +5916,11 @@ def autonomous_cycle(run_deadline=None):
             str(previous_evaluations[0][0])
             if previous_evaluations else ""
         ).casefold()
+        # Remember when deterministic safety checks replace a model's
+        # unverified script request with the required live Explorer recovery.
+        # That recovery must be allowed through duplicate-action filtering
+        # when an earlier Explorer result was not recoverable from event history.
+        roblox_explorer_recovery_forced = False
         script_recovery_required = (
             roblox_game_scope
             and any(marker in latest_eval_text for marker in (
@@ -5936,6 +5941,7 @@ def autonomous_cycle(run_deadline=None):
                 "Mandatory recovery: inspect the existing Place1 Explorer hierarchy before any further script work."
             )
             kind = "roblox_studio"
+            roblox_explorer_recovery_forced = True
             print("ROBLOX RECOVERY GUARD: forcing Explorer inspection after script/path failure.")
 
         # Deterministic Studio preflight: script paths must be present in the
@@ -5974,6 +5980,7 @@ def autonomous_cycle(run_deadline=None):
                         "Preflight blocked an unverified script path; inspect the live Explorer hierarchy first."
                     )
                     kind = "roblox_studio"
+                    roblox_explorer_recovery_forced = True
                     print("ROBLOX SCRIPT PREFLIGHT: blocked unverified path; forcing Explorer.")
                 elif studio_operation == "write_script":
                     cached_read = context.get("previous_roblox_script_read")
@@ -6257,7 +6264,9 @@ def autonomous_cycle(run_deadline=None):
             )
             continue
 
-        if signature in recent_actions:
+        if signature in recent_actions and not (
+            kind == "roblox_studio" and roblox_explorer_recovery_forced
+        ):
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
 
