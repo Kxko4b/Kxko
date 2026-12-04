@@ -138,6 +138,12 @@ class RobloxGamePriorityTests(unittest.TestCase):
                 "INSERT INTO projects(name, description, status) VALUES (?, ?, 'active')",
                 ("Rail Builder repair", "Fix duplicate Roblox plugin toolbar button"),
             )
+            # Simulate the old agent having marked this owner message as handled
+            # while leaving its stale Roblox recovery goal active.
+            connection.execute(
+                "INSERT INTO agent_state(key, value) VALUES (?, ?)",
+                ("replacement_owner_task:owner-message", "old-version-activation"),
+            )
             connection.commit()
 
             @contextlib.contextmanager
@@ -154,6 +160,8 @@ class RobloxGamePriorityTests(unittest.TestCase):
                  patch.object(kxko, "now", return_value="new"), \
                  patch.object(kxko.application_manager, "close_owned_applications") as close_apps:
                 self.assertTrue(kxko.activate_replacement_owner_task(messages))
+                # Once the game mode is written, activation remains idempotent.
+                self.assertFalse(kxko.activate_replacement_owner_task(messages))
 
             goals = connection.execute(
                 "SELECT description, status FROM goals ORDER BY id"
