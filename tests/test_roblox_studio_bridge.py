@@ -1,0 +1,62 @@
+import json
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from roblox_studio_bridge import RobloxStudioBridge
+
+
+class RobloxStudioBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.bridge = RobloxStudioBridge(Path(self.temp.name) / "token.txt", port=0)
+        self.bridge.start()
+        self.port = self.bridge.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+
+    def tearDown(self):
+        self.bridge.close()
+        self.temp.cleanup()
+
+    def test_token_is_generated_and_persisted(self):
+        self.assertGreaterEqual(len(self.bridge.token), 40)
+        self.assertEqual(self.bridge.token_path.read_text(encoding="utf-8"), self.bridge.token)
+
+    def test_health_is_loopback_status_only(self):
+        with urllib.request.urlopen(self.base + "/health", timeout=2) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["plugin_connected"])
+
+    def test_plugin_poll_requires_token(self):
+        request = urllib.request.Request(self.base + "/v1/plugin/poll")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(caught.exception.code, 401)
+
+    def test_existing_script_write_requires_owner_approval(self):
+        result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
+        self.assertFalse(result["success"])
+        self.assertIn("owner approval", result["error"])
+
+    def test_invalid_operation_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.bridge.execute("execute_code", {})
+
+    def test_instance_class_is_allowlisted(self):
+        with self.assertRaises(ValueError):
+            self.bridge.execute("create_instance", {"class_name": "HttpService", "name": "Bad", "parent_path": "game"})
+
+    def test_authenticated_plugin_poll_returns_empty_timeout(self):
+        request = urllib.request.Request(
+            self.base + "/v1/plugin/poll",
+            headers={"X-Kxko-Token": self.bridge.token},
+        )
+        with urllib.request.urlopen(request, timeout=18) as response:
+            self.assertEqual(response.status, 204)
+
+
+if __name__ == "__main__":
+    unittest.main()
