@@ -6432,42 +6432,19 @@ def autonomous_cycle(run_deadline=None):
             "No valid, non-repeating action within the configured action-attempt limit."
         )
 
-        # Close out owner requests after the final failed attempt.
+        # Never send an empty or fabricated owner reply. If no model-authored
+        # reply exists, leave the inbound request pending for a later retry.
         if phone_messages:
             source_message_id = str(phone_messages[-1][0])
             conversation_id = str(phone_messages[-1][1])
+            generated_failure_reply = decision.get("phone_reply")
+            has_generated_reply = (
+                isinstance(generated_failure_reply, str)
+                and bool(generated_failure_reply.strip())
+            )
 
             if phone_enabled():
-                failure_id = str(uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    "kxko-owner-failure:" + source_message_id
-                ))
-
-                queue_phone_command(
-                    "message",
-                    {
-                        "id": failure_id,
-                        "conversation_id": conversation_id,
-                        "body": redact_sensitive(
-                            str(decision.get("phone_reply", ""))
-                        )[:4000],
-                        "message_type": "message",
-                    },
-                    event_id="message:owner-failure:" + source_message_id,
-                )
-
-                queue_phone_notification(
-                    "problem",
-                    "Kxko needs attention",
-                    "I couldn't produce a valid action after repeated attempts. No action was executed.",
-                    "owner-action-failed:" + source_message_id,
-                )
-
-                flush_phone_outbox(limit=5)
-
-            generated_failure_reply = decision.get("phone_reply")
-            if isinstance(generated_failure_reply, str) and generated_failure_reply.strip():
-                if phone_enabled():
+                if has_generated_reply:
                     failure_id = str(uuid.uuid5(
                         uuid.NAMESPACE_URL,
                         "kxko-owner-failure:" + source_message_id
@@ -6482,6 +6459,16 @@ def autonomous_cycle(run_deadline=None):
                         },
                         event_id="message:owner-failure:" + source_message_id,
                     )
+
+                queue_phone_notification(
+                    "problem",
+                    "Kxko needs attention",
+                    "I couldn't produce a valid action after repeated attempts. No action was executed.",
+                    "owner-action-failed:" + source_message_id,
+                )
+                flush_phone_outbox(limit=5)
+
+            if has_generated_reply:
                 mark_phone_messages_processed([row[0] for row in phone_messages])
 
         sync_phone_outbox()
