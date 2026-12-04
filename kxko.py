@@ -404,6 +404,29 @@ class ExecutionBudget:
 def now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
+
+def current_time_context():
+    """Give the planner an authoritative local clock and calendar context."""
+    current = datetime.now().astimezone()
+    hour = current.hour
+    if 5 <= hour < 12:
+        day_part = "morning"
+    elif 12 <= hour < 17:
+        day_part = "afternoon"
+    elif 17 <= hour < 22:
+        day_part = "evening"
+    else:
+        day_part = "night"
+    return {
+        "local_datetime": current.isoformat(timespec="seconds"),
+        "local_date": current.strftime("%A, %d %B %Y"),
+        "local_time_24h": current.strftime("%H:%M:%S"),
+        "timezone_name": current.tzname() or "system local time",
+        "utc_offset": current.strftime("%z"),
+        "unix_timestamp": int(current.timestamp()),
+        "day_part": day_part,
+    }
+
 # ---------------- DATABASE ----------------
 
 @contextmanager
@@ -1167,25 +1190,11 @@ def answer_owner_messages(messages):
 
     for message_id, conversation_id, message_type, body in messages:
         try:
-            # API #6 is Cerebras and stays disabled to prevent unexpected paid usage.
-            # API #7 is the newly configured Cohere trial credential.
-            api6_test = re.search(
-                r"\b(?:test|check|diagnose)\s+(?:cerebras\s+)?api\s*#?6\b",
-                str(body or "").casefold(),
-            )
-            if api6_test:
-                answer = (
-                    "API #6 is Cerebras. Kxko has deliberately disabled it by default "
-                    "because its promotional credits require a payment method and can "
-                    "lead to paid usage after the credits run out. No request was sent. "
-                    "Cohere API #7 is enabled as a trial provider."
-                )
+            calculation = direct_calculation_reply(body)
+            if calculation is not None:
+                answer = calculation
             else:
-                calculation = direct_calculation_reply(body)
-                if calculation is not None:
-                    answer = calculation
-                else:
-                    reply = AI.generate_json(
+                reply = AI.generate_json(
                     ANSWER_SYSTEM,
                     {
                         "owner_message": body,
@@ -1193,47 +1202,38 @@ def answer_owner_messages(messages):
                         "active_goals": goals,
                         "projects": projects,
                         "recent_activity": recent,
+                        "current_time": current_time_context(),
+                        "provider_policy": {
+                            "Cerebras API #6": "disabled by default to avoid unexpected paid usage",
+                            "Cohere API #7": "configured as a trial provider",
+                        },
                     },
-                        required_fields=("goal", "summary", "phone_reply"),
-                    )
-                    text = reply.get("phone_reply")
-                    if not isinstance(text, str) or not text.strip():
-                        raise ValueError("The answer was empty.")
-                    answer = redact_sensitive(text).strip()[:4000]
-                    if not answer:
-                        raise ValueError("The answer was empty after redaction.")
-                    invalid_replies = (
-                        "i didn't receive a specific question",
-                        "i did not receive a specific question",
-                        "could you let me know what you'd like me to do",
-                        "what would you like me to do",
-                    )
-                    if any(marker in answer.casefold() for marker in invalid_replies):
-                        raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
+                    required_fields=("goal", "summary", "phone_reply"),
+                )
+                text = reply.get("phone_reply")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("The answer was empty.")
+                answer = redact_sensitive(text).strip()[:4000]
+                if not answer:
+                    raise ValueError("The answer was empty after redaction.")
+                invalid_replies = (
+                    "i didn't receive a specific question",
+                    "i did not receive a specific question",
+                    "could you let me know what you'd like me to do",
+                    "what would you like me to do",
+                )
+                if any(marker in answer.casefold() for marker in invalid_replies):
+                    raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
         except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
                 redact_sensitive(str(error))[:200]
             )
-            if attempts < MESSAGE_ATTEMPT_LIMIT:
-                # Send one status update only; keep the inbox item pending and retry
-                # silently on the next cycle instead of spamming duplicate notices.
-                if attempts == 1:
-                    queue_phone_command(
-                        "message",
-                        {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-answer-fallback:" + str(message_id))),
-                         "conversation_id": conversation_id,
-                         "body": "I received your message. My local reply model failed, so I'm trying the other available providers. I haven't marked your request as completed.",
-                         "message_type": "message"},
-                        event_id="message:answer-fallback:" + str(message_id),
-                    )
-                continue
-            answer = (
-                "I received your message, but I couldn't generate a reliable answer after "
-                "trying the local model and available cloud providers. I have not carried out "
-                "your request. Please try again later."
-            )
+            # Never substitute a canned response for Kxko's own generated answer.
+            # Leave the inbox row pending and retry on a later cycle; generation
+            # tries the hosted gateway, local decision model, and main local model.
+            continue
 
         queue_phone_command(
             "message",
@@ -2181,6 +2181,31 @@ class AIProvider:
                 properties[field] = {"type": "string", "enum": ["low", "medium", "high"]}
             else:
                 properties[field] = {"type": "string"}
+
+        # These fields are optional, but must be present in the structured-output
+        # schema or providers configured with additionalProperties=false cannot
+        # generate owner messages/questions or useful notifications at all.
+        properties.setdefault("phone_reply", {"type": "string"})
+        properties.setdefault("phone_question", {"type": "string"})
+        properties.setdefault("phone_thought", {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "enum": ["idea", "reflection", "discovery", "investigation"]},
+                "body": {"type": "string"},
+            },
+            "required": ["category", "body"],
+            "additionalProperties": False,
+        })
+        properties.setdefault("phone_notification", {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["thought", "discovery", "activity", "problem"]},
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+            },
+            "required": ["kind", "title", "body"],
+            "additionalProperties": False,
+        })
         return {
             "type": "object",
             "properties": properties,
@@ -2477,12 +2502,13 @@ class AIProvider:
             # throttled gateway cannot generate repeated multi-provider retries.
             order = ["ollama_decision"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
-            # Prefer the hosted gateway; only use one local fallback if it is unavailable.
-            order = ["openrouter_assist", "ollama_decision"]
+            # Cloud first, then two local models. If every API fails, a local model
+            # still gets the final opportunity to author the owner's actual reply.
+            order = ["openrouter_assist", "ollama_decision", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
-            # One cloud-gateway decision, then one lightweight local decision model.
-            # Avoid a second, larger local inference for the same action-selection task.
-            order = ["openrouter_assist", "ollama_decision"]
+            # Cloud first, then local decision model and the main local model.
+            # The main local model is the final authoring fallback for owner replies.
+            order = ["openrouter_assist", "ollama_decision", "ollama"]
         else:
             # Keep the same cloud-first policy for routine and complex requests:
             # the secured gateway cycles through configured API credentials before local fallback.
@@ -5049,6 +5075,10 @@ You are Kxko, a local autonomous agent. Independently choose useful work and mak
 ANTI-REPETITION IS A HARD RULE:
 - Before choosing an action, inspect recent_actions, previous_evaluations, recent_history, and active_project_focus in the supplied context.
 - Never repeat a previous next_direction, assessment, search topic, or action with only minor wording changes.
+- TIME AWARENESS: current_time is the authoritative clock from this computer in its local timezone. Use its date, weekday, time, UTC offset, and timezone when interpreting words such as today, tomorrow, this evening, next Monday, deadlines, durations, and schedules. Never silently convert the owner's local plan to UTC. If a date or time is genuinely ambiguous, ask one concise phone_question. Do not execute a future scheduled step early; while waiting for its time, make useful independent progress on an existing project or explore a worthwhile new idea. Persist important dated milestones and deadlines in goal/task descriptions using an explicit local date and time.
+- OWNER QUESTIONS AND WAITING: If you genuinely cannot determine the owner's intended priority or a critical requirement, write a specific, natural-language phone_question in your own words. Do not stop working after asking. Continue with safe, independent work such as refining an existing project, testing, documentation, or balanced exploration until the owner replies. Do not ask a question just to avoid making a reasonable decision.
+- PENDING APPROVALS: pending_owner_approvals lists exact actions awaiting the owner's decision. Never repeat the same request, bypass it, or perform the blocked action. While it is pending, continue every safe preparatory or alternative step that does not require that approval; refine the project, gather allowed information, test unrelated components, or work on another useful task. Resume the exact action only after the matching approval is received.
+- OWNER-FACING MESSAGES: When processing an owner work request, phone_reply is required and must be written by you for that specific message. Do not use canned acknowledgements, preset apology templates, or generic fallback wording. If APIs fail, the local models must still attempt to author the reply. If no model can generate a reply, leave the message pending and retry later rather than sending a fabricated preset.
 - If the same recommendation appears twice, consider it exhausted. Do not search Wix or other website builders again just because it appeared in an earlier evaluation.
 - When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
 - Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
@@ -5167,15 +5197,7 @@ def autonomous_cycle(run_deadline=None):
         answer_owner_messages(phone_messages)
         sync_phone_outbox()
         return True
-    if phone_messages:
-        if owner_message_requires_action(phone_messages):
-            source_id = str(phone_messages[-1][0])
-            queue_phone_command("message", {
-                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-owner-ack:" + source_id)),
-                "conversation_id": str(phone_messages[-1][1]),
-                "body": "Received. I’m treating this as the current priority. I’ll follow up with the result of my next step or a specific blocker.",
-                "message_type": "message"}, event_id="message:owner-ack:" + source_id)
-            sync_phone_outbox()
+    if phone_messages and owner_message_requires_action(phone_messages):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
@@ -5534,6 +5556,19 @@ def autonomous_cycle(run_deadline=None):
         })
 
     context = {
+        "current_time": current_time_context(),
+        "pending_owner_approvals": [
+            {
+                "id": str(item.get("id", "")),
+                "status": str(item.get("status", "unknown")),
+                "summary": str(item.get("summary", ""))[:300],
+                "reason": str(item.get("reason", ""))[:500],
+                "action_type": str((item.get("action") or {}).get("type", "unknown"))
+                    if isinstance(item.get("action"), dict) else "unknown",
+            }
+            for item in permission_decisions
+            if isinstance(item, dict) and str(item.get("status", "")).casefold() in ("pending", "requested")
+        ][:10],
         "recent_history": compact_memory(memory),
         "previous_evaluations": [str(row[0])[:300] for row in previous_evaluations[:3]],
         "recent_actions": recent_actions[-6:],
@@ -5762,11 +5797,16 @@ def autonomous_cycle(run_deadline=None):
                 rail_builder_decision = None
                 print("DETERMINISTIC RAIL BUILDER ACTION:", decision.get("action", {}).get("type"))
             else:
+                required_decision_fields = (
+                    ("goal", "summary", "action", "phone_reply")
+                    if phone_messages and owner_message_requires_action(phone_messages)
+                    else ("goal", "summary", "action")
+                )
                 decision = AI.generate_json(
                     SYSTEM,
                     context,
                     budget=budget,
-                    required_fields=("goal", "summary", "action")
+                    required_fields=required_decision_fields
                 )
         except BudgetExceeded as error:
             remember("budget_exhausted", str(error))
@@ -5790,22 +5830,6 @@ def autonomous_cycle(run_deadline=None):
                         uuid.NAMESPACE_URL,
                         "kxko-decision-error:" + source_message_id
                     ))
-
-                    queue_phone_command(
-                        "message",
-                        {
-                            "id": failure_id,
-                            "conversation_id": conversation_id,
-                            "body": (
-                                "I received your request, but my local AI model "
-                                "returned an error. I have not carried out the "
-                                "requested action. Your request is still queued "
-                                "and I will retry in a later cycle."
-                            ),
-                            "message_type": "message",
-                        },
-                        event_id="message:decision-error:" + source_message_id,
-                    )
 
                     activity_source = "decision-error:" + source_message_id
                 else:
@@ -5885,7 +5909,10 @@ def autonomous_cycle(run_deadline=None):
         # A failed script/path operation creates a deterministic recovery
         # obligation. Do not let another model response override it: the next
         # Studio operation must inspect the real game hierarchy first.
-        latest_eval_text = " ".join(str(row[0]) for row in previous_evaluations[:2]).casefold()
+        latest_eval_text = (
+            str(previous_evaluations[0][0])
+            if previous_evaluations else ""
+        ).casefold()
         script_recovery_required = (
             roblox_game_scope
             and any(marker in latest_eval_text for marker in (
@@ -6544,7 +6571,9 @@ def autonomous_cycle(run_deadline=None):
             queue_phone_notification(notice_kind, redact_sensitive(notice_title)[:120], redact_sensitive(notice_body)[:500], "model:" + dedupe)
 
     if processed_message_ids:
-        mark_phone_messages_processed(processed_message_ids)
+        generated_owner_reply = isinstance(phone_reply, str) and bool(phone_reply.strip())
+        if not (phone_messages and owner_message_requires_action(phone_messages) and not generated_owner_reply):
+            mark_phone_messages_processed(processed_message_ids)
 
     execution_start = time.perf_counter()
     action_succeeded = True
@@ -6645,48 +6674,6 @@ def autonomous_cycle(run_deadline=None):
             print("RAIL BUILDER SOURCE CACHE: could not persist read:", str(error)[:180])
 
     remember("result", result)
-
-    # Task acknowledgements are sent before work begins. If the model did not
-    # provide a meaningful reply, send one factual follow-up after the first
-    # action so the owner receives a result rather than only a generic receipt.
-    if processed_message_ids and phone_enabled():
-        generic_reply = (
-            not isinstance(phone_reply, str)
-            or not phone_reply.strip()
-            or any(marker in phone_reply.casefold() for marker in (
-                "got it", "received", "noted", "working on it", "i'm working"
-            ))
-        )
-        if generic_reply:
-            action_label = str(action.get("type", "work step")).replace("_", " ")
-            result_text = redact_sensitive(str(result)).strip()
-            if action_succeeded:
-                progress_body = (
-                    "I’ve taken the first step: " + str(summary).strip()[:500]
-                    + " | Result: " + result_text[:900]
-                    + " | The whole request is not finished; I’ll continue with the next step."
-                )
-            else:
-                progress_body = (
-                    "I tried the first step (" + action_label + "), but it failed."
-                    + " | What happened: " + result_text[:900]
-                    + " | I have not completed the request."
-                )
-            progress_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                "kxko-owner-progress:" + str(processed_message_ids[-1])
-            ))
-            queue_phone_command(
-                "message",
-                {
-                    "id": progress_id,
-                    "conversation_id": latest_conversation_id,
-                    "body": progress_body[:4000],
-                    "message_type": "message",
-                },
-                event_id="message:owner-progress:" + str(processed_message_ids[-1]),
-            )
-            flush_phone_outbox(limit=5)
 
     evaluation_system = """
 Evaluate the action result honestly in JSON.
