@@ -1666,6 +1666,7 @@ def action_result_failed(result):
         "Action rejected:",
         "Rejected:",
         "File does not exist.",
+        "Directory does not exist.",
         "File exceeds reading limit.",
         "Active goal not found.",
         "Project not found.",
