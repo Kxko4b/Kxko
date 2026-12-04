@@ -146,10 +146,23 @@ local function explorerNode(instance, depth, maxDepth, budget)
 end
 
 local function toVector3(value)
-    if type(value) == "table" and #value == 3 then
-        return Vector3.new(tonumber(value[1]) or 0, tonumber(value[2]) or 0, tonumber(value[3]) or 0)
+    if type(value) == "table" then
+        local x, y, z
+        if #value == 3 then
+            x, y, z = value[1], value[2], value[3]
+        else
+            x = value.x or value.X
+            y = value.y or value.Y
+            z = value.z or value.Z
+        end
+        if x ~= nil and y ~= nil and z ~= nil then
+            x, y, z = tonumber(x), tonumber(y), tonumber(z)
+            if x and y and z then
+                return Vector3.new(x, y, z)
+            end
+        end
     end
-    error("Expected a three-number array for Vector3")
+    error("Expected Vector3 as [x,y,z] or {x=...,y=...,z=...}")
 end
 
 local function toColor3(value)
