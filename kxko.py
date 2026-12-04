@@ -5436,12 +5436,14 @@ def autonomous_cycle(run_deadline=None):
             ):
                 parsed_result = action_result_payload(pending_roblox_result[2])
                 if isinstance(parsed_result, dict) and parsed_result.get("success") is True:
-                    previous_roblox_script_read = {
-                        "path": str(recorded_action.get("arguments", "{}")),
-                        "result": pending_roblox_result[2][:MAX_FILE_SIZE],
-                        "truncated": len(pending_roblox_result[2]) > MAX_FILE_SIZE,
-                    }
-                    break
+                    exact_source = parsed_result.get("source")
+                    if isinstance(exact_source, str) and len(exact_source.encode("utf-8")) <= MAX_FILE_SIZE:
+                        previous_roblox_script_read = {
+                            "path": str(recorded_action.get("arguments", "{}")),
+                            "source": exact_source,
+                            "class_name": parsed_result.get("class_name"),
+                        }
+                        break
         except (ValueError, TypeError, IndexError):
             pass
         pending_roblox_result = None
