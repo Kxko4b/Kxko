@@ -291,7 +291,7 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
   });
   try {
     const response = await fetch(
-      `${base.replace(/\\/$/, "")}/rest/v1/kxko_provider_attempts?${params.toString()}`,
+      `${base.replace(/\/$/, "")}/rest/v1/kxko_provider_attempts?${params.toString()}`,
       {
         headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
         signal: AbortSignal.timeout(2000),
