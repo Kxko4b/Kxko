@@ -929,7 +929,7 @@ def activate_replacement_owner_task(messages):
 
     state_key = "replacement_owner_task:" + str(message_id)
     timestamp = now()
-    preserve_roblox = bool(re.search(r"\\broblox\\b", str(body or ""), re.IGNORECASE))
+    preserve_roblox = bool(re.search(r"\broblox\b", str(body or ""), re.IGNORECASE))
     cleanup = "Skipped; preserving the live Roblox Studio session." if preserve_roblox else None
     with database_connection() as con:
         con.execute(
