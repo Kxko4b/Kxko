@@ -22,8 +22,9 @@ On Windows, every normal Kxko startup checks and installs the plugin at:
 The bridge token is generated and stored locally at
 `memory\\roblox_studio_token.txt`. On the first connection only, open the
 KxkoBridge dock widget in Studio, paste this token and press Connect. The plugin
-persists it using `plugin:SetSetting`; later launches should reconnect without
-requiring the token to be pasted again.
+persists it using `plugin:SetSetting`; later launches reconnect automatically.
+If Kxko and Studio start in either order, the plugin retries the localhost bridge
+connection every five seconds until it becomes available.
 
 ## First-time connection
 
