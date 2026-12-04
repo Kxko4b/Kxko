@@ -10,8 +10,11 @@ arbitrary Lua or Python supplied by the model.
 1. Update Kxko to the latest main commit and restart the managed Kxko process.
 2. In PowerShell, from the Kxko repository root, install the plugin:
    powershell
-   New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Roblox\Plugins" | Out-Null
-   Copy-Item ".\roblox_studio\RobloxStudioBridge.plugin.lua" "$env:LOCALAPPDATA\Roblox\Plugins\KxkoBridge.plugin.lua" -Force
+   $pluginDir = "$env:LOCALAPPDATA\Roblox\Plugins"
+   $pluginFile = Join-Path $pluginDir "KxkoBridge.plugin.lua"
+   New-Item -ItemType Directory -Force $pluginDir | Out-Null
+   if (Test-Path $pluginFile) { throw "KxkoBridge.plugin.lua already exists. Back it up or choose a different filename before replacing it." }
+   Copy-Item ".\roblox_studio\RobloxStudioBridge.plugin.lua" $pluginFile
 3. Restart Roblox Studio. Open the Plugins tab and click KxkoBridge.
 4. Start Kxko. Its console reports the token file path:
    memory\roblox_studio_token.txt
