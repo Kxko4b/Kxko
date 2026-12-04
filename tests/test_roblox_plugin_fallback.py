@@ -75,7 +75,7 @@ class RobloxPluginFallbackTests(unittest.TestCase):
                     "name": "Plugin.rbxm",
                 },
                 {
-                    "relative_path": "Plugins\\\\LocalScript.rbxmx",
+                    "relative_path": "Plugins/LocalScript.rbxmx",
                     "name": "LocalScript.rbxmx",
                 },
             ]
@@ -89,7 +89,7 @@ class RobloxPluginFallbackTests(unittest.TestCase):
 
         self.assertEqual(decision["action"]["type"], "read_file")
         self.assertTrue(decision["action"]["path"].endswith(
-            "Plugins\\\\LocalScript.rbxmx"
+            "Plugins\\LocalScript.rbxmx"
         ))
 
     def test_external_read_scope_allows_only_the_reported_local_plugin_file(self):
