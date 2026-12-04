@@ -6264,6 +6264,37 @@ def autonomous_cycle(run_deadline=None):
             )
             continue
 
+        # If the model keeps proposing an already-seen Studio operation,
+        # derive a different next step from the last successful Explorer tree.
+        # This prevents a valid recovery snapshot from trapping the planner in
+        # a repeated passive Explorer loop.
+        if (
+            signature in recent_actions
+            and kind == "roblox_studio"
+            and not roblox_explorer_recovery_forced
+            and roblox_game_scope
+        ):
+            alternative = roblox_game_development_action(
+                owner_task_messages, goals, context
+            )
+            if isinstance(alternative, dict):
+                alternative_signature = json.dumps(
+                    alternative, sort_keys=True, ensure_ascii=False
+                )
+                if (
+                    alternative_signature != signature
+                    and alternative_signature not in recent_actions
+                    and action_failure_signature(alternative) not in failed_actions
+                ):
+                    print(
+                        "ROBLOX REPETITION RECOVERY: replacing repeated Studio action with",
+                        alternative.get("operation", "a different Studio operation"),
+                    )
+                    action = alternative
+                    decision["action"] = alternative
+                    kind = "roblox_studio"
+                    signature = alternative_signature
+
         if signature in recent_actions and not (
             kind == "roblox_studio" and roblox_explorer_recovery_forced
         ):
