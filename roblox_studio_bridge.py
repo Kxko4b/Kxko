@@ -22,14 +22,29 @@ ALLOWED_OPERATIONS = {
     "write_script", "update_instance", "delete_instance", "output", "playtest",
 }
 ALLOWED_CLASSES = {
-    "Part", "MeshPart", "Model", "Folder", "SpawnLocation",
-    "Script", "LocalScript", "ModuleScript", "Attachment", "Decal", "Texture",
-    "SurfaceAppearance", "SpecialMesh", "WeldConstraint", "Motor6D", "Sound",
-    "Animation", "ParticleEmitter", "Beam", "Trail", "BillboardGui", "SurfaceGui",
-    "ScreenGui", "TextLabel", "TextButton", "UIListLayout", "UICorner", "UIStroke",
-    "ProximityPrompt", "ClickDetector", "PointLight", "SpotLight",
-    "SurfaceLight", "RemoteEvent", "RemoteFunction", "StringValue",
-    "BoolValue", "IntValue", "NumberValue", "Vector3Value", "Color3Value",
+    # Geometry and model containers
+    "Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart",
+    "Seat", "VehicleSeat", "SpawnLocation", "Model", "Folder", "Configuration",
+    # Scripts, values and interaction
+    "Script", "LocalScript", "ModuleScript", "StringValue", "BoolValue",
+    "IntValue", "NumberValue", "Vector3Value", "Vector2Value", "CFrameValue",
+    "Color3Value", "ObjectValue", "ProximityPrompt", "ClickDetector",
+    "RemoteEvent", "RemoteFunction",
+    # Appearance and effects
+    "Decal", "Texture", "SurfaceAppearance", "SpecialMesh", "PointLight",
+    "SpotLight", "SurfaceLight", "ParticleEmitter", "Beam", "Trail", "Sound",
+    "Animation",
+    # Joints and physics
+    "Attachment", "WeldConstraint", "Motor6D", "HingeConstraint",
+    "BallSocketConstraint", "SpringConstraint", "RopeConstraint", "RodConstraint",
+    "PrismaticConstraint", "CylindricalConstraint", "UniversalConstraint",
+    "NoCollisionConstraint", "AlignPosition", "AlignOrientation", "VectorForce",
+    "LinearVelocity", "AngularVelocity", "Torque",
+    # UI
+    "BillboardGui", "SurfaceGui", "ScreenGui", "Frame", "ScrollingFrame",
+    "TextLabel", "TextButton", "TextBox", "ImageLabel", "ImageButton",
+    "UIListLayout", "UIGridLayout", "UIPageLayout", "UIPadding",
+    "UIAspectRatioConstraint", "UIScale", "UICorner", "UIStroke", "UIGradient",
 }
 ALLOWED_PROPERTIES = {
     "Name", "Anchored", "CanCollide", "Transparency", "Material",
@@ -189,7 +204,7 @@ class RobloxStudioBridge:
         if operation == "create_instance":
             class_name = arguments.get("class_name")
             if class_name not in ALLOWED_CLASSES:
-                raise ValueError("Instance class is not allowlisted.")
+                raise ValueError(f"Instance class {class_name!r} is not allowlisted. Use a supported Roblox class name.")
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
                 raise ValueError("Instance properties contain unsupported fields.")
