@@ -263,6 +263,25 @@ class RobloxStudioBridge:
                 )
             if operation == "delete_instance" and len(path.split(".")) < 3:
                 raise ValueError("Deleting a top-level service or the game root is not allowed.")
+        if operation == "write_script":
+            # Accept common casing used by model-generated JSON, but normalize
+            # only explicit source fields; never stringify arbitrary objects.
+            if "source" not in arguments and isinstance(arguments.get("Source"), str):
+                arguments["source"] = arguments.pop("Source")
+            if "source" not in arguments:
+                properties = arguments.get("properties")
+                if isinstance(properties, dict) and isinstance(properties.get("Source"), str):
+                    arguments["source"] = properties.pop("Source")
+            source = arguments.get("source")
+            if not isinstance(source, str):
+                raise ValueError(
+                    "write_script requires arguments.source to be the complete script text as a string. "
+                    "No Studio command was sent. First inspect Explorer and read the exact existing script; "
+                    "then provide its complete updated source. Do not invent a script path or use create_instance "
+                    "as a workaround."
+                )
+            if len(source.encode("utf-8")) > 50000:
+                raise ValueError("Script source must be no larger than 50 KB.")
         if operation == "update_instance":
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
