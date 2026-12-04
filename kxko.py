@@ -2764,7 +2764,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         action["path"] = blend_filename
         return action
 
-    if "roblox" not in owner_text:
+    if "roblox" not in owner_text and not persistent_roblox_goal:
         return action
     roblox_project_exists = any(
         isinstance(project, dict)
