@@ -5863,6 +5863,49 @@ def autonomous_cycle(run_deadline=None):
 
         kind = action["type"]
 
+        # While a Roblox Studio/plugin goal is active, keep autonomous work in
+        # that project. Never let generic file-operation recovery drift into
+        # unrelated repositories.
+        roblox_scope_text = " ".join(
+            str(goal[1]) for goal in goals
+            if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
+        ).casefold()
+        if owner_task_messages:
+            roblox_scope_text += " " + " ".join(
+                str(row[3]) for row in owner_task_messages if len(row) > 3
+            ).casefold()
+        roblox_game_scope = roblox_game_development_requested(owner_task_messages, goals)
+        roblox_plugin_scope = (
+            not roblox_game_scope
+            and "roblox" in roblox_scope_text
+            and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
+        )
+        # A failed script/path operation creates a deterministic recovery
+        # obligation. Do not let another model response override it: the next
+        # Studio operation must inspect the real game hierarchy first.
+        latest_eval_text = " ".join(str(row[0]) for row in previous_evaluations[:2]).casefold()
+        script_recovery_required = (
+            roblox_game_scope
+            and any(marker in latest_eval_text for marker in (
+                "script not found at the requested explorer path",
+                "write_script requires arguments.source",
+                "script source must be a string",
+                "requested script path does not exist",
+            ))
+        )
+        if script_recovery_required:
+            action = {
+                "type": "roblox_studio",
+                "operation": "explorer",
+                "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+            }
+            decision["action"] = action
+            decision["summary"] = (
+                "Mandatory recovery: inspect the existing Place1 Explorer hierarchy before any further script work."
+            )
+            kind = "roblox_studio"
+            print("ROBLOX RECOVERY GUARD: forcing Explorer inspection after script/path failure.")
+
         # Deterministic Studio preflight: script paths must be present in the
         # last successful Explorer snapshot, and write_script additionally
         # requires a successful read of that same exact script path.
@@ -5930,49 +5973,6 @@ def autonomous_cycle(run_deadline=None):
                         )
                         kind = "roblox_studio"
                         print("ROBLOX SCRIPT PREFLIGHT: rejected malformed source payload.")
-
-        # While a Roblox Studio/plugin goal is active, keep autonomous work in
-        # that project. Never let generic file-operation recovery drift into
-        # unrelated repositories.
-        roblox_scope_text = " ".join(
-            str(goal[1]) for goal in goals
-            if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
-        ).casefold()
-        if owner_task_messages:
-            roblox_scope_text += " " + " ".join(
-                str(row[3]) for row in owner_task_messages if len(row) > 3
-            ).casefold()
-        roblox_game_scope = roblox_game_development_requested(owner_task_messages, goals)
-        roblox_plugin_scope = (
-            not roblox_game_scope
-            and "roblox" in roblox_scope_text
-            and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
-        )
-        # A failed script/path operation creates a deterministic recovery
-        # obligation. Do not let another model response override it: the next
-        # Studio operation must inspect the real game hierarchy first.
-        latest_eval_text = " ".join(str(row[0]) for row in previous_evaluations[:2]).casefold()
-        script_recovery_required = (
-            roblox_game_scope
-            and any(marker in latest_eval_text for marker in (
-                "script not found at the requested explorer path",
-                "write_script requires arguments.source",
-                "script source must be a string",
-                "requested script path does not exist",
-            ))
-        )
-        if script_recovery_required:
-            action = {
-                "type": "roblox_studio",
-                "operation": "explorer",
-                "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
-            }
-            decision["action"] = action
-            decision["summary"] = (
-                "Mandatory recovery: inspect the existing Place1 Explorer hierarchy before any further script work."
-            )
-            kind = "roblox_studio"
-            print("ROBLOX RECOVERY GUARD: forcing Explorer inspection after script/path failure.")
 
         if roblox_game_scope and kind != "roblox_studio":
             fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
