@@ -1595,6 +1595,19 @@ def action_result_failed(result):
         return result.get("success") is False
     if not isinstance(result, str):
         return False
+
+    normalized = result.lstrip()
+    # Some tools (notably Roblox Studio) return a dict that execute_action()
+    # serializes to JSON text. Parse that envelope before deciding whether the
+    # action failed; otherwise {"success": false} is incorrectly accepted.
+    if normalized.startswith("{"):
+        try:
+            payload = json.loads(normalized)
+        except (TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("success") is False:
+            return True
+
     failure_prefixes = (
         "Action failed:",
         "Action rejected:",
@@ -1611,7 +1624,7 @@ def action_result_failed(result):
         "Project task not found.",
         "Project plan not found.",
     )
-    return result.startswith(failure_prefixes)
+    return normalized.startswith(failure_prefixes)
 
 
 def action_failure_signature(action):
@@ -4430,6 +4443,53 @@ def autonomous_cycle(run_deadline=None):
         project for project in all_projects
         if isinstance(project, dict) and project.get("status") == "active"
     ]
+
+    # A persistent Roblox Studio integration goal requires a live plugin. Check
+    # the localhost bridge before spending several slow LLM calls retrying an
+    # action that cannot possibly complete while the plugin is disconnected.
+    roblox_studio_goal = next(
+        (
+            goal for goal in goals
+            if isinstance(goal, (list, tuple))
+            and len(goal) >= 3
+            and "roblox" in str(goal[1]).casefold()
+            and any(
+                term in str(goal[1]).casefold()
+                for term in ("studio", "plugin", "bridge", "integration")
+            )
+        ),
+        None,
+    )
+    if roblox_studio_goal is not None and not phone_messages:
+        bridge_error = ""
+        try:
+            bridge_health = ROBLOX_BRIDGE.health()
+        except Exception as error:
+            bridge_health = {"plugin_connected": False}
+            bridge_error = redact_sensitive(str(error))[:240]
+
+        if bridge_health.get("plugin_connected") is not True:
+            reason = (
+                "The local Roblox bridge could not start: " + bridge_error
+                if bridge_error
+                else "The local bridge is running, but Roblox Studio's plugin has not checked in."
+            )
+            print("ROBLOX STUDIO WAITING:", reason)
+            print("No model call made. Waiting for the KxkoBridge plugin to connect.")
+            if phone_enabled():
+                queue_phone_notification(
+                    "problem",
+                    "Kxko is waiting for Roblox Studio",
+                    (
+                        "Open Roblox Studio and connect the KxkoBridge plugin. "
+                        "After the first pairing, the plugin should reconnect automatically. "
+                        "Kxko will resume the active Roblox task when the bridge sees it."
+                    ),
+                    "roblox-plugin-offline:" + str(roblox_studio_goal[0]),
+                )
+                sync_phone_outbox()
+            return True
+
     memory = get_memory(30)
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
