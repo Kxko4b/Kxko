@@ -266,6 +266,10 @@ def capture_roblox_studio(endpoint=DEFAULT_ENDPOINT):
     except Exception as error:
         failures.append("Pillow ImageGrab: " + (str(error) or error.__class__.__name__))
 
+    if image is not None and image.convert("L").getextrema() == (0, 0):
+        failures.append("Pillow ImageGrab returned an entirely black frame")
+        image = None
+
     if image is None:
         try:
             image = _capture_window_printwindow(hwnd)
