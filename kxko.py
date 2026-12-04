@@ -5926,7 +5926,11 @@ def autonomous_cycle(run_deadline=None):
                     not isinstance(target_path, str)
                     or not target_path.startswith("game.")
                     or not explorer_text
-                    or target_path not in explorer_text
+                    # Roblox Instance:GetFullName() omits the leading "game.".
+                    or (
+                        target_path not in explorer_text
+                        and target_path.removeprefix("game.") not in explorer_text
+                    )
                 ):
                     action = {
                         "type": "roblox_studio",
