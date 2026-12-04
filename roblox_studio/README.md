@@ -9,11 +9,15 @@ arbitrary Lua or Python supplied by the model.
 
 On Windows, every normal Kxko startup checks and installs the plugin at:
 
-`%LOCALAPPDATA%\\Roblox\\Plugins\\KxkoBridge.plugin.lua`
+`%LOCALAPPDATA%\\Roblox\\Plugins\\RobloxStudioBridge.plugin.lua`
+
+The installed filename matches the source file
+`roblox_studio/RobloxStudioBridge.plugin.lua`. Its toolbar button is named
+**KxkoBridge**.
 
 - If the installed plugin matches the repository version, it is left untouched.
 - If missing, Kxko installs it.
-- If a differing KxkoBridge file exists, Kxko creates a timestamped backup
+- If a differing plugin file exists, Kxko creates a timestamped backup
   beside it before replacing it.
 - Kxko never modifies unrelated Roblox plugins.
 - If Roblox Studio is already running, Kxko reports that Studio must be restarted
