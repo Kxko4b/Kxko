@@ -3252,7 +3252,72 @@ def enforce_persistent_blender_goal_action(action, decision, context):
     return {"type": "inspect_blender_file", "path": relative_path}
 
 
-def owner_task_model_failure_fallback(messages, goals=None):
+def deduplicate_rail_builder_plugin_xml(xml_text):
+    """Remove only an exact second copy of the Rail Builder LocalScript in its XML source."""
+    import xml.etree.ElementTree as ET
+
+    if not isinstance(xml_text, str) or not xml_text:
+        raise ValueError("The cached plugin XML is empty.")
+    root = ET.fromstring(xml_text)
+    source_nodes = root.findall(".//ProtectedString[@name='Source']")
+    if len(source_nodes) != 1:
+        raise ValueError("Expected exactly one ProtectedString named Source.")
+    parsed_source = source_nodes[0].text or ""
+    marker = "-- Kxko Rail Builder v3"
+    if parsed_source.count(marker) != 2:
+        raise ValueError("The plugin source does not contain exactly two Rail Builder script copies.")
+    first_at = parsed_source.find(marker)
+    second_at = parsed_source.find(marker, first_at + len(marker))
+    first_script = parsed_source[first_at:second_at]
+    second_script = parsed_source[second_at:]
+    if first_script.strip() != second_script.strip():
+        raise ValueError("The two Rail Builder script copies differ; refusing an unsafe automatic edit.")
+
+    # Preserve every byte of the XML outside the CDATA payload. ElementTree is
+    # used to validate structure, not to serialize/reformat Studio metadata.
+    source_pattern = re.compile(
+        r'(<ProtectedString\\b(?=[^>]*\\bname=["\\']Source["\\'])[^>]*>)(.*?)(</ProtectedString>)',
+        re.DOTALL,
+    )
+    matches = list(source_pattern.finditer(xml_text))
+    if len(matches) != 1:
+        raise ValueError("Could not isolate exactly one raw Source element.")
+    match = matches[0]
+    inner = match.group(2)
+    cdata_open = inner.find("<![CDATA[")
+    cdata_close = inner.rfind("]]>")
+    if cdata_open < 0 or cdata_close < cdata_open + len("<![CDATA["):
+        raise ValueError("Source is not stored as a single CDATA section; refusing to reformat XML.")
+    cdata_start = cdata_open + len("<![CDATA[")
+    if inner[cdata_close + 3:].strip():
+        raise ValueError("Unexpected content after the Source CDATA section.")
+    raw_source = inner[cdata_start:cdata_close]
+    if raw_source != parsed_source:
+        raise ValueError("Raw CDATA and parsed XML source differ; refusing the edit.")
+
+    cleaned_source = raw_source[:second_at]
+    if (
+        cleaned_source.count(marker) != 1
+        or cleaned_source.count('plugin:CreateToolbar("Kxko Rail Builder")') != 1
+        or cleaned_source.count("toolbar:CreateButton(") != 1
+    ):
+        raise ValueError("The cleaned source failed its duplicate-count checks.")
+    updated_inner = inner[:cdata_start] + cleaned_source + inner[cdata_close:]
+    updated_xml = xml_text[:match.start(2)] + updated_inner + xml_text[match.end(2):]
+    verified_root = ET.fromstring(updated_xml)
+    verified_nodes = verified_root.findall(".//ProtectedString[@name='Source']")
+    verified_source = verified_nodes[0].text or ""
+    if (
+        len(verified_nodes) != 1
+        or verified_source.count(marker) != 1
+        or verified_source.count('plugin:CreateToolbar("Kxko Rail Builder")') != 1
+        or verified_source.count("toolbar:CreateButton(") != 1
+    ):
+        raise ValueError("Updated plugin XML failed structural or source verification.")
+    return updated_xml
+
+
+def owner_task_model_failure_fallback(messages, goals=None, context=None):
     """Build safe deterministic first steps when the hosted/local decision models fail."""
     message_body = " ".join(
         str(row[3]) for row in (messages or []) if len(row) > 3
@@ -3273,6 +3338,33 @@ def owner_task_model_failure_fallback(messages, goals=None):
         ))
     )
     if installed_plugin_repair:
+        cached_read = context.get("previous_file_read") if isinstance(context, dict) else None
+        exact_source_path = "%LOCALAPPDATA%\\Roblox\\Plugins\\LocalScript.rbxmx"
+        if (
+            isinstance(cached_read, dict)
+            and str(cached_read.get("path", "")).replace("/", "\\\\").casefold()
+                == exact_source_path.casefold()
+            and isinstance(cached_read.get("content"), str)
+            and not cached_read.get("truncated")
+        ):
+            try:
+                repaired_xml = deduplicate_rail_builder_plugin_xml(cached_read["content"])
+                return {
+                    "goal": "Remove the duplicate Rail Builder plugin script",
+                    "summary": (
+                        "Use the already-approved and already-read Rail Builder XML. "
+                        "Remove only the verified identical second script copy, preserving "
+                        "the first script and all surrounding XML metadata."
+                    ),
+                    "action": {
+                        "type": "edit_file",
+                        "path": exact_source_path,
+                        "content": repaired_xml,
+                    },
+                }
+            except (ValueError, TypeError) as error:
+                print("RAIL BUILDER SOURCE REPAIR BLOCKED:", str(error)[:300])
+
         listing_patterns = ("*.rbxm*", "*.lua")
         listings = {}
         try:
@@ -4857,26 +4949,41 @@ def autonomous_cycle(run_deadline=None):
     previous_file_read = None
     previous_blender_inspection = None
 
-    # Keep the actual contents of the last successful file read available to
-    # the planner. The normal memory summary intentionally truncates events,
-    # which otherwise makes the model re-read the same file every cycle.
-    if previous_decisions:
+    # Pair each decision with the result that followed it. Do not assume the
+    # newest decision was the read: later failed/recovery decisions must not
+    # hide a successful file read that is still needed for the current repair.
+    pending_result = None
+    for item in operational_memory:
+        if len(item) < 3:
+            continue
+        if item[1] == "result":
+            if pending_result is None:
+                pending_result = item
+            continue
+        if item[1] != "decision":
+            continue
         try:
-            latest_decision = json.loads(previous_decisions[0][0])
-            latest_action = latest_decision.get("action", {})
-            if isinstance(latest_action, dict) and latest_action.get("type") == "read_file":
-                latest_result = next(
-                    (item[2] for item in operational_memory if len(item) >= 3 and item[1] == "result"),
-                    None,
-                )
-                if isinstance(latest_result, str) and not action_result_failed(latest_result):
+            recorded_decision = json.loads(item[2])
+            recorded_action = recorded_decision.get("action", {})
+            if (
+                isinstance(recorded_action, dict)
+                and recorded_action.get("type") == "read_file"
+                and pending_result is not None
+                and int(pending_result[0]) > int(item[0])
+            ):
+                read_result = pending_result[2]
+                if isinstance(read_result, str) and not action_result_failed(read_result):
                     previous_file_read = {
-                        "path": latest_action.get("path", ""),
-                        "content": latest_result[:12000],
-                        "truncated": len(latest_result) > 12000,
+                        "path": recorded_action.get("path", ""),
+                        "content": read_result[:MAX_FILE_SIZE],
+                        "truncated": len(read_result) > MAX_FILE_SIZE,
                     }
+                    break
         except (ValueError, TypeError, IndexError):
-            previous_file_read = None
+            pass
+        # A decision boundary prevents an unrelated older result being paired
+        # with this decision on the next iteration.
+        pending_result = None
 
     if previous_decisions:
         try:
@@ -5145,7 +5252,7 @@ def autonomous_cycle(run_deadline=None):
             remember("model_error", "Decision generation failed: " + error_text)
             print("\nDECISION GENERATION FAILED:", error)
 
-            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals)
+            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals, context)
             if deterministic_fallback is not None:
                 decision = deterministic_fallback
                 print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision.get("summary", "Continue the active owner task using the deterministic fallback."))
