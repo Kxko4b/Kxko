@@ -160,6 +160,8 @@ def _capture_window_printwindow(hwnd):
     user32.IsWindow.restype = wintypes.BOOL
     user32.IsIconic.argtypes = [wintypes.HWND]
     user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
     user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
     user32.PrintWindow.restype = wintypes.BOOL
     user32.GetWindowDC.argtypes = [wintypes.HWND]
@@ -189,16 +191,23 @@ def _capture_window_printwindow(hwnd):
     target = wintypes.HWND(hwnd)
     if not user32.IsWindow(target):
         raise RuntimeError("The Roblox Studio window handle is no longer valid.")
-    # Do not reject a minimised HWND here: PrintWindow may still be able to
-    # render it. If the driver/application cannot provide pixels, validation
-    # below reports that explicitly instead of silently using another window.
+    # A minimised window commonly reports a 0x0 rectangle and cannot produce
+    # fresh pixels. Restore Studio without activating it, then allow its render
+    # surface a moment to become available before querying its dimensions.
+    if user32.IsIconic(target):
+        user32.ShowWindow(target, 4)  # SW_SHOWNOACTIVATE
+        time.sleep(0.5)
 
     rect = RECT()
     if not user32.GetWindowRect(target, ctypes.byref(rect)):
         raise ctypes.WinError(ctypes.get_last_error())
     width, height = rect.right - rect.left, rect.bottom - rect.top
     if width < 160 or height < 120 or width * height > 40_000_000:
-        raise RuntimeError("Roblox Studio returned invalid window dimensions.")
+        raise RuntimeError(
+            f"Roblox Studio returned invalid window dimensions: "
+            f"{width}x{height}; minimised={bool(user32.IsIconic(target))}. "
+            "Restore/maximise the existing Studio window and retry."
+        )
 
     info = BITMAPINFO()
     info.bmiHeader = BITMAPINFOHEADER(
