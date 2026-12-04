@@ -23,6 +23,7 @@ import math
 import hashlib
 import uuid
 import threading
+import traceback
 from contextlib import closing, contextmanager
 from browser_tools import browser_action
 import blender_tools
@@ -6171,8 +6172,13 @@ def main():
             try:
                 succeeded = autonomous_cycle(run_deadline=run_deadline)
             except Exception as error:
-                remember("error", str(error))
+                # Preserve the full failure location. The old message-only log
+                # hid the source of KeyError and other cycle-level failures.
+                trace = traceback.format_exc()
+                safe_trace = redact_sensitive(trace)[-6000:]
+                remember("error", safe_trace)
                 print("\nCYCLE ERROR:", error)
+                print("CYCLE TRACEBACK:\n" + safe_trace)
                 succeeded = False
 
             if STOP_EVENT.is_set():
