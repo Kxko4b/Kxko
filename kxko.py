@@ -699,7 +699,14 @@ def flush_phone_outbox(limit=5):
             decoded = json.loads(payload)
             if not isinstance(decoded, dict):
                 raise ValueError("Outbox payload is not an object.")
-            PHONE.request(command, **decoded)
+            response = PHONE.request(command, **decoded)
+            if command == "permission_request" and isinstance(response, dict):
+                if response.get("already_pending"):
+                    print("PHONE PERMISSION: identical request is already pending; duplicate suppressed.")
+                elif response.get("already_approved"):
+                    print("PHONE PERMISSION: identical request already has an unclaimed approval; duplicate suppressed.")
+                elif response.get("already_consumed"):
+                    print("PHONE PERMISSION: identical one-time approval was already consumed; duplicate suppressed.")
 
         except (PhoneBridgeError, ValueError, TypeError) as error:
             with database_connection() as con:
@@ -5360,6 +5367,31 @@ def autonomous_cycle(run_deadline=None):
                 continue
             reason = redact_sensitive(str(decision.get("summary", "The action needs access outside the workspace.")))[:1000]
             action_hash = action_failure_signature(action)
+            permission_task_id = (
+                str(owner_task_messages[-1][0])
+                if owner_task_messages and len(owner_task_messages[-1])
+                else "persistent-goal"
+            )
+            permission_event_id = "permission:" + hashlib.sha256(
+                (permission_task_id + ":" + action_hash).encode("utf-8")
+            ).hexdigest()
+            with database_connection() as con:
+                previous_permission = con.execute(
+                    "SELECT sent_at FROM phone_outbox WHERE id=?",
+                    (permission_event_id,)
+                ).fetchone()
+            if previous_permission and previous_permission[0]:
+                print(
+                    "PERMISSION REQUEST DEDUPLICATED:",
+                    "this exact action was already requested for the current owner task; "
+                    "not creating another approval prompt."
+                )
+                remember(
+                    "permission_request_deduplicated",
+                    json.dumps({"action_hash": action_hash, "owner_task_id": permission_task_id})
+                )
+                return False
+
             queue_phone_command(
                 "permission_request",
                 {
@@ -5368,7 +5400,7 @@ def autonomous_cycle(run_deadline=None):
                     "summary": "Access " + str(requested_external_path),
                     "reason": reason,
                 },
-                event_id="permission:" + str(uuid.uuid4()),
+                event_id=permission_event_id,
                 sensitive=True,
             )
             sync_phone_outbox()
