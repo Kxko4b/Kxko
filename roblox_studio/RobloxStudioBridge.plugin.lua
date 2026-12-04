@@ -189,6 +189,8 @@ local ALLOWED_PROPERTIES = {
     Looped = true, SoundId = true, AnimationId = true,
     StudsPerTileU = true, StudsPerTileV = true, LightEmission = true,
     ZIndex = true, Visible = true, Active = true, Rotation = true,
+    Face = true, ColorMap = true, MetalnessMap = true, NormalMap = true,
+    RoughnessMap = true, MaterialVariant = true,
 }
 
 local function applyProperties(instance, properties)
@@ -207,6 +209,17 @@ local function applyProperties(instance, properties)
         elseif key == "Shape" and type(value) == "string" then
             value = Enum.PartType[value]
             if not value then error("Unknown part shape") end
+        elseif key == "Face" and type(value) == "string" then
+            value = Enum.NormalId[value]
+            if not value then error("Unknown face") end
+        elseif key == "MeshType" and type(value) == "string" then
+            value = Enum.MeshType[value]
+            if not value then error("Unknown mesh type") end
+        elseif key == "Font" and type(value) == "string" then
+            value = Enum.Font[value]
+            if not value then error("Unknown font") end
+        elseif key == "Scale" or key == "Offset" then
+            value = toVector3(value)
         end
         instance[key] = value
     end
