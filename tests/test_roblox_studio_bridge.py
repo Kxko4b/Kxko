@@ -88,8 +88,24 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bridge.execute("execute_code", {})
 
-    def test_instance_class_is_allowlisted(self):
-        with self.assertRaises(ValueError):
+    def test_common_building_classes_are_allowlisted(self):
+        for class_name in (
+            "Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart",
+            "Model", "Folder", "Script", "ModuleScript", "HingeConstraint",
+            "WeldConstraint", "Frame", "TextLabel", "ImageLabel",
+        ):
+            with self.subTest(class_name=class_name):
+                # Queue a fake Studio completion to exercise the full bridge validation path.
+                def complete(command, timeout=2):
+                    pending = self.bridge.pending[command["id"]]
+                    pending["result"] = {"success": True, "class_name": class_name}
+                    pending["event"].set()
+                with patch.object(self.bridge.commands, "put", side_effect=complete):
+                    result = self.bridge.execute("create_instance", {"class_name": class_name})
+                self.assertTrue(result["success"])
+
+    def test_instance_class_rejection_names_the_actual_class(self):
+        with self.assertRaisesRegex(ValueError, "HttpService"):
             self.bridge.execute("create_instance", {"class_name": "HttpService", "name": "Bad", "parent_path": "game"})
 
     def test_authenticated_plugin_poll_returns_empty_timeout(self):
