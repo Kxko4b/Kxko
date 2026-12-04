@@ -5125,7 +5125,7 @@ def autonomous_cycle(run_deadline=None):
             deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals)
             if deterministic_fallback is not None:
                 decision = deterministic_fallback
-                print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision["summary"])
+                print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision.get("summary", "Continue the active owner task using the deterministic fallback."))
             else:
                 if phone_messages:
                     source_message_id = str(phone_messages[-1][0])
