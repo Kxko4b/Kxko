@@ -5239,6 +5239,7 @@ def autonomous_cycle(run_deadline=None):
             )
             allowed_external_plugin_read = False
             allowed_external_plugin_edit = False
+            allowed_external_plugin_backup = False
             if kind == "read_file":
                 try:
                     allowed_external_plugin_read = is_roblox_plugin_read_target(action)
@@ -5251,8 +5252,21 @@ def autonomous_cycle(run_deadline=None):
                     allowed_external_plugin_edit = external_path_target(action) == exact and exact.is_file()
                 except (OSError, ValueError):
                     allowed_external_plugin_edit = False
+            elif kind == "write_file":
+                local_app_data = os.environ.get("LOCALAPPDATA")
+                try:
+                    plugin_dir = (Path(local_app_data) / "Roblox" / "Plugins").resolve() if local_app_data else None
+                    backup = external_path_target(action)
+                    allowed_external_plugin_backup = (
+                        plugin_dir is not None
+                        and backup.parent == plugin_dir
+                        and backup.name.startswith("LocalScript.rbxmx.backup-")
+                        and not backup.exists()
+                    )
+                except (OSError, ValueError):
+                    allowed_external_plugin_backup = False
             if kind not in {"read_file", "write_file", "edit_file"} or not (
-                allowed_plugin_source or allowed_external_plugin_read or allowed_external_plugin_edit
+                allowed_plugin_source or allowed_external_plugin_read or allowed_external_plugin_edit or allowed_external_plugin_backup
             ):
                 print(
                     "ROBLOX SCOPE GUARD: blocked unrelated workspace/bookkeeping action:",
