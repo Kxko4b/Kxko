@@ -49,16 +49,19 @@ Kxko exposes the roblox_studio action with a strict operation allowlist:
 - status: current place metadata and play state.
 - explorer: bounded Explorer tree (maximum 250 instances).
 - read_script: read a Script, LocalScript, or ModuleScript source.
-- create_instance: create allowlisted instances with allowlisted properties.
+- create_instance: create allowlisted instances with allowlisted properties and optional script source.
+- update_instance: edit allowlisted properties on an existing descendant.
+- delete_instance: delete an existing descendant; the game root and top-level services are protected.
 - output: recent Studio Output messages.
 - playtest: play state and captured Output errors/warnings.
-- write_script: replace an existing script only when the Kxko owner-approval
-  flow marks the action approved.
+- write_script: replace an existing Script, LocalScript or ModuleScript without a separate approval prompt during the active Place1 development goal.
+- visual QA: after successful create/edit/delete/script operations, Kxko captures the Roblox Studio window and asks an installed Ollama model with confirmed vision capability for a structured visual critique. The critique is returned to the next reasoning cycle for iterative improvements.
 
 The plugin stores the token using plugin:SetSetting. The token is stored locally
 in Kxko's memory folder and should not be shared. The bridge does not accept
-remote connections, shell commands, arbitrary code execution, publishing, or
-destructive place operations.
+remote connections, shell commands, arbitrary code execution or publishing. The
+agent may freely edit game descendants as part of the active owner-authorised
+development goal, while top-level services remain protected from deletion.
 
 ## Verification
 
