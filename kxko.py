@@ -3397,8 +3397,8 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
                 print("RAIL BUILDER SOURCE REPAIR BLOCKED:", str(error)[:300])
 
         # Match the exact pattern already used for the approved filename-only
-    # listing; "*.rbxm*" is not equivalent to "*.rbxmx" in the persisted key.
-    listing_patterns = ("*.rbxmx", "*.rbxm*", "*.lua")
+        # listing; "*.rbxm*" is not equivalent to "*.rbxmx" in the persisted key.
+        listing_patterns = ("*.rbxmx", "*.rbxm*", "*.lua")
         listings = {}
         try:
             with database_connection() as con:
