@@ -479,9 +479,9 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
 
 function quotaKind(detail: string): "rpd" | "token" | "rpm" | "unknown" {
   const normalized = detail.toLowerCase();
-  if (/\\brpd\\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
-  if (/\\btpm\\b|\\btpd\\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
-  if (/\\brpm\\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
+  if (/\brpd\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
+  if (/\btpm\b|\btpd\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
+  if (/\brpm\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
   return "unknown";
 }
 
