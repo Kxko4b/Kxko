@@ -23,7 +23,10 @@ ALLOWED_OPERATIONS = {
 }
 ALLOWED_CLASSES = {
     "Part", "MeshPart", "Model", "Folder", "SpawnLocation",
-    "Script", "LocalScript", "ModuleScript", "Attachment",
+    "Script", "LocalScript", "ModuleScript", "Attachment", "Decal", "Texture",
+    "SurfaceAppearance", "SpecialMesh", "WeldConstraint", "Motor6D", "Sound",
+    "Animation", "ParticleEmitter", "Beam", "Trail", "BillboardGui", "SurfaceGui",
+    "ScreenGui", "TextLabel", "TextButton", "UIListLayout", "UICorner", "UIStroke",
     "ProximityPrompt", "ClickDetector", "PointLight", "SpotLight",
     "SurfaceLight", "RemoteEvent", "RemoteFunction", "StringValue",
     "BoolValue", "IntValue", "NumberValue", "Vector3Value", "Color3Value",
