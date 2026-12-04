@@ -202,9 +202,26 @@ class RobloxStudioBridge:
         if len(_json_bytes(arguments)) > MAX_BODY:
             raise ValueError("Roblox Studio request is too large.")
         if operation == "create_instance":
-            class_name = arguments.get("class_name")
-            if class_name not in ALLOWED_CLASSES:
-                raise ValueError(f"Instance class {class_name!r} is not allowlisted. Use a supported Roblox class name.")
+            # Models and older tool schemas may spell the required class field
+            # differently. Normalize only explicit class-name aliases; never
+            # infer a class from unrelated fields such as "type".
+            class_keys = ("class_name", "className", "ClassName", "instance_class", "instanceClass", "class")
+            supplied = [(key, arguments[key]) for key in class_keys if key in arguments]
+            if not supplied:
+                raise ValueError(
+                    "create_instance requires a class_name field (accepted aliases: "
+                    "className, ClassName, instance_class, instanceClass, class)."
+                )
+            distinct = {value for _, value in supplied}
+            if len(distinct) != 1:
+                raise ValueError("Conflicting Roblox instance class fields were supplied.")
+            class_name = supplied[0][1]
+            if not isinstance(class_name, str) or class_name not in ALLOWED_CLASSES:
+                raise ValueError(
+                    f"Instance class {class_name!r} is not allowlisted. "
+                    "Provide a supported Roblox class name in class_name."
+                )
+            arguments["class_name"] = class_name
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
                 raise ValueError("Instance properties contain unsupported fields.")
