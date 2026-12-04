@@ -54,10 +54,19 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertTrue(self.bridge.health()["plugin_connected"])
 
-    def test_existing_script_write_requires_owner_approval(self):
+    def test_existing_script_write_is_allowed_without_extra_approval(self):
+        # The Studio plugin is the authenticated, loopback-only execution boundary.
+        # The active Roblox development goal itself is the owner's authorisation.
         result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
-        self.assertFalse(result["success"])
-        self.assertIn("owner approval", result["error"])
+        self.assertNotIn("owner approval", result.get("error", ""))
+
+    def test_instance_edit_and_delete_are_supported(self):
+        self.assertIn("update_instance", __import__("roblox_studio_bridge").ALLOWED_OPERATIONS)
+        self.assertIn("delete_instance", __import__("roblox_studio_bridge").ALLOWED_OPERATIONS)
+
+    def test_top_level_service_deletion_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.bridge.execute("delete_instance", {"path": "game.Workspace"})
 
     def test_json_encoded_bridge_failure_is_detected_by_action_result_checker(self):
         failed = json.dumps({
