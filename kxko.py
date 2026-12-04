@@ -3634,6 +3634,7 @@ def validate_action(action):
         "name": 200,
         "title": 120,
         "reason": 500,
+        "summary": 1000,
         "status": 40,
         "query": 200,
         "url": 2048,
