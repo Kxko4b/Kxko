@@ -1,0 +1,329 @@
+-- Kxko Roblox Studio Bridge Plugin
+-- Install as a local Studio plugin. The local bridge only listens on 127.0.0.1.
+local HttpService = game:GetService("HttpService")
+local LogService = game:GetService("LogService")
+local RunService = game:GetService("RunService")
+
+local TOOLBAR = plugin:CreateToolbar("Kxko")
+local OPEN_BUTTON = TOOLBAR:CreateButton(
+    "KxkoBridge",
+    "Connect Roblox Studio to your local Kxko agent",
+    "rbxassetid://4458901886"
+)
+
+local widgetInfo = DockWidgetPluginGuiInfo.new(
+    Enum.InitialDockState.Float, true, false, 420, 230, 320, 180
+)
+local widget = plugin:CreateDockWidgetPluginGui("KxkoRobloxBridge", widgetInfo)
+widget.Title = "Kxko Studio Bridge"
+
+local root = Instance.new("Frame")
+root.Size = UDim2.fromScale(1, 1)
+root.BackgroundColor3 = Color3.fromRGB(28, 30, 35)
+root.Parent = widget
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -24, 0, 30)
+title.Position = UDim2.fromOffset(12, 8)
+title.BackgroundTransparency = 1
+title.Text = "Kxko · Roblox Studio"
+title.TextColor3 = Color3.fromRGB(240, 240, 240)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = root
+
+local tokenBox = Instance.new("TextBox")
+tokenBox.Size = UDim2.new(1, -24, 0, 34)
+tokenBox.Position = UDim2.fromOffset(12, 48)
+tokenBox.PlaceholderText = "Paste the local bridge token from Kxko's console"
+tokenBox.Text = tostring(plugin:GetSetting("KxkoBridgeToken") or "")
+tokenBox.ClearTextOnFocus = false
+tokenBox.TextTruncate = Enum.TextTruncate.AtEnd
+tokenBox.BackgroundColor3 = Color3.fromRGB(48, 51, 58)
+tokenBox.TextColor3 = Color3.fromRGB(245, 245, 245)
+tokenBox.PlaceholderColor3 = Color3.fromRGB(165, 165, 165)
+tokenBox.Font = Enum.Font.Code
+tokenBox.TextSize = 12
+tokenBox.Parent = root
+
+local connectButton = Instance.new("TextButton")
+connectButton.Size = UDim2.new(0, 110, 0, 32)
+connectButton.Position = UDim2.fromOffset(12, 92)
+connectButton.Text = "Connect"
+connectButton.Font = Enum.Font.GothamBold
+connectButton.TextSize = 13
+connectButton.TextColor3 = Color3.new(1, 1, 1)
+connectButton.BackgroundColor3 = Color3.fromRGB(183, 91, 43)
+connectButton.Parent = root
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -140, 0, 34)
+statusLabel.Position = UDim2.fromOffset(132, 92)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Not connected"
+statusLabel.TextColor3 = Color3.fromRGB(210, 210, 210)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 12
+statusLabel.TextWrapped = true
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = root
+
+local help = Instance.new("TextLabel")
+help.Size = UDim2.new(1, -24, 0, 70)
+help.Position = UDim2.fromOffset(12, 136)
+help.BackgroundTransparency = 1
+help.Text = "Keep Roblox Studio open. The plugin communicates only with the local Kxko bridge at 127.0.0.1:8765. Existing-script edits require owner approval in Kxko."
+help.TextColor3 = Color3.fromRGB(170, 175, 185)
+help.Font = Enum.Font.Gotham
+help.TextSize = 11
+help.TextWrapped = true
+help.TextXAlignment = Enum.TextXAlignment.Left
+help.TextYAlignment = Enum.TextYAlignment.Top
+help.Parent = root
+
+local BASE_URL = "http://127.0.0.1:8765"
+local connected = false
+local outputBuffer = {}
+local MAX_OUTPUT = 100
+
+LogService.MessageOut:Connect(function(message, messageType)
+    table.insert(outputBuffer, {
+        message = tostring(message):sub(1, 1200),
+        severity = tostring(messageType),
+        timestamp = os.time(),
+    })
+    while #outputBuffer > MAX_OUTPUT do
+        table.remove(outputBuffer, 1)
+    end
+end)
+
+local function request(method, path, token, body)
+    local options = {
+        Url = BASE_URL .. path,
+        Method = method,
+        Headers = {
+            ["X-Kxko-Token"] = token,
+            ["Content-Type"] = "application/json",
+        },
+    }
+    if body ~= nil then
+        options.Body = HttpService:JSONEncode(body)
+    end
+    return HttpService:RequestAsync(options)
+end
+
+local function resolvePath(path)
+    if type(path) ~= "string" or path == "" then
+        return nil
+    end
+    local current = game
+    for segment in string.gmatch(path, "[^%.]+") do
+        if segment ~= "game" then
+            current = current:FindFirstChild(segment)
+            if not current then return nil end
+        end
+    end
+    return current
+end
+
+local function explorerNode(instance, depth, maxDepth, budget)
+    budget.count += 1
+    local node = {
+        name = instance.Name,
+        class_name = instance.ClassName,
+        path = instance:GetFullName(),
+        children = {},
+    }
+    if depth < maxDepth and budget.count < 250 then
+        for _, child in ipairs(instance:GetChildren()) do
+            if budget.count >= 250 then break end
+            table.insert(node.children, explorerNode(child, depth + 1, maxDepth, budget))
+        end
+    end
+    return node
+end
+
+local function toVector3(value)
+    if type(value) == "table" and #value == 3 then
+        return Vector3.new(tonumber(value[1]) or 0, tonumber(value[2]) or 0, tonumber(value[3]) or 0)
+    end
+    error("Expected a three-number array for Vector3")
+end
+
+local function toColor3(value)
+    if type(value) == "table" and #value == 3 then
+        return Color3.new(
+            math.clamp(tonumber(value[1]) or 0, 0, 1),
+            math.clamp(tonumber(value[2]) or 0, 0, 1),
+            math.clamp(tonumber(value[3]) or 0, 0, 1)
+        )
+    end
+    error("Expected a three-number array for Color3")
+end
+
+local ALLOWED_CLASSES = {
+    Part = true, MeshPart = true, Model = true, Folder = true,
+    SpawnLocation = true, Script = true, LocalScript = true, ModuleScript = true,
+    Attachment = true, ProximityPrompt = true, ClickDetector = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true,
+    RemoteEvent = true, RemoteFunction = true, StringValue = true,
+    BoolValue = true, IntValue = true, NumberValue = true, Vector3Value = true,
+    Color3Value = true,
+}
+local ALLOWED_PROPERTIES = {
+    Name = true, Anchored = true, CanCollide = true, Transparency = true,
+    Material = true, Size = true, Position = true, Color = true,
+    Orientation = true, Shape = true, CastShadow = true, Reflectance = true,
+    Value = true, Enabled = true, Brightness = true, Range = true,
+    MaxActivationDistance = true, ActionText = true, ObjectText = true,
+}
+
+local function applyProperties(instance, properties)
+    if type(properties) ~= "table" then error("properties must be an object") end
+    for key, value in pairs(properties) do
+        if not ALLOWED_PROPERTIES[key] then
+            error("Property is not allowlisted: " .. tostring(key))
+        end
+        if key == "Size" or key == "Position" then
+            value = toVector3(value)
+        elseif key == "Color" then
+            value = toColor3(value)
+        elseif key == "Material" and type(value) == "string" then
+            value = Enum.Material[value]
+            if not value then error("Unknown material") end
+        elseif key == "Shape" and type(value) == "string" then
+            value = Enum.PartType[value]
+            if not value then error("Unknown part shape") end
+        end
+        instance[key] = value
+    end
+end
+
+local function execute(command)
+    local op = command.operation
+    local args = command.arguments or {}
+
+    if op == "status" then
+        return {
+            success = true,
+            place_id = game.PlaceId,
+            game_id = game.GameId,
+            place_name = game.Name,
+            is_playing = RunService:IsRunning(),
+            studio = true,
+        }
+    elseif op == "explorer" then
+        local path = args.root_path or "game"
+        local rootInstance = resolvePath(path)
+        if not rootInstance then error("Explorer path not found: " .. tostring(path)) end
+        local maxDepth = math.clamp(tonumber(args.max_depth) or 4, 1, 6)
+        return {success = true, tree = explorerNode(rootInstance, 0, maxDepth, {count = 0})}
+    elseif op == "read_script" then
+        local target = resolvePath(args.path)
+        if not target or not (target:IsA("Script") or target:IsA("LocalScript") or target:IsA("ModuleScript")) then
+            error("Script not found at the requested Explorer path")
+        end
+        local source = target.Source
+        if #source > 50000 then error("Script source exceeds 50 KB") end
+        return {success = true, path = target:GetFullName(), class_name = target.ClassName, source = source}
+    elseif op == "create_instance" then
+        local className = args.class_name
+        if not ALLOWED_CLASSES[className] then error("Instance class is not allowlisted") end
+        local parent = resolvePath(args.parent_path or "game.Workspace")
+        if not parent then error("Parent path not found") end
+        local instance = Instance.new(className)
+        instance.Name = tostring(args.name or className):sub(1, 100)
+        applyProperties(instance, args.properties or {})
+        instance.Parent = parent
+        if (className == "Script" or className == "LocalScript" or className == "ModuleScript") and type(args.source) == "string" then
+            if #args.source > 50000 then error("New script source exceeds 50 KB") end
+            instance.Source = args.source
+        end
+        return {success = true, path = instance:GetFullName(), class_name = instance.ClassName}
+    elseif op == "write_script" then
+        local target = resolvePath(args.path)
+        if not target or not (target:IsA("Script") or target:IsA("LocalScript") or target:IsA("ModuleScript")) then
+            error("Script not found at the requested Explorer path")
+        end
+        if type(args.source) ~= "string" or #args.source > 50000 then
+            error("Script source must be a string no larger than 50 KB")
+        end
+        target.Source = args.source
+        return {success = true, path = target:GetFullName(), bytes = #args.source}
+    elseif op == "output" or op == "playtest" then
+        local entries = {}
+        local errors, warnings = 0, 0
+        for _, item in ipairs(outputBuffer) do
+            local severity = item.severity
+            if string.find(severity, "Error") then errors += 1 end
+            if string.find(severity, "Warning") then warnings += 1 end
+            table.insert(entries, item)
+        end
+        return {
+            success = true,
+            is_playing = RunService:IsRunning(),
+            errors = errors,
+            warnings = warnings,
+            entries = entries,
+        }
+    end
+    error("Unsupported operation")
+end
+
+local function pollLoop(token)
+    while connected do
+        local ok, response = pcall(request, "GET", "/v1/plugin/poll", token)
+        if ok and response.Success then
+            if response.StatusCode == 200 and response.Body and #response.Body > 0 then
+                local decodedOk, command = pcall(function()
+                    return HttpService:JSONDecode(response.Body)
+                end)
+                if decodedOk and type(command) == "table" and type(command.id) == "string" then
+                    local result
+                    local ran, value = pcall(execute, command)
+                    if ran and type(value) == "table" then
+                        result = value
+                    else
+                        result = {success = false, error = tostring(value):sub(1, 1000)}
+                    end
+                    pcall(request, "POST", "/v1/plugin/result", token, {
+                        id = command.id,
+                        result = result,
+                    })
+                end
+            end
+        else
+            statusLabel.Text = "Connection error · check local bridge / HTTP access"
+            statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
+            task.wait(3)
+        end
+        task.wait(0.25)
+    end
+end
+
+connectButton.MouseButton1Click:Connect(function()
+    local token = tokenBox.Text:gsub("%s+", "")
+    if #token < 40 then
+        statusLabel.Text = "Token is missing or invalid"
+        return
+    end
+    plugin:SetSetting("KxkoBridgeToken", token)
+    connected = false
+    local ok, response = pcall(request, "GET", "/health", token)
+    -- /health is intentionally public on loopback; a successful response proves
+    -- Studio can reach the local bridge before authenticated polling starts.
+    if not ok or not response.Success then
+        statusLabel.Text = "Cannot reach 127.0.0.1:8765"
+        statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
+        return
+    end
+    connected = true
+    statusLabel.Text = "Connected · waiting for Kxko commands"
+    statusLabel.TextColor3 = Color3.fromRGB(130, 220, 150)
+    task.spawn(pollLoop, token)
+end)
+
+OPEN_BUTTON.Click:Connect(function()
+    widget.Enabled = not widget.Enabled
+end)
