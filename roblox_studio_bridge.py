@@ -227,8 +227,39 @@ class RobloxStudioBridge:
                 raise ValueError("Instance properties contain unsupported fields.")
         if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
             path = arguments.get("path")
-            if not isinstance(path, str) or not path.startswith("game.") or len(path) > 300:
-                raise ValueError("Target path must be a bounded game-relative Explorer path.")
+            # Models sometimes omit the conventional "game." prefix. Accept
+            # only known top-level Roblox services and normalize those paths;
+            # never reinterpret parent_path or arbitrary filesystem-like input.
+            if isinstance(path, str) and not path.startswith("game."):
+                service_roots = {
+                    "Workspace", "Players", "Lighting", "ReplicatedStorage",
+                    "ReplicatedFirst", "ServerScriptService", "ServerStorage",
+                    "StarterGui", "StarterPack", "StarterPlayer", "SoundService",
+                    "Teams", "TextChatService", "MaterialService",
+                }
+                first = path.split(".", 1)[0]
+                if first in service_roots:
+                    path = "game." + path
+                    arguments["path"] = path
+            valid_path = (
+                isinstance(path, str)
+                and path.startswith("game.")
+                and len(path) <= 300
+                and all(
+                    segment and segment not in {".", ".."}
+                    and re.fullmatch(r"[A-Za-z0-9_ -]{1,100}", segment)
+                    for segment in path.split(".")
+                )
+            )
+            if not valid_path:
+                supplied_keys = ", ".join(sorted(str(key) for key in arguments.keys())[:20])
+                raise ValueError(
+                    f"{operation} requires arguments.path as a bounded game-relative "
+                    f"Explorer path (for example game.Workspace.Part); received "
+                    f"{type(path).__name__} {str(path)[:100]!r}. "
+                    f"Available argument keys: {supplied_keys}. "
+                    "Use parent_path only with create_instance."
+                )
             if operation == "delete_instance" and len(path.split(".")) < 3:
                 raise ValueError("Deleting a top-level service or the game root is not allowed.")
         if operation == "update_instance":
