@@ -476,7 +476,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
       return {
         url: "https://openrouter.ai/api/v1/chat/completions",
         headers: bearer,
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], ...(rpdOnly ? {} : { max_tokens: 4096 }) }),
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
       };
     case "groq":
       return {
@@ -488,7 +488,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
       return {
         url: "https://api.cerebras.ai/v1/chat/completions",
         headers: bearer,
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], ...(rpdOnly ? {} : { max_tokens: 4096 }) }),
       };
     case "cohere":
       return {
