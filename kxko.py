@@ -2736,11 +2736,17 @@ def workspace_blend_filename_from_message(messages, workspace=None):
 def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_task_messages, projects, goals=None):
     """Keep the explicit Roblox task moving when a small model emits invalid or looping actions."""
     owner_text = " ".join(str(row[3]) for row in owner_task_messages if len(row) > 3).casefold()
-    if not owner_text and goals:
-        owner_text = " ".join(str(goal[1]) for goal in goals
-            if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active").casefold()
-    persistent_blend_goal = ".blend" in owner_text and any(word in owner_text for word in ("model", "modeling", "modelling", "blender"))
-    if not owner_task_active and not persistent_blend_goal:
+    active_goal_text = " ".join(
+        str(goal[1]) for goal in goals
+        if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
+    ).casefold()
+    if not owner_text:
+        owner_text = active_goal_text
+    persistent_blend_goal = ".blend" in owner_text and any(
+        word in owner_text for word in ("model", "modeling", "modelling", "blender")
+    )
+    persistent_roblox_goal = "roblox" in owner_text or "roblox" in active_goal_text
+    if not owner_task_active and not persistent_blend_goal and not persistent_roblox_goal:
         return action
     action_type = action.get("type") if isinstance(action, dict) else ""
 
@@ -2782,21 +2788,19 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         return action
 
     # Once a Roblox project exists, project-plan/task bookkeeping is not
-    # implementation progress. The small local decision model was repeatedly
-    # emitting update_project_task and malformed create_project_plan actions,
-    # exhausting the cycle without touching Studio. Route those choices to the
-    # live Studio bridge instead of allowing another duplicate plan/task update.
+    # implementation progress. Route those choices to a live-session status
+    # check so an active goal cannot burn cycles creating duplicate plans.
     if roblox_project_exists and action_type in {
         "create_project_plan", "update_project_task", "update_project",
         "register_project",
     }:
         decision["summary"] = (
-            "Stop repeating Roblox project bookkeeping. Inspect the live Roblox "
-            "Studio place through the authenticated bridge and continue implementation."
+            "Stop repeating Roblox project bookkeeping. Check the live Roblox Studio "
+            "plugin session through the authenticated bridge, then continue with real Studio work."
         )
         return {
             "type": "roblox_studio",
-            "operation": "explorer",
+            "operation": "status",
             "arguments": "{}",
         }
 
@@ -3172,6 +3176,16 @@ def coerce_model_action(action):
             if text.isdigit():
                 value = int(text)
         coerced[field] = value
+
+    # Task status is managed by the project database, not accepted as model
+    # input during plan creation. Strip harmless status/metadata keys from
+    # nested task objects rather than rejecting an otherwise valid plan.
+    if kind == "create_project_plan" and isinstance(coerced.get("tasks"), list):
+        coerced["tasks"] = [
+            {key: task[key] for key in ("title", "description") if key in task}
+            if isinstance(task, dict) else task
+            for task in coerced["tasks"]
+        ]
     return coerced
 
 
@@ -4418,10 +4432,22 @@ def autonomous_cycle(run_deadline=None):
     memory = get_memory(30)
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
-    if any(isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
-        and ".blend" in str(goal[1]).casefold()
-        and any(word in str(goal[1]).casefold() for word in ("model", "modeling", "modelling", "blender"))
-        for goal in goals):
+    if any(
+        isinstance(goal, (list, tuple))
+        and len(goal) > 2
+        and goal[2] == "active"
+        and (
+            "roblox" in str(goal[1]).casefold()
+            or (
+                ".blend" in str(goal[1]).casefold()
+                and any(
+                    word in str(goal[1]).casefold()
+                    for word in ("model", "modeling", "modelling", "blender")
+                )
+            )
+        )
+        for goal in goals
+    ):
         owner_task_active = True
     if owner_task_active:
         # Keep unrelated historical projects and decisions out of the small model's task context.
@@ -4630,10 +4656,14 @@ def autonomous_cycle(run_deadline=None):
                 "Blender/train or any other previous project unless the newest message asks for it. "
                 "Do not merely acknowledge the request; begin the requested work now. "
                 "Only use action types listed in AVAILABLE ACTIONS. There is no create_roblox_game or "
-                "create_robolex_game action. For Roblox work, use browser_search for research, "
-                "create_project_plan for a persistent development plan, open_application to launch "
-                "Roblox Studio if installed, and permitted desktop actions to build and verify. "
-                "Spell Roblox correctly. Never return to a paused project unless the owner asks."
+                "create_robolex_game action. For Roblox work, use the authenticated roblox_studio bridge "
+                "against the live Studio session. Start with status, then inspect Explorer and continue "
+                "with concrete supported Studio operations. An active Roblox project already has persistent "
+                "planning, so do not create another plan, register another project, or update task bookkeeping "
+                "as a substitute for Studio work. The bridge records session evidence from successful Studio "
+                "operations; do not create separate verification plans or scripts. Never claim verification "
+                "without same-session status, Explorer, and playtest evidence. Never return to a paused project "
+                "unless the owner asks."
             )
         else:
             context["instruction"] = (
@@ -4962,6 +4992,37 @@ def autonomous_cycle(run_deadline=None):
         if signature in recent_actions:
             print("\nREPETITION DETECTED:", kind)
             context["rejected_decision"] = decision
+
+            if kind == "roblox_studio":
+                # Advance after a repeated Studio operation without spending
+                # another slow model call on the same request.
+                recovery_actions = [
+                    {"type": "roblox_studio", "operation": "status", "arguments": "{}"},
+                    {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"},
+                    {"type": "roblox_studio", "operation": "output", "arguments": "{}"},
+                    {"type": "roblox_studio", "operation": "playtest", "arguments": "{}"},
+                ]
+                recovery_action = next(
+                    (
+                        candidate for candidate in recovery_actions
+                        if json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+                        not in recent_actions
+                        and action_failure_signature(candidate) not in failed_actions
+                    ),
+                    None,
+                )
+                if recovery_action is not None:
+                    action = recovery_action
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "The previous Studio operation was already attempted. Advance to "
+                        "the next untried live-session inspection or verification operation."
+                    )
+                    kind = action["type"]
+                    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+                    failure_signature = action_failure_signature(action)
+                    print("REPETITION RECOVERY: roblox_studio ->", action["operation"])
+                    break
 
             if kind == "list_files":
                 # The workspace inventory is already captured at the start of
