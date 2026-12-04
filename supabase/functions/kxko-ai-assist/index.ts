@@ -12,17 +12,21 @@ const TOTAL_UPSTREAM_BUDGET_MS = 32000;
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
+  // Prefer Requesty's confirmed free Nemotron route to spread usage across
+  // the free providers. On Requesty 429/timeout, fall through to proven Cohere.
+  "KXKO_API#10": "requesty",
+  "KXKO_API#7": "cohere",
+  "KXKO_API#9": "novita",
   OPENROUTER_API_KEY: "openrouter",
   "Kxko_Api#1": "groq",
   "Kxko_Api#3": "gemini",
   "Kxko_Api#5": "cloudflare",
-  "Kxko_Api#6": "cerebras",
-  "Kxko_Api#7": "cohere",
+  // Kxko_Api#6 is reserved for the explicit nvidia_dev_test route only.
 };
 
 // Only configured providers with supported request adapters are allowed.
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "gemini", "cloudflare", "cohere",
+  "openrouter", "groq", "gemini", "cloudflare", "cohere", "novita", "requesty",
   ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
 ]);
 
@@ -33,17 +37,21 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
-  cohere: { env: "AI_COHERE_MODEL", fallback: "command-r-08-2024" },
+  cohere: { env: "AI_COHERE_MODEL", fallback: "command-a-03-2025" },
+  // These defaults are explicitly free-tier models; do not silently route to paid models.
+  // Novita's official catalogue currently marks Ling 3.0 Tiny and Macaron V1 Tall
+  // at $0/M input and output. Intersect these exact IDs with this key's live catalogue.
+  novita: { env: "AI_NOVITA_MODEL", fallback: "inclusionai/ling-3.0-tiny" },
+  requesty: { env: "", fallback: "nvidia/nemotron-3-super-120b-a12b" },
   cerebras: { env: "AI_CEREBRAS_MODEL", fallback: "llama3.1-8b" },
 };
 
 const setting = (name: string, fallback = "") =>
-  (Deno.env.get(name) ?? fallback).trim();
+  name ? (Deno.env.get(name) ?? fallback).trim() : fallback.trim();
 
-// Per-model quota classification can be overridden in Supabase with
-// AI_MODEL_QUOTA_POLICIES={"cohere/command-a-03-2025":"rpd"}.
-// RPD-only models receive no artificial completion-token ceiling. Providers
-// with token-throughput limits retain conservative output ceilings.
+// Quota type is model/provider-specific. Override in Supabase with
+// AI_MODEL_QUOTA_POLICIES={"requesty":"rpd","cohere":"rpd"}.
+// RPD-only models are not artificially truncated by completion-token ceilings.
 function quotaPolicy(provider: string, model: string): "rpd" | "token" | "mixed" {
   try {
     const raw = setting("AI_MODEL_QUOTA_POLICIES");
@@ -55,8 +63,8 @@ function quotaPolicy(provider: string, model: string): "rpd" | "token" | "mixed"
   } catch {
     console.log("[KXKO_AI] invalid AI_MODEL_QUOTA_POLICIES; using provider defaults");
   }
-  if (provider === "cohere") return "rpd";
-  if (provider === "groq" || provider === "cloudflare" || provider === "cerebras") return "token";
+  if (provider === "requesty" || provider === "cohere") return "rpd";
+  if (provider === "groq" || provider === "cloudflare" || provider === "cerebras" || provider === "novita") return "token";
   return "mixed";
 }
 
@@ -70,13 +78,18 @@ function routing(): Record<string, string> {
     }
     const result = { ...DEFAULT_ROUTING };
     for (const [name, provider] of Object.entries(parsed)) {
+      // Never allow the NVIDIA debug credential to be remapped into production routing.
+      if (name === "Kxko_Api#6") {
+        console.log("[KXKO_AI] reserved_dev_credential_ignored", JSON.stringify({ credential: name }));
+        continue;
+      }
       if (typeof provider !== "string" || !ALLOWED_PROVIDERS.has(provider)) {
         console.log("[KXKO_AI] invalid_provider_mapping", JSON.stringify({ credential: name }));
         continue;
       }
       result[name] = provider;
     }
-    // Preserve the explicit default mapping for Cerebras (#6) and Cohere (#7).
+    // Preserve the explicit default mappings for existing credentials and the new Novita/Requesty keys.
     return result;
   } catch {
     console.log("[KXKO_AI] AI_CREDENTIAL_PROVIDERS is invalid; using default routing");
@@ -165,13 +178,134 @@ async function modelsFor(
           .filter((m: any) => Array.isArray(m?.endpoints) && m.endpoints.includes("chat"))
           .map((m: any) => m?.name ?? m?.id)
           .filter((id: any) => typeof id === "string" && id.length > 0);
-        if (live.length) return [...new Set(live)];
+        // This account's successful structured-output model is command-a-03-2025.
+        // Prefer it alone instead of parallel-probing Aya models that reject response_format.
+        const structuredOutputModel = live.find((id: string) => id === "command-a-03-2025");
+        if (structuredOutputModel) return [structuredOutputModel];
+        const compatible = live.filter((id: string) => !/aya|vision|embed|rerank/i.test(id));
+        if (compatible.length) return [compatible[0]];
       }
       console.log("[KXKO_AI] cohere_model_discovery_failed", JSON.stringify({ status: response.status }));
     } catch (error) {
       console.log("[KXKO_AI] cohere_model_discovery_failed", safeDetail(error, credentialKey));
     }
     return primary ? [primary] : [];
+  }
+
+  if (provider === "novita") {
+    // Use only IDs listed as $0 input/$0 output in Novita's official model catalogue.
+    // The selected model is still checked against this key's live /v1/models response.
+    const officiallyFreeModels = [
+      "inclusionai/ling-3.0-tiny",
+      "mindai/macaron-v1-tall",
+    ];
+    const freeCandidates = [
+      ...(officiallyFreeModels.includes(primary) ? [primary] : []),
+      ...officiallyFreeModels,
+    ];
+    try {
+      const response = await fetch("https://api.novita.ai/openai/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const available = new Set((data?.data ?? [])
+          .map((m: any) => m?.id)
+          .filter((id: any) => typeof id === "string"));
+        const selected = freeCandidates.find((id) => available.has(id));
+        if (selected) {
+          console.log("[KXKO_AI] novita_free_model_selected", JSON.stringify({ model: selected }));
+          return [selected];
+        }
+        console.log("[KXKO_AI] novita_no_known_free_model_available", JSON.stringify({
+          available_count: available.size,
+          checked_free_models: freeCandidates.length,
+        }));
+        return [];
+      }
+      console.log("[KXKO_AI] novita_model_discovery_failed", JSON.stringify({ status: response.status }));
+    } catch (error) {
+      console.log("[KXKO_AI] novita_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return [];
+  }
+
+  if (provider === "requesty") {
+    // Requesty's published Free plan currently exposes these zero-cost chat models.
+    // Match the account's live catalogue by exact ID or provider-prefixed suffix.
+    // Do not use any paid Requesty model as an automatic fallback.
+    const freeCandidates = [
+      "nemotron-3.5-lightning-30b-a3b",
+      "nemotron-3-ultra-550b-a55b",
+      "nemotron-3-nano-omni-30b-a3b-reasoning",
+      "gemma-4-31b-it",
+    ];
+    try {
+      const response = await fetch("https://router.requesty.ai/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const available = (data?.data ?? [])
+          .map((m: any) => m?.id)
+          .filter((id: any) => typeof id === "string");
+        const selected = freeCandidates
+          .map((candidate) => {
+            const base = candidate.split("/").pop()!.toLowerCase();
+            return available.find((id: string) => {
+              const normalized = id.toLowerCase();
+              return normalized === candidate.toLowerCase() ||
+                normalized === base ||
+                normalized.endsWith("/" + base) ||
+                normalized.endsWith("-" + base);
+            });
+          })
+          .find(Boolean);
+        if (selected) {
+          console.log("[KXKO_AI] requesty_free_model_selected", JSON.stringify({
+            model: selected, free_candidates_available: true,
+          }));
+          return [selected];
+        }
+        console.log("[KXKO_AI] requesty_no_known_free_model_available", JSON.stringify({
+          available_count: available.length,
+          checked_free_models: freeCandidates.length,
+        }));
+        return [];
+      }
+      console.log("[KXKO_AI] requesty_model_discovery_failed", JSON.stringify({ status: response.status }));
+    } catch (error) {
+      console.log("[KXKO_AI] requesty_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return [];
+  }
+
+  if (provider === "nvidia") {
+    // NVIDIA is deliberately reachable only through the explicit nvidia_dev_test task.
+    // Discover models live; do not fall back to retired or guessed model IDs.
+    try {
+      const response = await fetch("https://integrate.api.nvidia.com/v1/models", {
+        headers: { Authorization: `Bearer ${credentialKey}` },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!response.ok) {
+        console.log("[KXKO_AI] nvidia_model_discovery_failed", JSON.stringify({ status: response.status }));
+        return [];
+      }
+      const data = await response.json();
+      const available = (data?.data ?? [])
+        .map((m: any) => m?.id)
+        .filter((id: any) => typeof id === "string");
+      const configured = setting("AI_NVIDIA_MODEL");
+      if (configured) return available.includes(configured) ? [configured] : [];
+      const preferred = available.filter((id: string) => /coder|instruct|nemotron/i.test(id));
+      return [...new Set((preferred.length ? preferred : available).slice(0, 3))];
+    } catch (error) {
+      console.log("[KXKO_AI] nvidia_model_discovery_failed", safeDetail(error, credentialKey));
+      return [];
+    }
   }
 
   if (provider === "groq") {
@@ -185,16 +319,28 @@ async function modelsFor(
         const live = (data?.data ?? [])
           .filter((m: any) => typeof m?.id === "string" && m?.active !== false)
           .map((m: any) => m.id)
-          .filter((id: string) => !/whisper|embedding|tts|speech|audio|guard|moderation|safeguard/i.test(id));
-        if (live.length) {
-          console.log("[KXKO_AI] groq_live_models_discovered", JSON.stringify({ count: live.length, models: live }));
-          return [...new Set(live)];
+          // Avoid audio/TTS models and models that require separate terms acceptance.
+          .filter((id: string) =>
+            !/whisper|embedding|tts|speech|audio|guard|moderation|safeguard|canopylabs\/orpheus/i.test(id)
+          )
+          // Prefer models that have already returned valid Kxko JSON. Avoid
+          // gpt-oss-120b while its organisation is close to the daily token cap.
+          .filter((id: string) => id !== "openai/gpt-oss-120b");
+        const proven = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+          .filter((id) => live.includes(id));
+        const selected = proven.length ? proven : live.slice(0, 3);
+        if (selected.length) {
+          console.log("[KXKO_AI] groq_safe_models_selected", JSON.stringify({
+            available_count: live.length,
+            selected,
+          }));
+          return [...new Set(selected)];
         }
       }
     } catch (error) {
       console.log("[KXKO_AI] groq_model_discovery_failed", safeDetail(error, credentialKey));
     }
-    return [...new Set([primary, "llama-3.1-8b-instant", "gemma2-9b-it", "qwen/qwen3-32b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", setting(cfg.fallbackEnv ?? "")].filter(Boolean))];
+    return ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.1-8b-instant", "gemma2-9b-it"];
   }
 
   if (provider === "sambanova") {
@@ -333,9 +479,9 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
 
 function quotaKind(detail: string): "rpd" | "token" | "rpm" | "unknown" {
   const normalized = detail.toLowerCase();
-  if (/\brpd\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
-  if (/\btpm\b|\btpd\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
-  if (/\brpm\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
+  if (/\\brpd\\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
+  if (/\\btpm\\b|\\btpd\\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
+  if (/\\brpm\\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
   return "unknown";
 }
 
@@ -420,7 +566,7 @@ function retryDelayMs(response: Response, data: any): number {
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras") {
+  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras" || provider === "novita" || provider === "requesty" || provider === "nvidia") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
@@ -461,7 +607,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
     model,
     messages: [{ role: "user", content: prompt }],
     ...(provider === "groq" ? {
-      ...(rpdOnly ? {} : { max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024 }),
+      max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024,
       response_format: { type: "json_object" },
       // These reasoning controls are GPT-OSS-specific; don't send them to Qwen.
       ...(model.startsWith("openai/gpt-oss") ? {
@@ -488,7 +634,38 @@ function requestFor(provider: string, key: string, model: string, prompt: string
       return {
         url: "https://api.cerebras.ai/v1/chat/completions",
         headers: bearer,
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], ...(rpdOnly ? {} : { max_tokens: 4096 }) }),
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 4096 }),
+      };
+    case "nvidia":
+      return {
+        url: "https://integrate.api.nvidia.com/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({
+          model, messages: [{ role: "user", content: prompt }],
+          max_tokens: 4096,
+        }),
+      };
+    case "novita":
+      return {
+        url: "https://api.novita.ai/openai/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({
+          model, messages: [{ role: "user", content: prompt }],
+          ...(rpdOnly ? {} : { max_tokens: 4096 }),
+        }),
+      };
+    case "requesty":
+      return {
+        url: "https://router.requesty.ai/v1/chat/completions",
+        headers: {
+          ...bearer,
+          "HTTP-Referer": "https://kxko.app",
+          "X-Title": "Kxko",
+        },
+        body: JSON.stringify({
+          model, messages: [{ role: "user", content: prompt }],
+          ...(rpdOnly ? {} : { max_tokens: 4096 }),
+        }),
       };
     case "cohere":
       return {
@@ -508,7 +685,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: prompt }],
-          ...(rpdOnly ? {} : { max_tokens: 4096 }),
+          max_tokens: 4096,
           response_format: { type: "json_object" },
         }),
       };
@@ -524,7 +701,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.2,
-            ...(rpdOnly ? {} : { maxOutputTokens: 4096 }),
+            maxOutputTokens: 4096,
             responseMimeType: "application/json",
           },
         }),
@@ -720,9 +897,8 @@ async function attemptProviderModelsInParallel(
   models: string[], prompt: string, deadline: number,
   attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  // Probe up to four models sequentially so model-specific failures can fall
-  // through to alternatives without flooding providers with parallel requests.
-  // A 401/403/429 is credential-level: stop rather than waste calls on the same key.
+  // Probe models sequentially so one credential never exceeds its concurrency
+  // allowance. RPD exhaustion is distinguished from token and short-window limits.
   const candidates = [...new Set(models)].slice(0, 4);
   for (const model of candidates) {
     const started = Date.now();
@@ -731,13 +907,33 @@ async function attemptProviderModelsInParallel(
 
     try {
       const request = requestFor(credential.provider, credential.key, model, prompt);
-      const response = await fetch(request.url, {
-        method: "POST",
-        headers: request.headers,
-        body: request.body,
-        signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, remaining)),
-      });
-      const data = await response.json().catch(() => ({}));
+      let response: Response;
+      let data: any = {};
+      let requestyRetries = 0;
+      while (true) {
+        response = await fetch(request.url, {
+          method: "POST",
+          headers: request.headers,
+          body: request.body,
+          signal: AbortSignal.timeout(Math.min(PER_PROVIDER_TIMEOUT_MS, deadline - Date.now())),
+        });
+        data = await response.json().catch(() => ({}));
+        const raw429 = typeof data?.error?.message === "string" ? data.error.message
+          : typeof data?.error === "string" ? data.error
+          : typeof data?.message === "string" ? data.message : "";
+        // Requesty has returned transient organization-concurrency 429s.
+        // Keep calls serial and back off; never retry a daily-quota rejection.
+        if (credential.provider !== "requesty" || response.status !== 429 ||
+            isDailyQuotaError(raw429) || requestyRetries >= 2) break;
+        const delay = Math.max(retryDelayMs(response, data), 1200 * (requestyRetries + 1));
+        if (Date.now() + delay + 1000 >= deadline) break;
+        requestyRetries++;
+        console.log("[KXKO_AI] requesty_serial_backoff", JSON.stringify({
+          credential: credential.name, model, retry: requestyRetries,
+          delay_ms: delay, quota_kind: quotaKind(raw429),
+        }));
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
       const elapsed_ms = Date.now() - started;
 
       if (!response.ok) {
@@ -757,7 +953,8 @@ async function attemptProviderModelsInParallel(
         if ([401, 403, 429].includes(response.status)) {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
-            model, status: response.status, daily_quota: isDailyQuotaError(raw), quota_kind: quotaKind(raw),
+            model, status: response.status, daily_quota: isDailyQuotaError(raw),
+            quota_kind: quotaKind(raw),
             remaining_models_skipped: Math.max(0, candidates.length - candidates.indexOf(model) - 1),
             reason: response.status === 429 ? "Credential rate limit or quota exhausted" : "Credential authentication or permission failure",
           }));
@@ -830,7 +1027,7 @@ Deno.serve(async (req) => {
     "complex_work,blender_planning,research_summary",
   ).split(",").map((item) => item.trim()).filter(Boolean);
   const allowedTasks = new Set([
-    "complex_work", "decision_eval", ...configuredTasks,
+    "complex_work", "decision_eval", "nvidia_dev_test", ...configuredTasks,
   ]);
 
   if (!allowedTasks.has(task)) return json(403, { error: "task not allowed" });
@@ -840,6 +1037,27 @@ Deno.serve(async (req) => {
       error: "prompt too long",
       max_chars: MAX_PROMPT_CHARS,
       received_chars: prompt.length,
+    });
+  }
+
+  // Explicit, owner-authenticated NVIDIA test route. It returns before the normal
+  // production routing loop, so NVIDIA can never become an automatic fallback.
+  if (task === "nvidia_dev_test") {
+    const credential = { name: "Kxko_Api#6", provider: "nvidia", key: setting("Kxko_Api#6") };
+    if (!credential.key) return json(503, { error: "NVIDIA dev-test credential is not configured" });
+    const models = await modelsFor("nvidia", task, credential.key);
+    if (!models.length) return json(503, { error: "No available NVIDIA dev-test model found; check AI_NVIDIA_MODEL or the live model catalogue" });
+    const attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }> = [];
+    const cycleId = crypto.randomUUID();
+    const winner = await attemptProviderModelsInParallel(
+      credential, models, prompt, Date.now() + TOTAL_UPSTREAM_BUDGET_MS, attempts,
+    );
+    await persistProviderAttempts(attempts, cycleId);
+    if (!winner) return json(502, { error: "NVIDIA dev-test failed", cycle_id: cycleId, attempts });
+    return json(200, {
+      task, provider: "nvidia", credential: credential.name, model: winner.model,
+      text: winner.text, elapsed_ms: winner.elapsed_ms, cycle_id: cycleId,
+      dev_test_only: true, attempts,
     });
   }
 
@@ -928,7 +1146,8 @@ Deno.serve(async (req) => {
 
     if (credential.provider === "groq" || credential.provider === "openrouter" ||
         credential.provider === "gemini" || credential.provider === "cloudflare" ||
-        credential.provider === "cohere" || credential.provider === "cerebras") {
+        credential.provider === "cohere" || credential.provider === "cerebras" ||
+        credential.provider === "novita" || credential.provider === "requesty") {
       const winner = credential.provider === "groq"
         ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
         : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
@@ -1047,7 +1266,8 @@ Deno.serve(async (req) => {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
             model, status: response.status,
-            daily_quota: isDailyQuotaError(rawDetail), quota_kind: quotaKind(rawDetail),
+            daily_quota: isDailyQuotaError(rawDetail),
+            quota_kind: quotaKind(rawDetail),
           }));
           break;
         }
