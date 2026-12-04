@@ -1590,22 +1590,39 @@ def get_recent_failed_actions(limit=30):
     return signatures
 
 
+def _action_payload_failed(payload):
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("success") is False:
+        return True
+    # Roblox output/playtest calls can succeed as bridge transports while
+    # reporting Lua/plugin errors inside the returned result envelope.
+    try:
+        if int(payload.get("errors", 0) or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    nested = payload.get("result")
+    if isinstance(nested, dict) and _action_payload_failed(nested):
+        return True
+    return False
+
+
 def action_result_failed(result):
     if isinstance(result, dict):
-        return result.get("success") is False
+        return _action_payload_failed(result)
     if not isinstance(result, str):
         return False
 
     normalized = result.lstrip()
-    # Some tools (notably Roblox Studio) return a dict that execute_action()
-    # serializes to JSON text. Parse that envelope before deciding whether the
-    # action failed; otherwise {"success": false} is incorrectly accepted.
+    # Some tools serialize result envelopes as JSON text. Treat embedded
+    # Studio/plugin errors as failures even when the bridge itself returned 200.
     if normalized.startswith("{"):
         try:
             payload = json.loads(normalized)
         except (TypeError, ValueError):
             payload = None
-        if isinstance(payload, dict) and payload.get("success") is False:
+        if isinstance(payload, dict) and _action_payload_failed(payload):
             return True
 
     failure_prefixes = (
@@ -2263,7 +2280,7 @@ class AIProvider:
                         raw_error, re.IGNORECASE
                     ))
                     if quota_failure or transient_failure:
-                        cooldown_seconds = 300 if quota_failure else 60
+                        cooldown_seconds = 30 if quota_failure else 15
                         self.gateway_cooldown_until = max(
                             self.gateway_cooldown_until,
                             time.monotonic() + cooldown_seconds
