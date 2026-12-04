@@ -4776,6 +4776,10 @@ def autonomous_cycle(run_deadline=None):
             )
 
     memory = get_memory(30)
+    # Keep a separate operational snapshot before owner-task filtering removes
+    # planner events. Successful action results are execution state, not
+    # conversational history, and must remain available to continuation logic.
+    operational_memory = memory
 
     owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
     if any(
@@ -4834,7 +4838,7 @@ def autonomous_cycle(run_deadline=None):
             latest_action = latest_decision.get("action", {})
             if isinstance(latest_action, dict) and latest_action.get("type") == "read_file":
                 latest_result = next(
-                    (item[2] for item in memory if len(item) >= 3 and item[1] == "result"),
+                    (item[2] for item in operational_memory if len(item) >= 3 and item[1] == "result"),
                     None,
                 )
                 if isinstance(latest_result, str) and not action_result_failed(latest_result):
@@ -4852,7 +4856,7 @@ def autonomous_cycle(run_deadline=None):
             latest_action = latest_decision.get("action", {})
             if isinstance(latest_action, dict) and latest_action.get("type") == "inspect_blender_file":
                 latest_result = next(
-                    (item[2] for item in memory if len(item) >= 3 and item[1] == "result"),
+                    (item[2] for item in operational_memory if len(item) >= 3 and item[1] == "result"),
                     None,
                 )
                 if isinstance(latest_result, str) and not action_result_failed(latest_result):
