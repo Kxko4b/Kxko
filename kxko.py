@@ -1688,18 +1688,27 @@ def roblox_action_evaluation(action, result):
         detail_text = str(detail)
         if "Script not found at the requested Explorer path" in detail_text:
             next_direction = (
-                "The requested script path does not exist in the game Explorer. Do NOT retry "
-                "write_script, invent a path, or target RobloxStudioBridge.plugin.lua / any plugin "
-                "container. First run explorer on game.ServerScriptService, game.ReplicatedStorage, "
-                "and game.StarterPlayer. Only read or edit a Script/LocalScript/ModuleScript whose "
-                "exact full game-relative path appears in that returned Explorer tree. If no suitable "
-                "game script exists, choose a small justified create_instance operation instead."
+                "The requested script path does not exist. Stop all script creation/editing attempts for now. "
+                "The very next Roblox Studio action MUST be explorer with root_path=game and max_depth=5. "
+                "Use only exact paths and class names in the returned tree. Do not invent BR648_DrivingServer "
+                "or any other script name, do not target the bridge/plugin, and do not add arbitrary movement "
+                "mechanics. After inspecting the real game structure, identify a feature grounded in existing "
+                "game objects and scripts."
+            )
+        elif "write_script requires arguments.source" in detail_text or "Script source must be a string" in detail_text:
+            next_direction = (
+                "The write_script request was malformed because complete script text was not supplied as a "
+                "string in arguments.source. No code change occurred. Do not retry write_script and do not "
+                "create a new script. First run explorer on game, then read an exact existing script path "
+                "returned by that tree. Only propose write_script after you have the full existing source "
+                "and a specific game-related reason to change it; include the entire updated source as a "
+                "plain string in arguments.source (under 50 KB)."
             )
         else:
             next_direction = (
-                "Diagnose this exact operation error. Do not assume plugin pairing is missing "
-                "unless the bridge explicitly reports that the plugin is disconnected. Do not repeat "
-                "the failed operation unchanged."
+                "Diagnose this exact operation error. Do not repeat the failed operation unchanged. "
+                "If the issue concerns a script path or source, stop editing and inspect the live game "
+                "Explorer before selecting another action."
             )
         return {
             "assessment": "The Roblox Studio operation did not succeed: " + detail_text[:220],
