@@ -1022,6 +1022,8 @@ def owner_message_requires_action(messages):
     if any(re.search(pattern, body) for pattern in compound_task_patterns):
         return True
     task_patterns = (
+        # "PRIORITY: fix/continue/inspect ..." is an explicit work request.
+        r"^\s*priority\s*:\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
         r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
