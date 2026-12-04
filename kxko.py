@@ -3296,8 +3296,8 @@ def owner_task_model_failure_fallback(messages, goals=None):
             preferred = [
                 entry for entry in candidates
                 if (
-                    entry["relative_path"].replace("/", "\\\\").casefold()
-                    == "plugins\\\\localscript.rbxmx"
+                    entry["relative_path"].replace(chr(92), "/").casefold()
+                    == "plugins/localscript.rbxmx"
                     or any(marker in entry["relative_path"].casefold() for marker in (
                         "10366079803", "user_localscript", "rail builder", "rail_builder",
                     ))
@@ -3307,8 +3307,8 @@ def owner_task_model_failure_fallback(messages, goals=None):
             # Prefer its exact local XML source over cached binary package versions
             # of the same Marketplace asset. Never inspect an unrelated plugin.
             preferred.sort(
-                key=lambda entry: 0 if entry["relative_path"].replace("/", "\\\\").casefold()
-                == "plugins\\\\localscript.rbxmx" else 1
+                key=lambda entry: 0 if entry["relative_path"].replace(chr(92), "/").casefold()
+                == "plugins/localscript.rbxmx" else 1
             )
             if preferred:
                 selected = preferred[0]
