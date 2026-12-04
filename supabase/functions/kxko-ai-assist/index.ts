@@ -461,7 +461,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
     model,
     messages: [{ role: "user", content: prompt }],
     ...(provider === "groq" ? {
-      max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024,
+      ...(rpdOnly ? {} : { max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024 }),
       response_format: { type: "json_object" },
       // These reasoning controls are GPT-OSS-specific; don't send them to Qwen.
       ...(model.startsWith("openai/gpt-oss") ? {
