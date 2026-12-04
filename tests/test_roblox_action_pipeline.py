@@ -1,0 +1,98 @@
+import json
+import unittest
+
+import kxko
+
+
+class RobloxActionPipelineTests(unittest.TestCase):
+    def test_json_serialized_success_payload_is_unwrapped(self):
+        result = json.dumps({
+            "success": True,
+            "place_id": 109680537693500,
+            "tree": {"path": "Workspace", "children": []},
+        })
+        payload = kxko.action_result_payload(result)
+        self.assertIsInstance(payload, dict)
+        self.assertTrue(payload["success"])
+        self.assertFalse(kxko.action_result_failed(result))
+
+    def test_successful_explorer_is_not_evaluated_as_a_bridge_failure(self):
+        action = {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"}
+        result = json.dumps({
+            "success": True,
+            "place_id": 109680537693500,
+            "tree": {"path": "Workspace", "children": []},
+        })
+        evaluation = kxko.roblox_action_evaluation(action, result)
+        self.assertIn("Successfully inspected", evaluation["assessment"])
+        self.assertNotIn("failed", evaluation["assessment"].casefold())
+        self.assertIn("create_instance", evaluation["next_direction"])
+        self.assertEqual(evaluation["usefulness"], "medium")
+
+    def test_successful_instance_creation_is_recognized_as_real_progress(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "create_instance",
+            "arguments": json.dumps({
+                "class_name": "Folder",
+                "name": "Gameplay",
+                "parent_path": "game.Workspace",
+            }),
+        }
+        result = json.dumps({
+            "success": True,
+            "path": "Workspace.Gameplay",
+            "class_name": "Folder",
+        })
+        evaluation = kxko.roblox_action_evaluation(action, result)
+        self.assertIn("successfully created", evaluation["assessment"].casefold())
+        self.assertEqual(evaluation["usefulness"], "high")
+
+    def test_actual_bridge_failure_remains_a_failure(self):
+        action = {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"}
+        result = json.dumps({
+            "success": False,
+            "error": "Timed out waiting for the Roblox Studio plugin.",
+        })
+        evaluation = kxko.roblox_action_evaluation(action, result)
+        self.assertIn("did not succeed", evaluation["assessment"])
+        self.assertIn("exact operation error", evaluation["next_direction"])
+        self.assertTrue(kxko.action_result_failed(result))
+
+    def test_paused_rail_builder_task_does_not_override_new_roblox_game_goal(self):
+        messages = [(
+            "owner-message",
+            "conversation",
+            "message",
+            "Stop the GitHub synchronisation and Rail Builder recovery task for now. "
+            "Resume the Roblox game project in the existing Roblox Studio session. "
+            "Do not touch unrelated repositories.",
+        )]
+        stale_goals = [(
+            17,
+            "UPDATE: inspect LocalScript.rbxmx and remove the duplicate Rail Builder toolbar button",
+            "active",
+        )]
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, stale_goals))
+
+    def test_explicit_duplicate_toolbar_repair_is_still_detected(self):
+        messages = [(
+            "owner-message",
+            "conversation",
+            "message",
+            "Fix the duplicate Rail Builder toolbar button in the Roblox Studio plugin.",
+        )]
+        self.assertTrue(kxko.roblox_plugin_repair_requested(messages, []))
+
+    def test_generic_bridge_mention_is_not_a_plugin_repair_request(self):
+        messages = [(
+            "owner-message",
+            "conversation",
+            "message",
+            "Use the Roblox Studio bridge to inspect the existing game and create an object.",
+        )]
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
