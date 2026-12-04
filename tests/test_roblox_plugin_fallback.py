@@ -32,6 +32,47 @@ class RobloxPluginFallbackTests(unittest.TestCase):
             (17, "Resume the Roblox Studio integration and plugin repair", "active")
         ]
 
+    def test_cached_approved_rail_builder_read_goes_directly_to_safe_edit(self):
+        script = (
+            "-- Kxko Rail Builder v3\\n"
+            'local toolbar = plugin:CreateToolbar("Kxko Rail Builder")\\n'
+            'local openButton = toolbar:CreateButton("Rail Builder", "desc", "")\\n'
+        )
+        xml = (
+            "<roblox><Item><Properties>"
+            "<ProtectedString name=\\"Source\\"><![CDATA["
+            + script + script
+            + "]]></ProtectedString><string name=\\"Name\\">Rail Builder</string>"
+            "</Properties></Item></roblox>"
+        )
+        context = {
+            "previous_file_read": {
+                "path": "%LOCALAPPDATA%\\\\Roblox\\\\Plugins\\\\LocalScript.rbxmx",
+                "content": xml,
+                "truncated": False,
+            }
+        }
+        with patch.object(kxko, "database_connection", memory_agent_state):
+            decision = kxko.owner_task_model_failure_fallback([], self.goals, context)
+
+        self.assertEqual(decision["action"]["type"], "edit_file")
+        self.assertTrue(decision["action"]["path"].endswith("Plugins\\\\LocalScript.rbxmx"))
+        self.assertEqual(decision["action"]["content"].count("-- Kxko Rail Builder v3"), 1)
+        self.assertEqual(decision["action"]["content"].count('plugin:CreateToolbar("Kxko Rail Builder")'), 1)
+        self.assertIn('<string name=\\"Name\\">Rail Builder</string>', decision["action"]["content"])
+
+    def test_duplicate_helper_refuses_nonidentical_script_copies(self):
+        first = "-- Kxko Rail Builder v3\\nprint('first')\\n"
+        second = "-- Kxko Rail Builder v3\\nprint('different')\\n"
+        xml = (
+            "<roblox><Item><Properties>"
+            "<ProtectedString name=\\"Source\\"><![CDATA["
+            + first + second
+            + "]]></ProtectedString></Properties></Item></roblox>"
+        )
+        with self.assertRaises(ValueError):
+            kxko.deduplicate_rail_builder_plugin_xml(xml)
+
     def test_model_failure_requests_filename_only_listing(self):
         with patch.object(kxko, "database_connection", memory_agent_state):
             decision = kxko.owner_task_model_failure_fallback([], self.goals)
