@@ -4163,21 +4163,29 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         pattern = action["pattern"]
         if pattern not in ("*.rbxmx", "*.rbxm", "*.lua"):
             raise ValueError("Unsupported Roblox plugin file pattern.")
+        # Search only plugin package/source filenames. Never read or return file contents.
+        # Resolve every hit and keep it inside the approved Roblox data directory.
         entries = []
-        for child in sorted(path.iterdir(), key=lambda item: item.name.casefold()):
-            if child.is_dir():
-                entries.append({"name": child.name, "kind": "directory"})
-            elif child.is_file() and child.match(pattern):
+        for child in sorted(path.rglob(pattern), key=lambda item: str(item).casefold()):
+            try:
+                resolved_child = child.resolve()
+                if not resolved_child.is_relative_to(roblox_root):
+                    continue
+                if not resolved_child.is_file():
+                    continue
                 entries.append({
                     "name": child.name,
-                    "kind": "file",
-                    "size_bytes": child.stat().st_size,
+                    "relative_path": str(resolved_child.relative_to(path)),
+                    "size_bytes": resolved_child.stat().st_size,
                 })
+            except OSError:
+                continue
             if len(entries) >= 200:
                 break
         return json.dumps({
             "directory": str(path),
             "pattern": pattern,
+            "recursive": True,
             "entries": entries,
             "truncated": len(entries) >= 200,
         }, ensure_ascii=False)
@@ -4436,7 +4444,7 @@ AVAILABLE ACTIONS (use exact JSON fields):
 - preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then request one-time owner approval for that exact URL before using browser_open; no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
-- list_external_files: {"type":"list_external_files","path":"%LOCALAPPDATA%\\Roblox\\...","pattern":"*.rbxmx"} (READ-ONLY; lists immediate file/directory names only, never file contents. This is limited to %LOCALAPPDATA%\\Roblox and always requires one-time owner approval. Supported patterns: *.rbxmx, *.rbxm, *.lua. Use it only to locate the installed Roblox plugin involved in the current repair. After locating the exact plugin file, request a separate one-time approval to read that exact file with read_file.)
+- list_external_files: {"type":"list_external_files","path":"%LOCALAPPDATA%\\Roblox","pattern":"*.rbxmx"} (READ-ONLY; recursively lists matching plugin filenames and relative paths only, never file contents. This is limited to %LOCALAPPDATA%\\Roblox and always requires one-time owner approval. Supported patterns: *.rbxmx, *.rbxm, *.lua. Use it only to locate the installed Roblox plugin involved in the current repair. After locating the exact plugin file, request a separate one-time approval to read that exact file with read_file.)
 - list_files: {"type":"list_files"}
 - diary: {"type":"diary","content":"A concise entry about meaningful work, learning, and next direction."}
 - create_goal: {"type":"create_goal","description":"..."}
