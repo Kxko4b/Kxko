@@ -3378,7 +3378,7 @@ def validate_action(action):
         "message": 4000,
         "purpose": 1000,
         "operation": 40,
-        "arguments": 20000,
+        "arguments": 110000,
     }
     for coord in ("x", "y"):
         if coord in action and (isinstance(action[coord], bool) or not isinstance(action[coord], int)):
