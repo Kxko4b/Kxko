@@ -271,6 +271,46 @@ async function modelsFor(
   return [...new Set(models.filter(Boolean))];
 }
 
+async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
+  // OpenRouter's free-models-per-day rejection is account-wide for this
+  // credential. Read the last recorded daily-quota failure so later gateway
+  // invocations do not keep sending requests that cannot succeed.
+  const base = setting("SUPABASE_URL");
+  const serviceKey = setting("SUPABASE_SERVICE_ROLE_KEY");
+  if (!base || !serviceKey) return null;
+
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const params = new URLSearchParams({
+    select: "created_at",
+    provider: "eq.openrouter",
+    credential: "eq.OPENROUTER_API_KEY",
+    created_at: `gte.${since}`,
+    error_detail: "ilike.*free-models-per-day*",
+    order: "created_at.desc",
+    limit: "1",
+  });
+  try {
+    const response = await fetch(
+      `${base.replace(/\\/$/, "")}/rest/v1/kxko_provider_attempts?${params.toString()}`,
+      {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+        signal: AbortSignal.timeout(2000),
+      },
+    );
+    if (!response.ok) {
+      console.log("[KXKO_AI] openrouter_cooldown_lookup_failed", JSON.stringify({ status: response.status }));
+      return null;
+    }
+    const rows = await response.json();
+    if (!Array.isArray(rows) || !rows[0]?.created_at) return null;
+    const until = new Date(new Date(rows[0].created_at).getTime() + 24 * 60 * 60 * 1000);
+    return until.getTime() > Date.now() ? until.toISOString() : null;
+  } catch (error) {
+    console.log("[KXKO_AI] openrouter_cooldown_lookup_failed", safeDetail(error, serviceKey));
+    return null;
+  }
+}
+
 function isDailyQuotaError(detail: string): boolean {
   const normalized = detail.toLowerCase();
   return /daily.{0,30}(token|quota|limit)|(?:token|quota|limit).{0,30}daily|tokens per day|tpd|daily allowance|per-day quota/.test(normalized);
@@ -823,6 +863,21 @@ Deno.serve(async (req) => {
   });
   let firstWinner: { task: string; provider: string; credential: string; model: string; text: string } | null = null;
   for (const credential of supported) {
+    if (credential.provider === "openrouter") {
+      const cooldownUntil = await openRouterDailyQuotaCooldownUntil();
+      if (cooldownUntil) {
+        const detail = `Skipped: OpenRouter free daily quota was already exhausted; cooling down until ${cooldownUntil}`;
+        attempts.push({
+          credential: credential.name, provider: credential.provider, model: "",
+          status: 0, elapsed_ms: 0, detail,
+        });
+        console.log("[KXKO_AI] provider_skipped_daily_quota_cooldown", JSON.stringify({
+          credential: credential.name, provider: credential.provider,
+          retry_after: cooldownUntil,
+        }));
+        continue;
+      }
+    }
     const models = await modelsFor(credential.provider, task, credential.key);
     if (!models.length) {
       attempts.push({
