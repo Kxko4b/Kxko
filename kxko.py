@@ -1989,17 +1989,22 @@ class AIProvider:
             {"role": "user", "content": local_user_json}
         ]
         last_error = None
-        for attempt in range(3):
+        structured_decision = (
+            set(required_fields) >= {"goal", "summary", "action"}
+            or set(required_fields) >= {"assessment", "usefulness", "next_direction"}
+        )
+        # Structured decision calls get one inference only. Retrying the same
+        # multi-second prompt locally caused 30-120 second stalls and repeated actions.
+        attempt_limit = 1 if structured_decision else 2
+        output_limit = min(self.max_tokens, 768 if structured_decision else self.max_tokens)
+        for attempt in range(attempt_limit):
             timeout = self._timeout(budget, "ollama")
             payload = {
                 "model": selected_model, "messages": messages, "stream": False,
                 "format": self._response_schema(required_fields),
-                # The default Ollama context is 4096 tokens, but Kxko's
-                # decision prompt can exceed that before generation starts.
-                # 6144 leaves room for the current prompt plus a useful JSON answer.
                 "options": {
-                    "temperature": 0.3,
-                    "num_predict": self.max_tokens,
+                    "temperature": 0.1 if structured_decision else 0.3,
+                    "num_predict": output_limit,
                     "num_ctx": 6144,
                 },
                 "keep_alive": "10m"
@@ -2008,13 +2013,19 @@ class AIProvider:
             # concise structured JSON, so disable thinking for decision calls.
             if selected_model.startswith("qwen3"):
                 payload["think"] = False
+            if structured_decision:
+                print(
+                    "AI LOCAL DECISION LIMIT:",
+                    "attempts=" + str(attempt_limit),
+                    "max_output_tokens=" + str(output_limit),
+                )
             try:
                 result = self._request_json(
                     self.endpoint + "/api/chat", payload,
                     {"Content-Type": "application/json"}, timeout
                 )
-                content = result["message"]["content"]
-                return self._validate_result(json.loads(content), required_fields)
+                response_content = result["message"]["content"]
+                return self._validate_result(json.loads(response_content), required_fields)
             except BudgetExceeded:
                 raise
             except (urllib.error.URLError, TimeoutError, OSError) as error:
@@ -2022,7 +2033,7 @@ class AIProvider:
                 raise RuntimeError("Ollama request timed out or failed: " + str(error)[:250]) from error
             except (json.JSONDecodeError, KeyError, ValueError) as error:
                 last_error = error
-                if attempt < 2:
+                if attempt + 1 < attempt_limit:
                     messages.append({
                         "role": "user",
                         "content": (
@@ -2181,18 +2192,15 @@ class AIProvider:
         if not self.fallback_enabled:
             order = [self.provider]
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
-            # Try every configured cloud credential through the Supabase gateway first.
-            # Only after the gateway exhausts them do we fall back to local Mantra, then Nemotron.
-            order = ["openrouter_decision", "ollama_decision", "ollama"]
+            # One cloud-gateway evaluation, then one lightweight local evaluator.
+            order = ["openrouter_decision", "ollama_decision"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
-            # Phone conversations must remain usable when hosted provider quotas are exhausted.
-            # Try the lightweight local decision model first, then the cloud gateway, and
-            # finally the main local model for a more capable offline fallback.
-            order = ["ollama_decision", "openrouter_assist", "ollama"]
+            # Prefer the hosted gateway; only use one local fallback if it is unavailable.
+            order = ["openrouter_assist", "ollama_decision"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
-            # The gateway tries configured free providers and local models.
-            # If every cloud credential fails, use local Mantra, then the main Nemotron model.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
+            # One cloud-gateway decision, then one lightweight local decision model.
+            # Avoid a second, larger local inference for the same action-selection task.
+            order = ["openrouter_assist", "ollama_decision"]
         else:
             # Keep the same cloud-first policy for routine and complex requests:
             # the secured gateway cycles through configured API credentials before local fallback.
@@ -4815,7 +4823,18 @@ def autonomous_cycle(run_deadline=None):
     action = None
 
     signature = None
-    for attempt in range(budget.limits["max_action_attempts_per_cycle"]):
+    action_attempt_limit = budget.limits["max_action_attempts_per_cycle"]
+    active_roblox_goal = any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and goal[2] == "active"
+        and "roblox" in str(goal[1]).casefold()
+        for goal in goals
+    )
+    if active_roblox_goal:
+        action_attempt_limit = min(action_attempt_limit, 2)
+        print("ROBLOX DECISION ATTEMPT LIMIT:", action_attempt_limit)
+    for attempt in range(action_attempt_limit):
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
