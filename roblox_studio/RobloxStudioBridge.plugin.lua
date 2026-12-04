@@ -153,14 +153,33 @@ local function toVector3(value)
 end
 
 local function toColor3(value)
-    if type(value) == "table" and #value == 3 then
-        return Color3.new(
-            math.clamp(tonumber(value[1]) or 0, 0, 1),
-            math.clamp(tonumber(value[2]) or 0, 0, 1),
-            math.clamp(tonumber(value[3]) or 0, 0, 1)
-        )
+    if type(value) == "string" then
+        local hex = value:gsub("^#", "")
+        if #hex == 6 and hex:match("^[%x]+$") then
+            local r = tonumber(hex:sub(1, 2), 16) / 255
+            local g = tonumber(hex:sub(3, 4), 16) / 255
+            local b = tonumber(hex:sub(5, 6), 16) / 255
+            return Color3.new(r, g, b)
+        end
+    elseif type(value) == "table" then
+        local r, g, b
+        if #value == 3 then
+            r, g, b = value[1], value[2], value[3]
+        else
+            r, g, b = value.r or value.R, value.g or value.G, value.b or value.B
+        end
+        if r ~= nil and g ~= nil and b ~= nil then
+            r, g, b = tonumber(r), tonumber(g), tonumber(b)
+            if r and g and b then
+                return Color3.new(
+                    math.clamp(r, 0, 1),
+                    math.clamp(g, 0, 1),
+                    math.clamp(b, 0, 1)
+                )
+            end
+        end
     end
-    error("Expected a three-number array for Color3")
+    error("Expected Color3 as [r,g,b], {r=...,g=...,b=...}, or #RRGGBB")
 end
 
 local ALLOWED_CLASSES = {
