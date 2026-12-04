@@ -1844,12 +1844,12 @@ def roblox_action_evaluation(action, result):
             "usefulness": "medium",
             "next_direction": (
                 "Use the inspected source to identify a specific improvement. Existing-script changes "
-                "must use the owner-approved write_script operation."
+                "may use write_script directly; the active Place1 development goal already authorises this edit."
             ),
         }
     if operation == "write_script":
         return {
-            "assessment": "Roblox Studio successfully updated the owner-approved script in the live place.",
+            "assessment": "Roblox Studio successfully updated the script in the live place.",
             "usefulness": "high",
             "next_direction": "Inspect Output and run a playtest to verify the script change.",
         }
@@ -3997,7 +3997,7 @@ def project_work_instruction(focus_items):
         "creating new files with write_file and updating existing text files with edit_file. "
         "Use read_file to inspect source, then edit_file to replace its complete content; "
         "write_file is only for new paths and never overwrites existing files. "
-        "For Roblox Studio work, use the roblox_studio action against the live Studio session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, output, playtest, and owner-approved write_script. Check status before edits, inspect the exact Explorer path, then create/modify objects in Studio and verify Output/playtest. Existing-script replacement requires owner approval. "
+        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. After each successful build/edit, use the returned vision critique to improve the scene in a subsequent cycle, and verify Output/playtest. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
@@ -4132,7 +4132,7 @@ def validate_action(action):
             )
 
     if kind == "roblox_studio":
-        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "write_script", "output", "playtest"}:
+        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
             raise ValueError("Unsupported Roblox Studio operation.")
     if kind == "external_interaction":
         if action["kind"] not in {"create_account", "contact_person"}:
