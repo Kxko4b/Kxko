@@ -58,9 +58,13 @@ class RobloxStudioBridgeTests(unittest.TestCase):
     def test_existing_script_write_is_allowed_without_extra_approval(self):
         # The Studio plugin is the authenticated, loopback-only execution boundary.
         # The active Roblox development goal itself is the owner's authorisation.
-        with patch("threading.Event.wait", return_value=True):
+        def complete(command, timeout=2):
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "path": "game.ServerScriptService.Main"}
+            pending["event"].set()
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
             result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
-        self.assertNotIn("owner approval", result.get("error", ""))
+        self.assertTrue(result["success"])
 
     def test_instance_edit_and_delete_are_supported(self):
         self.assertIn("update_instance", __import__("roblox_studio_bridge").ALLOWED_OPERATIONS)
