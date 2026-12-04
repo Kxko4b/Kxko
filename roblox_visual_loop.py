@@ -48,10 +48,18 @@ def discover_vision_models(endpoint=DEFAULT_ENDPOINT):
     catalogue = _request_json(root + "/api/tags", timeout=5)
     models = catalogue.get("models", []) if isinstance(catalogue, dict) else []
     selected = []
+    candidates = []
     for item in models:
         name = item.get("name") or item.get("model")
-        if not isinstance(name, str) or not name:
-            continue
+        if isinstance(name, str) and name:
+            candidates.append(name)
+    # Inspect likely multimodal models first and keep discovery bounded on machines
+    # with large Ollama libraries. Capability metadata, not the name, is decisive.
+    vision_name = __import__("re").compile(
+        r"(vl|vision|llava|bakllava|moondream|minicpm-v|granite.*vision)", __import__("re").I
+    )
+    candidates = sorted(set(candidates), key=lambda name: (0 if vision_name.search(name) else 1, name))[:20]
+    for name in candidates:
         try:
             details = _request_json(root + "/api/show", {"model": name}, timeout=5)
         except Exception:
