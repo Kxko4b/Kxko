@@ -1,7 +1,9 @@
 import contextlib
 import json
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import kxko
@@ -64,6 +66,53 @@ class RobloxPluginFallbackTests(unittest.TestCase):
         self.assertTrue(decision["action"]["path"].endswith(
             "10366079803\\Plugin.rbxmx"
         ))
+
+    def test_model_failure_prefers_the_exact_localscript_source(self):
+        listing = {
+            "entries": [
+                {
+                    "relative_path": "1580927855/InstalledPlugins/10366079803/21798391040/Plugin.rbxm",
+                    "name": "Plugin.rbxm",
+                },
+                {
+                    "relative_path": "Plugins\\\\LocalScript.rbxmx",
+                    "name": "LocalScript.rbxmx",
+                },
+            ]
+        }
+        with patch.object(
+            kxko,
+            "database_connection",
+            lambda: memory_agent_state({"roblox_plugin_listing:*.rbxm*": listing}),
+        ):
+            decision = kxko.owner_task_model_failure_fallback([], self.goals)
+
+        self.assertEqual(decision["action"]["type"], "read_file")
+        self.assertTrue(decision["action"]["path"].endswith(
+            "Plugins\\\\LocalScript.rbxmx"
+        ))
+
+    def test_external_read_scope_allows_only_the_reported_local_plugin_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            roblox_root = Path(temp_dir) / "Roblox"
+            exact_file = roblox_root / "Plugins" / "LocalScript.rbxmx"
+            unrelated_file = roblox_root / "Plugins" / "Track-Builder.rbxmx"
+            outside_file = Path(temp_dir) / "outside.rbxmx"
+            exact_file.parent.mkdir(parents=True)
+            exact_file.write_text("<roblox/>", encoding="utf-8")
+            unrelated_file.write_text("<roblox/>", encoding="utf-8")
+            outside_file.write_text("<roblox/>", encoding="utf-8")
+
+            with patch.dict(kxko.os.environ, {"LOCALAPPDATA": temp_dir}):
+                self.assertTrue(kxko.is_roblox_plugin_read_target({
+                    "type": "read_file", "path": str(exact_file)
+                }))
+                self.assertFalse(kxko.is_roblox_plugin_read_target({
+                    "type": "read_file", "path": str(unrelated_file)
+                }))
+                self.assertFalse(kxko.is_roblox_plugin_read_target({
+                    "type": "read_file", "path": str(outside_file)
+                }))
 
     def test_model_failure_does_not_read_an_unrelated_plugin(self):
         listing = {
