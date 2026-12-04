@@ -477,8 +477,9 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
   }
 }
 
-function quotaKind(detail: string): "rpd" | "token" | "rpm" | "unknown" {
+function quotaKind(detail: string): "rpd" | "token" | "rpm" | "free_model" | "unknown" {
   const normalized = detail.toLowerCase();
+  if (/free models?.{0,40}(rate limit|limit)|rate limit for free models?|free-model rate limit/.test(normalized)) return "free_model";
   if (/\brpd\b|requests per day|daily.{0,30}requests?|requests?.{0,30}daily|per-day request/.test(normalized)) return "rpd";
   if (/\btpm\b|\btpd\b|tokens per (minute|day)|token.{0,30}(quota|limit)|(?:quota|limit).{0,30}token/.test(normalized)) return "token";
   if (/\brpm\b|requests per minute|rate.?limit|too many requests/.test(normalized)) return "rpm";
@@ -921,10 +922,11 @@ async function attemptProviderModelsInParallel(
         const raw429 = typeof data?.error?.message === "string" ? data.error.message
           : typeof data?.error === "string" ? data.error
           : typeof data?.message === "string" ? data.message : "";
-        // Requesty has returned transient organization-concurrency 429s.
-        // Keep calls serial and back off; never retry a daily-quota rejection.
+        // Retry only transient Requesty concurrency 429s. Free-model rate limits
+        // are provider quota exhaustion, not concurrency; skip immediately.
         if (credential.provider !== "requesty" || response.status !== 429 ||
-            isDailyQuotaError(raw429) || requestyRetries >= 2) break;
+            isDailyQuotaError(raw429) || quotaKind(raw429) === "free_model" ||
+            requestyRetries >= 2) break;
         const delay = Math.max(retryDelayMs(response, data), 1200 * (requestyRetries + 1));
         if (Date.now() + delay + 1000 >= deadline) break;
         requestyRetries++;
