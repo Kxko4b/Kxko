@@ -3027,6 +3027,19 @@ def normalize_workspace_path(relative):
     return candidate
 
 
+def roblox_game_mode_active():
+    """Return whether the persisted owner task locks Kxko to live Roblox game work."""
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
+            ).fetchone()
+        return bool(row and row[0] == "game_development")
+    except sqlite3.Error:
+        # Fail closed for repository access if the scope state cannot be verified.
+        return True
+
+
 def safe_path(relative, approved_path=None):
     if not isinstance(relative, str) or not relative.strip():
         raise ValueError("A non-empty workspace-relative path is required.")
@@ -3035,6 +3048,24 @@ def safe_path(relative, approved_path=None):
     candidate = normalize_workspace_path(expanded)
     target = (candidate if candidate.is_absolute() else WORKSPACE / candidate).resolve()
     workspace = WORKSPACE.resolve()
+
+    # A live Roblox game-development task is executed in the existing Studio
+    # session. Repository checkouts are not part of that task: block reads and
+    # writes alike so model drift cannot wander into V2 or any other repo.
+    try:
+        relative_target = target.relative_to(workspace)
+    except ValueError:
+        relative_target = None
+    if (
+        relative_target is not None
+        and len(relative_target.parts) >= 1
+        and relative_target.parts[0].casefold() == "repos"
+        and roblox_game_mode_active()
+    ):
+        raise PermissionError(
+            "Repository access is disabled during the active Roblox game-development task. "
+            "Use the existing Roblox Studio bridge and Place1 instead."
+        )
 
     # Never let Kxko create placeholder files in a secondary repository path.
     # The sync manager must clone the real Git repository first.
