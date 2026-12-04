@@ -2948,7 +2948,7 @@ def safe_path(relative, approved_path=None):
 
     # A live Roblox game-development task is executed in the existing Studio
     # session. Repository checkouts are not part of that task: block reads and
-    # writes alike so model drift cannot wander into V2 or any other repo.
+    # writes alike so model drift cannot wander into unrelated repositories.
     try:
         relative_target = target.relative_to(workspace)
     except ValueError:
