@@ -3261,11 +3261,8 @@ def owner_task_model_failure_fallback(messages, goals=None):
                     "10366079803", "user_localscript", "rail builder", "rail_builder",
                 ))
             ]
-            if not preferred:
-                preferred = [
-                    entry for entry in candidates
-                    if entry["relative_path"].casefold().endswith((".rbxmx", ".lua"))
-                ]
+            # Never inspect an unrelated plugin merely because it is the first
+            # entry in the directory. Only the exact reported asset/source is eligible.
             if preferred:
                 selected = preferred[0]
                 relative = selected["relative_path"].replace("/", "\\")
