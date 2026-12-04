@@ -8,7 +8,9 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-PLUGIN_NAME = "KxkoBridge.plugin.lua"
+# Must match the plugin source filename in roblox_studio/.
+# The toolbar button inside the plugin is still named "KxkoBridge".
+PLUGIN_NAME = "RobloxStudioBridge.plugin.lua"
 STUDIO_PROCESS_NAMES = ("RobloxStudioBeta.exe", "RobloxStudio.exe")
 
 
