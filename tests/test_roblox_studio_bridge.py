@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import kxko
 from roblox_studio_bridge import RobloxStudioBridge
 
 
@@ -40,6 +41,16 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
         self.assertFalse(result["success"])
         self.assertIn("owner approval", result["error"])
+
+    def test_json_encoded_bridge_failure_is_detected_by_action_result_checker(self):
+        failed = json.dumps({
+            "success": False,
+            "error": "Timed out waiting for the Roblox Studio plugin.",
+        })
+        succeeded = json.dumps({"success": True, "place_id": 123})
+
+        self.assertTrue(kxko.action_result_failed(failed))
+        self.assertFalse(kxko.action_result_failed(succeeded))
 
     def test_invalid_operation_is_rejected(self):
         with self.assertRaises(ValueError):
