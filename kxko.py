@@ -3353,8 +3353,8 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
                     "goal": "Remove the duplicate Rail Builder plugin script",
                     "summary": (
                         "Use the already-approved and already-read Rail Builder XML. "
-                        "Remove only the verified identical second script copy, preserving "
-                        "the first script and all surrounding XML metadata."
+                        "The edit executor will create and verify a timestamped byte-for-byte "
+                        "backup, then remove only the identical second script copy."
                     ),
                     "action": {
                         "type": "edit_file",
@@ -4267,6 +4267,27 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if len(content.encode("utf-8")) > MAX_FILE_SIZE:
             raise ValueError("Updated file exceeds the editing size limit.")
 
+        backup_path = None
+        if approved_rail_builder_source:
+            # Enforce the one narrowly approved transformation: removing an
+            # identical second Rail Builder script. The helper validates XML
+            # and preserves every byte outside the Source CDATA payload.
+            current_xml = path.read_text(encoding="utf-8")
+            expected_xml = deduplicate_rail_builder_plugin_xml(current_xml)
+            if content != expected_xml:
+                raise ValueError(
+                    "The approved Rail Builder edit must contain only the verified duplicate-script removal."
+                )
+
+            backup_path = path.with_name(
+                path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            )
+            original_bytes = path.read_bytes()
+            with backup_path.open("xb") as backup_file:
+                backup_file.write(original_bytes)
+            if backup_path.read_bytes() != original_bytes:
+                raise OSError("The timestamped plugin backup did not verify byte-for-byte.")
+
         # Replace atomically so an interrupted write cannot leave a partial source file.
         temporary_path = path.with_name(
             path.name + ".kxko-tmp-" + uuid.uuid4().hex
@@ -4277,7 +4298,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             os.replace(temporary_path, path)
         finally:
             temporary_path.unlink(missing_ok=True)
-        return "Successfully updated " + str(action["path"])
+        result_message = "Successfully updated " + str(action["path"])
+        if backup_path is not None:
+            result_message += "; verified byte-for-byte backup: " + str(backup_path)
+        return result_message
 
     if kind == "preview_website":
         website_index = (WORKSPACE / "index.html").resolve()
