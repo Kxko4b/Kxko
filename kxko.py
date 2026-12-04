@@ -2455,6 +2455,11 @@ class AIProvider:
         prompt = (
             "You are Kxko's reasoning provider. Follow the system instructions and return "
             "ONLY one valid JSON object matching this schema. Do not use markdown fences.\n"
+            "Use the available reasoning budget fully: do not make the answer artificially brief. "
+            "For substantial engineering tasks, handle multiple compatible independent subproblems "
+            "in this single request (at least two when the task naturally divides), while keeping "
+            "dependent steps in their correct order. Prefer a complete implementation plan or action "
+            "over a shallow suggestion.\n"
             "REQUIRED JSON SCHEMA:\n" + json.dumps(schema, ensure_ascii=False) +
             "\n\nSYSTEM INSTRUCTIONS:\n" + str(system) +
             "\n\nUSER INPUT JSON:\n" + compact_user_json
