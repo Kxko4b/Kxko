@@ -4096,8 +4096,14 @@ def validate_action(action):
         if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action"}:
             continue
         if kind == "roblox_studio" and field == "arguments":
+            # Models sometimes emit nested JSON objects even though the action
+            # contract historically required a JSON-encoded string. Normalize
+            # that representation at the validation boundary.
+            if isinstance(value, dict):
+                value = json.dumps(value, ensure_ascii=False)
+                action[field] = value
             if not isinstance(value, str):
-                raise ValueError("Roblox Studio arguments must be a JSON string.")
+                raise ValueError("Roblox Studio arguments must be a JSON object or JSON string.")
             if len(value) > string_limits[field]:
                 raise ValueError("Roblox Studio arguments exceed the size limit.")
             try:
@@ -4286,6 +4292,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             raise ValueError("Roblox Studio arguments must be valid JSON.") from error
         if not isinstance(arguments, dict):
             raise ValueError("Roblox Studio arguments must decode to a JSON object.")
+        # Roblox script source is a dedicated create_instance argument, not
+        # an Instance property. Accept the common model form properties.Source.
+        if action["operation"] == "create_instance":
+            properties = arguments.get("properties")
+            if isinstance(properties, dict) and "Source" in properties:
+                source = properties.pop("Source")
+                if "source" in arguments and arguments["source"] != source:
+                    raise ValueError("Conflicting script source values were supplied.")
+                arguments["source"] = source
         result = ROBLOX_BRIDGE.execute(
             action["operation"], arguments,
             timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
