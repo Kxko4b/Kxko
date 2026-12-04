@@ -313,7 +313,7 @@ async function openRouterDailyQuotaCooldownUntil(): Promise<string | null> {
 
 function isDailyQuotaError(detail: string): boolean {
   const normalized = detail.toLowerCase();
-  return /daily.{0,30}(token|quota|limit)|(?:token|quota|limit).{0,30}daily|tokens per day|tpd|daily allowance|per-day quota/.test(normalized);
+  return /daily.{0,30}(token|request|quota|limit)|(?:token|request|quota|limit).{0,30}daily|tokens per day|requests per day|rpd|tpd|daily allowance|per-day quota/.test(normalized);
 }
 
 function safeDetail(value: unknown, key: string): string {
@@ -459,7 +459,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
       return {
         url: "https://api.cerebras.ai/v1/chat/completions",
         headers: bearer,
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 4096 }),
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
       };
     case "cohere":
       return {
@@ -467,7 +467,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         headers: bearer,
         body: JSON.stringify({
           model, messages: [{ role: "user", content: prompt }],
-          max_tokens: 4096, response_format: { type: "json_object" },
+          response_format: { type: "json_object" },
         }),
       };
     case "cloudflare": {
@@ -478,7 +478,6 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: prompt }],
-          max_tokens: 4096,
           response_format: { type: "json_object" },
         }),
       };
@@ -494,7 +493,6 @@ function requestFor(provider: string, key: string, model: string, prompt: string
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 4096,
             responseMimeType: "application/json",
           },
         }),
