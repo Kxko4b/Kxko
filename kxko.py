@@ -2761,7 +2761,7 @@ def external_path_target(action):
     if not isinstance(action, dict):
         return None
     kind = action.get("type")
-    if kind not in ("read_file", "write_file", "list_external_files"):
+    if kind not in ("read_file", "write_file", "edit_file", "list_external_files"):
         return None
     raw_path = action.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -2786,7 +2786,12 @@ def external_path_target(action):
             raise ValueError("Roblox plugin listing supports only .rbxmx, .rbxm, or .lua files.")
         return target
 
-    # Even an approved path cannot replace an existing file.
+    # Existing external edits are restricted to the exact plugin in Studio's stack trace.
+    if kind == "edit_file":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        exact = (Path(local_app_data) / "Roblox" / "Plugins" / "LocalScript.rbxmx").resolve() if local_app_data else None
+        if target != exact or not target.is_file():
+            raise PermissionError("External edits are limited to the exact approved Rail Builder plugin source.")
     if kind == "write_file" and target.exists():
         raise FileExistsError("Existing files cannot be overwritten, including with approval.")
     return target
@@ -5233,13 +5238,21 @@ def autonomous_cycle(run_deadline=None):
                 or "tests/test_roblox_studio_" in normalized_target
             )
             allowed_external_plugin_read = False
+            allowed_external_plugin_edit = False
             if kind == "read_file":
                 try:
                     allowed_external_plugin_read = is_roblox_plugin_read_target(action)
                 except (OSError, ValueError):
                     allowed_external_plugin_read = False
+            elif kind == "edit_file":
+                local_app_data = os.environ.get("LOCALAPPDATA")
+                try:
+                    exact = (Path(local_app_data) / "Roblox" / "Plugins" / "LocalScript.rbxmx").resolve() if local_app_data else None
+                    allowed_external_plugin_edit = external_path_target(action) == exact and exact.is_file()
+                except (OSError, ValueError):
+                    allowed_external_plugin_edit = False
             if kind not in {"read_file", "write_file", "edit_file"} or not (
-                allowed_plugin_source or allowed_external_plugin_read
+                allowed_plugin_source or allowed_external_plugin_read or allowed_external_plugin_edit
             ):
                 print(
                     "ROBLOX SCOPE GUARD: blocked unrelated workspace/bookkeeping action:",
