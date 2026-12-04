@@ -40,6 +40,26 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
 const setting = (name: string, fallback = "") =>
   (Deno.env.get(name) ?? fallback).trim();
 
+// Per-model quota classification can be overridden in Supabase with
+// AI_MODEL_QUOTA_POLICIES={"cohere/command-a-03-2025":"rpd"}.
+// RPD-only models receive no artificial completion-token ceiling. Providers
+// with token-throughput limits retain conservative output ceilings.
+function quotaPolicy(provider: string, model: string): "rpd" | "token" | "mixed" {
+  try {
+    const raw = setting("AI_MODEL_QUOTA_POLICIES");
+    if (raw) {
+      const configured = JSON.parse(raw);
+      const override = configured[provider + "/" + model] ?? configured[provider];
+      if (override === "rpd" || override === "token" || override === "mixed") return override;
+    }
+  } catch {
+    console.log("[KXKO_AI] invalid AI_MODEL_QUOTA_POLICIES; using provider defaults");
+  }
+  if (provider === "cohere") return "rpd";
+  if (provider === "groq" || provider === "cloudflare" || provider === "cerebras") return "token";
+  return "mixed";
+}
+
 function routing(): Record<string, string> {
   const raw = setting("AI_CREDENTIAL_PROVIDERS");
   if (!raw) return DEFAULT_ROUTING;
@@ -432,6 +452,7 @@ function extractText(provider: string, data: any): string {
 }
 
 function requestFor(provider: string, key: string, model: string, prompt: string) {
+  const rpdOnly = quotaPolicy(provider, model) === "rpd";
   const bearer = {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
@@ -455,7 +476,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
       return {
         url: "https://openrouter.ai/api/v1/chat/completions",
         headers: bearer,
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], ...(rpdOnly ? {} : { max_tokens: 4096 }) }),
       };
     case "groq":
       return {
@@ -475,6 +496,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         headers: bearer,
         body: JSON.stringify({
           model, messages: [{ role: "user", content: prompt }],
+          ...(rpdOnly ? {} : { max_tokens: 4096 }),
           response_format: { type: "json_object" },
         }),
       };
@@ -486,6 +508,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: prompt }],
+          ...(rpdOnly ? {} : { max_tokens: 4096 }),
           response_format: { type: "json_object" },
         }),
       };
@@ -501,6 +524,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.2,
+            ...(rpdOnly ? {} : { maxOutputTokens: 4096 }),
             responseMimeType: "application/json",
           },
         }),
