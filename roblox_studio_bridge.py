@@ -49,6 +49,7 @@ class RobloxStudioBridge:
         self.token_path = Path(token_path)
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
         self.token = self._load_token()
+        self.evidence_path = self.token_path.with_name("roblox_studio_evidence.json")
         self.commands = queue.Queue(maxsize=32)
         self.pending = {}
         self.lock = threading.RLock()
@@ -218,9 +219,53 @@ class RobloxStudioBridge:
             }
         with self.lock:
             self.pending.pop(command_id, None)
-        return pending["result"] if isinstance(pending["result"], dict) else {
+        result = pending["result"] if isinstance(pending["result"], dict) else {
             "success": False, "error": "Plugin returned an invalid result."
         }
+        if result.get("success") is True:
+            self._record_evidence(operation, result)
+        return result
+
+    def _record_evidence(self, operation, result):
+        try:
+            evidence = json.loads(self.evidence_path.read_text(encoding="utf-8"))
+            if not isinstance(evidence, dict):
+                evidence = {}
+        except (OSError, ValueError):
+            evidence = {}
+        place_id = result.get("place_id") or evidence.get("place_id")
+        if operation == "status" and result.get("place_id"):
+            if evidence.get("place_id") != result.get("place_id"):
+                evidence = {"place_id": result.get("place_id"), "operations": {}}
+        if operation == "playtest" and result.get("is_playing") is not True:
+            return
+        if operation in {"status", "explorer", "create_instance", "playtest"}:
+            operations = evidence.setdefault("operations", {})
+            operations[operation] = {
+                "at": time.time(),
+                "place_id": place_id,
+            }
+            evidence["place_id"] = place_id
+            temporary = self.evidence_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(evidence), encoding="utf-8")
+            temporary.replace(self.evidence_path)
+
+    def has_verified_integration(self, max_age_seconds=86400):
+        try:
+            evidence = json.loads(self.evidence_path.read_text(encoding="utf-8"))
+            operations = evidence.get("operations", {})
+            place_id = evidence.get("place_id")
+            required = {"status", "explorer", "create_instance", "playtest"}
+            if not place_id or not required.issubset(operations):
+                return False
+            now = time.time()
+            return all(
+                operations[name].get("place_id") == place_id
+                and now - float(operations[name].get("at", 0)) <= max_age_seconds
+                for name in required
+            )
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
 
     def close(self):
         if self.server:
