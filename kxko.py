@@ -4112,6 +4112,14 @@ def validate_action(action):
                 raise ValueError("Roblox Studio arguments must contain valid JSON.") from error
             if not isinstance(decoded_arguments, dict):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
+            if action.get("operation") == "create_instance":
+                properties = decoded_arguments.get("properties")
+                if isinstance(properties, dict) and "Source" in properties:
+                    source = properties.pop("Source")
+                    if "source" in decoded_arguments and decoded_arguments["source"] != source:
+                        raise ValueError("Conflicting script source values were supplied.")
+                    decoded_arguments["source"] = source
+                    action[field] = json.dumps(decoded_arguments, ensure_ascii=False)
             continue
         if not isinstance(value, str):
             raise ValueError("Field '" + field + "' must be a string.")
