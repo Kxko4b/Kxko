@@ -83,6 +83,7 @@ help.TextYAlignment = Enum.TextYAlignment.Top
 help.Parent = root
 
 local BASE_URL = "http://127.0.0.1:8765"
+local EXPECTED_PLACE_ID = 109680537693500
 local connected = false
 local outputBuffer = {}
 local MAX_OUTPUT = 100
@@ -214,6 +215,10 @@ end
 local function execute(command)
     local op = command.operation
     local args = command.arguments or {}
+
+    if game.PlaceId ~= EXPECTED_PLACE_ID then
+        error("Kxko is restricted to the owner's existing Place1 (place ID " .. tostring(EXPECTED_PLACE_ID) .. "). Current Studio place ID is " .. tostring(game.PlaceId) .. ".")
+    end
 
     if op == "status" then
         return {
