@@ -4161,6 +4161,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if not path.is_dir():
             return "Directory does not exist."
         pattern = action["pattern"]
+        if pattern not in ("*.rbxmx", "*.rbxm", "*.lua"):
+            raise ValueError("Unsupported Roblox plugin file pattern.")
         entries = []
         for child in sorted(path.iterdir(), key=lambda item: item.name.casefold()):
             if child.is_dir():
