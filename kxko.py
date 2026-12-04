@@ -901,6 +901,12 @@ def owner_task_replaces_active_work(messages):
         r"\b(?:i want you to|i need you to|your task is to)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        r"\b(?:stop|pause|suspend)\s+(?:the\s+)?(?:github\s+sync(?:hronisation|ization)?|rail\s+builder(?:\s+recovery)?|plugin\s+repair|repository\s+recovery)\b.{0,240}\b(?:resume|continue|instead|game\s+development|highest[- ]priority)\b",
+        r"\bactive\s+task\s+is\s+roblox\b.{0,240}\bnot\b",
+
+        r"\b(?:stop|pause|suspend)\s+(?:the\s+)?(?:github\s+sync(?:hronisation|ization)?|rail\s+builder(?:\s+recovery)?|plugin\s+repair|repository\s+recovery)\b.{0,240}\b(?:resume|continue|instead|game\s+development|highest[- ]priority)\b",
+        r"\bactive\s+task\s+is\s+roblox\b.{0,240}\bnot\b",
+
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
 
@@ -946,10 +952,48 @@ def activate_replacement_owner_task(messages):
         if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
             return False
 
-        if preserve_roblox:
-            # A Roblox repair instruction continues the existing Roblox work.
-            # Supersede unrelated goals/projects, but keep the Roblox goal and
-            # project tasks intact so the live place and integration are not orphaned.
+        if preserve_roblox and roblox_game_development_requested(messages, []):
+            # Game development explicitly replaces any previous Roblox plugin/repository
+            # recovery task. Keep the existing Studio session, not the stale task.
+            canonical_goal = "Roblox game development in existing Place1"
+            existing_game_goal = con.execute(
+                "SELECT id FROM goals WHERE status='active' "
+                "AND lower(description) LIKE '%roblox%' "
+                "AND (lower(description) LIKE '%game development%' "
+                "OR lower(description) LIKE '%roblox game%') "
+                "AND lower(description) NOT LIKE '%rail builder%' "
+                "AND lower(description) NOT LIKE '%localscript.rbxmx%' "
+                "AND lower(description) NOT LIKE '%plugin repair%' "
+                "AND lower(description) NOT LIKE '%github sync%' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            con.execute(
+                "UPDATE goals SET status='superseded', updated=? WHERE status='active' "
+                "AND id != COALESCE(?, -1)",
+                (timestamp, existing_game_goal[0] if existing_game_goal else None)
+            )
+            con.execute(
+                "UPDATE projects SET status='paused' WHERE status='active' "
+                "AND lower(coalesce(name,'')) NOT LIKE '%roblox game%' "
+                "AND lower(coalesce(description,'')) NOT LIKE '%roblox game%'"
+            )
+            if existing_game_goal:
+                con.execute(
+                    "UPDATE goals SET description=?, updated=? WHERE id=?",
+                    (canonical_goal, timestamp, existing_game_goal[0])
+                )
+            else:
+                con.execute(
+                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+                    (timestamp, timestamp, canonical_goal)
+                )
+            con.execute(
+                "INSERT INTO agent_state(key,value) VALUES ('roblox_task_mode','game_development') "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+            )
+        elif preserve_roblox:
+            # An actual Roblox plugin/integration request continues integration work,
+            # while superseding unrelated tasks.
             existing_roblox_goal = con.execute(
                 "SELECT 1 FROM goals WHERE status='active' AND lower(description) LIKE '%roblox%' LIMIT 1"
             ).fetchone()
@@ -1806,8 +1850,49 @@ def roblox_action_evaluation(action, result):
     }
 
 
+def roblox_game_development_requested(messages, goals=None):
+    """Recognise an explicit Roblox game-building task, separate from plugin maintenance."""
+    message_text = " ".join(
+        str(row[3]) for row in (messages or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ).casefold()
+    goal_text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+
+    game_request = (
+        "roblox" in message_text
+        and any(term in message_text for term in (
+            "roblox game", "game development", "building the game",
+            "build the game", "existing place", "game project",
+        ))
+        and any(term in message_text for term in (
+            "resume", "continue", "build", "develop", "highest-priority",
+            "highest priority", "active goal", "focus on",
+        ))
+    )
+    if game_request:
+        return True
+
+    return (
+        "roblox" in goal_text
+        and any(term in goal_text for term in (
+            "roblox game development", "game development in existing place",
+            "build the roblox game",
+        ))
+        and not any(term in goal_text for term in (
+            "rail builder", "localscript.rbxmx", "duplicate toolbar",
+            "plugin repair", "repository sync", "github sync",
+        ))
+    )
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
-    """Distinguish a real Rail Builder repair request from ordinary Roblox game work."""
+    """Distinguish an active Rail Builder repair from ordinary game development."""
+    if roblox_game_development_requested(messages, goals):
+        return False
+
     message_text = " ".join(
         str(row[3]) for row in (messages or []) if isinstance(row, (list, tuple)) and len(row) > 3
     ).casefold()
@@ -1822,7 +1907,10 @@ def roblox_plugin_repair_requested(messages, goals=None):
             "stop", "pause", "for now", "no longer", "do not resume", "don't resume",
         ))
     )
-    scope_text = message_text if explicitly_paused else message_text + " " + goal_text
+    if explicitly_paused:
+        return False
+
+    scope_text = message_text + " " + goal_text
     return (
         "roblox" in scope_text
         and any(marker in scope_text for marker in (
@@ -1835,6 +1923,70 @@ def roblox_plugin_repair_requested(messages, goals=None):
             "duplicate", "toolbar", "rail builder",
         ))
     )
+
+
+def roblox_game_development_action(messages, goals=None, context=None):
+    """Choose a bounded live-Studio inspection when AI decision providers fail."""
+    if not roblox_game_development_requested(messages, goals):
+        return None
+
+    context = context if isinstance(context, dict) else {}
+    recent = set(str(item) for item in context.get("recent_actions", []) if isinstance(item, str))
+    failed = set(str(item) for item in context.get("recently_failed_actions", []) if isinstance(item, str))
+
+    def unseen(action):
+        signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+        return signature not in recent and action_failure_signature(action) not in failed
+
+    previous = context.get("previous_roblox_explorer")
+    if isinstance(previous, dict):
+        payload = action_result_payload(previous.get("result"))
+        tree = payload.get("tree") if isinstance(payload, dict) else None
+        script_paths = []
+
+        def walk(node, depth=0):
+            if depth > 7 or len(script_paths) >= 100:
+                return
+            if isinstance(node, dict):
+                class_name = str(node.get("class_name", ""))
+                path = node.get("path")
+                if class_name in {"Script", "LocalScript", "ModuleScript"} and isinstance(path, str):
+                    script_path = path if path.startswith("game.") else "game." + path
+                    if script_path not in script_paths:
+                        script_paths.append(script_path)
+                children = node.get("children", [])
+                if isinstance(children, list):
+                    for child in children:
+                        walk(child, depth + 1)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child, depth + 1)
+
+        walk(tree)
+        for script_path in script_paths:
+            action = {
+                "type": "roblox_studio",
+                "operation": "read_script",
+                "arguments": json.dumps({"path": script_path}, separators=(",", ":")),
+            }
+            if unseen(action):
+                return action
+
+    for root in (
+        "game.ServerScriptService",
+        "game.ReplicatedStorage",
+        "game.StarterPlayer",
+        "game.Workspace.CustomRailLayout",
+        "game",
+    ):
+        action = {
+            "type": "roblox_studio",
+            "operation": "explorer",
+            "arguments": json.dumps({"root_path": root, "max_depth": 5}, separators=(",", ":")),
+        }
+        if unseen(action):
+            return action
+    return None
 
 
 def action_failure_signature(action):
@@ -3470,6 +3622,18 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         str(row[1]) for row in (goals or []) if isinstance(row, (list, tuple)) and len(row) > 1
     )
     body = (message_body + " " + goal_body).casefold()
+
+    game_action = roblox_game_development_action(messages, goals, context)
+    if game_action is not None:
+        return {
+            "goal": "Roblox game development in existing Place1",
+            "summary": (
+                "The AI decision providers failed. Continue in the already-open Studio "
+                "session with the next untried read-only Explorer inspection or script read. "
+                "Do not touch repositories or plugin installation."
+            ),
+            "action": game_action,
+        }
 
     # Do not let unavailable language models strand an owner-requested installed
     # Roblox plugin repair. First request approval for filename-only discovery;
@@ -5178,6 +5342,41 @@ def autonomous_cycle(run_deadline=None):
         # with this decision on the next iteration.
         pending_result = None
 
+    previous_roblox_explorer = None
+    pending_roblox_result = None
+    for item in operational_events:
+        if len(item) < 3:
+            continue
+        if item[1] == "result":
+            if pending_roblox_result is None:
+                pending_roblox_result = item
+            continue
+        if item[1] != "decision":
+            continue
+        try:
+            recorded = json.loads(item[2])
+            recorded_action = recorded.get("action", {})
+            if (
+                isinstance(recorded_action, dict)
+                and recorded_action.get("type") == "roblox_studio"
+                and recorded_action.get("operation") == "explorer"
+                and pending_roblox_result is not None
+                and pending_roblox_result[0] > item[0]
+                and isinstance(pending_roblox_result[2], str)
+                and not action_result_failed(pending_roblox_result[2])
+            ):
+                parsed_result = action_result_payload(pending_roblox_result[2])
+                if isinstance(parsed_result, dict) and parsed_result.get("success") is True:
+                    previous_roblox_explorer = {
+                        "arguments": str(recorded_action.get("arguments", "{}"))[:500],
+                        "result": pending_roblox_result[2][:24000],
+                        "truncated": len(pending_roblox_result[2]) > 24000,
+                    }
+                    break
+        except (ValueError, TypeError, IndexError):
+            pass
+        pending_roblox_result = None
+
     # Keep the one owner-approved Rail Builder XML read independently of
     # the rolling event log. This cache is narrowly scoped to that exact file
     # and is only populated when redaction leaves the source unchanged.
@@ -5269,6 +5468,7 @@ def autonomous_cycle(run_deadline=None):
         "recent_actions": recent_actions[-6:],
         "previous_file_read": previous_file_read,
         "previous_blender_inspection": previous_blender_inspection,
+        "previous_roblox_explorer": previous_roblox_explorer,
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -5451,19 +5651,7 @@ def autonomous_cycle(run_deadline=None):
     # An installed Rail Builder source repair is a deterministic, already
     # diagnosed file task. Do not let a successful-but-irrelevant model answer
     # send the agent back to passive Studio status/Explorer checks.
-    rail_builder_task_text = " ".join(
-        [str(row[3]) for row in owner_task_messages if len(row) > 3]
-        + [str(goal[1]) for goal in goals if isinstance(goal, (list, tuple)) and len(goal) > 1]
-    ).casefold()
-    rail_builder_repair = (
-        "roblox" in rail_builder_task_text
-        and "rail builder" in rail_builder_task_text
-        and (
-            "localscript.rbxmx" in rail_builder_task_text
-            or "duplicate" in rail_builder_task_text
-            or "toolbar" in rail_builder_task_text
-        )
-    )
+    rail_builder_repair = roblox_plugin_repair_requested(owner_task_messages, goals)
     rail_builder_decision = (
         owner_task_model_failure_fallback(owner_task_messages, goals, context)
         if rail_builder_repair else None
@@ -5610,10 +5798,33 @@ def autonomous_cycle(run_deadline=None):
             roblox_scope_text += " " + " ".join(
                 str(row[3]) for row in owner_task_messages if len(row) > 3
             ).casefold()
+        roblox_game_scope = roblox_game_development_requested(owner_task_messages, goals)
         roblox_plugin_scope = (
-            "roblox" in roblox_scope_text
+            not roblox_game_scope
+            and "roblox" in roblox_scope_text
             and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
         )
+        if roblox_game_scope and kind in {
+            "read_file", "write_file", "edit_file", "list_files", "list_external_files",
+            "browser_search", "browser_open", "create_project_plan",
+            "update_project_task", "register_project", "update_project",
+        }:
+            fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
+            if fallback_action is None:
+                fallback_action = {
+                    "type": "roblox_studio",
+                    "operation": "explorer",
+                    "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+                }
+            action = fallback_action
+            decision["action"] = action
+            decision["summary"] = (
+                "The active task is Roblox game development in existing Place1. "
+                "Blocked unrelated repository/workspace work and redirected to a supported "
+                "operation in the already-open Studio session."
+            )
+            kind = action["type"]
+            print("ROBLOX GAME SCOPE GUARD: blocked unrelated repository/workspace action.")
         if roblox_plugin_scope and kind in {
             "read_file", "write_file", "edit_file", "list_files",
             "create_project_plan", "update_project_task", "register_project", "update_project",
