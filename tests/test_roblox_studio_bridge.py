@@ -37,6 +37,23 @@ class RobloxStudioBridgeTests(unittest.TestCase):
             urllib.request.urlopen(request, timeout=2)
         self.assertEqual(caught.exception.code, 401)
 
+    def test_plugin_hello_requires_token(self):
+        request = urllib.request.Request(self.base + "/v1/plugin/hello")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(caught.exception.code, 401)
+
+    def test_authenticated_plugin_hello_marks_connected(self):
+        request = urllib.request.Request(
+            self.base + "/v1/plugin/hello",
+            headers={"X-Kxko-Token": self.bridge.token},
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(response.status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(self.bridge.health()["plugin_connected"])
+
     def test_existing_script_write_requires_owner_approval(self):
         result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
         self.assertFalse(result["success"])
