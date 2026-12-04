@@ -9,17 +9,16 @@ import kxko
 
 class ApprovedRailBuilderEditTests(unittest.TestCase):
     def test_exact_approved_plugin_source_is_backed_up_before_narrow_edit(self):
-        script = (
-            "-- Kxko Rail Builder v3\\n"
-            'local toolbar = plugin:CreateToolbar("Kxko Rail Builder")\\n'
-            'local openButton = toolbar:CreateButton("Rail Builder", "desc", "")\\n'
-        )
+        script = """-- Kxko Rail Builder v3
+local toolbar = plugin:CreateToolbar("Kxko Rail Builder")
+local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
+"""
         original_xml = (
-            "<roblox><Item><Properties>"
-            "<ProtectedString name=\\"Source\\"><![CDATA["
+            '<roblox><Item><Properties>'
+            '<ProtectedString name="Source"><![CDATA['
             + script + script
-            + "]]></ProtectedString><string name=\\"Name\\">Rail Builder</string>"
-            "</Properties></Item></roblox>"
+            + ']]></ProtectedString><string name="Name">Rail Builder</string>'
+            '</Properties></Item></roblox>'
         )
         expected_xml = kxko.deduplicate_rail_builder_plugin_xml(original_xml)
         with tempfile.TemporaryDirectory() as temp:
@@ -54,7 +53,11 @@ class ApprovedRailBuilderEditTests(unittest.TestCase):
             source = plugin_dir / "LocalScript.rbxmx"
             source.write_text("<roblox />", encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": temp}):
-                action = {"type": "edit_file", "path": str(source), "content": "<roblox>changed</roblox>"}
+                action = {
+                    "type": "edit_file",
+                    "path": str(source),
+                    "content": "<roblox>changed</roblox>",
+                }
                 approved = kxko.external_path_target(action)
                 with self.assertRaises(ValueError):
                     kxko.execute_action(action, approved_path=str(approved))
@@ -63,8 +66,7 @@ class ApprovedRailBuilderEditTests(unittest.TestCase):
 
     def test_unrelated_external_xml_edit_remains_blocked(self):
         with tempfile.TemporaryDirectory() as temp:
-            roblox_root = Path(temp) / "Roblox"
-            plugin_dir = roblox_root / "Plugins"
+            plugin_dir = Path(temp) / "Roblox" / "Plugins"
             plugin_dir.mkdir(parents=True)
             unrelated = plugin_dir / "OtherPlugin.rbxmx"
             unrelated.write_text("<roblox />", encoding="utf-8")
