@@ -35,7 +35,7 @@ ALLOWED_PROPERTIES = {
     "Name", "Anchored", "CanCollide", "Transparency", "Material",
     "Size", "Position", "Color", "Orientation", "Shape",
     "CastShadow", "Reflectance", "Value", "Enabled", "Brightness",
-    "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureID", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "Lifetime", "Rate", "Rotation", "RotSpeed", "LightEmission", "ZIndex", "Visible", "Active", "CFrame",
+    "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureID", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "Lifetime", "Rate", "Rotation", "RotSpeed", "LightEmission", "ZIndex", "Visible", "Active", "CFrame", "ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "MaterialVariant", "MeshType",
 }
 
 
