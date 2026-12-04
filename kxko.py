@@ -5078,7 +5078,7 @@ Use read_file to inspect existing source files. Use edit_file to update an exist
 - complete_goal: {"type":"complete_goal","id":1}
 - register_project: {"type":"register_project","name":"...","description":"..."}
 - create_project_plan: {"type":"create_project_plan","name":"...","description":"...","completion_criteria":"...","tasks":[{"title":"...","description":"..."}]}
-For Roblox development, use the live Roblox Studio integration, not desktop clicking or standalone Lua files as a substitute. Action format: {"type":"roblox_studio","operation":"create_instance","arguments":{"class_name":"Part","name":"ExamplePart","parent_path":"game.Workspace","properties":{"Anchored":true}}}. The arguments field may be a JSON object (preferred) or a JSON-encoded object string. Keep operation at the top level. For client-side player scripts placed in StarterPlayerScripts, use LocalScript, not Script. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output, and playtest. Use create_instance to build Parts, MeshParts, Models, folders, UI, effects, sounds, constraints and scripts. Its arguments JSON MUST include "class_name" with an exact supported Roblox class name (for example {"class_name":"Part","name":"NewPart","parent_path":"game.Workspace","properties":{"Anchored":true}}); never omit it or put it under another key. For read_script, write_script, update_instance and delete_instance, arguments MUST contain "path" as a full Explorer path such as "game.Workspace.Part" (not parent_path). If the path starts with a service name such as "Workspace.Part", the bridge can normalize it, but prefer the full "game." prefix. Use parent_path ONLY with create_instance. Use update_instance to change properties; use delete_instance for obsolete descendants (game root and top-level services are protected); use write_script to create a complete replacement for an existing Script, LocalScript or ModuleScript. The active Place1 development goal authorises normal creation, editing and deletion without additional approval prompts. Build in coherent batches, inspect the hierarchy and scripts, and test changes. After successful build/edit operations the bridge automatically captures the Roblox Studio window and returns a critique from an installed model whose Ollama metadata confirms vision capability. Read that critique and make another concrete improvement when useful, then capture and inspect again. Always inspect Output and playtest diagnostics. Do not mark the game complete until actual Studio operations and a playtest have been verified. If the plugin is disconnected, report the exact setup blocker and do not claim Studio work was performed.
+For Roblox development, use the live Roblox Studio integration, not desktop clicking or standalone Lua files as a substitute. Action format: {"type":"roblox_studio","operation":"create_instance","arguments":{"class_name":"Part","name":"ExamplePart","parent_path":"game.Workspace","properties":{"Anchored":true}}}. The arguments field may be a JSON object (preferred) or a JSON-encoded object string. Keep operation at the top level. For client-side player scripts placed in StarterPlayerScripts, use LocalScript, not Script. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output, and playtest. Never invent a feature such as jump boosts or movement changes merely to create activity; first infer a concrete need from the actual place hierarchy, existing scripts, and game design. After a script/path failure, the next cycle is deterministically forced to explorer(game, depth 5). A script edit is only permitted after a successful Explorer snapshot contains the exact full path and a successful read_script of that same path; write_script must include the complete updated source as a plain string under 50 KB. Use create_instance to build Parts, MeshParts, Models, folders, UI, effects, sounds, constraints and scripts. Its arguments JSON MUST include "class_name" with an exact supported Roblox class name (for example {"class_name":"Part","name":"NewPart","parent_path":"game.Workspace","properties":{"Anchored":true}}); never omit it or put it under another key. For read_script, write_script, update_instance and delete_instance, arguments MUST contain "path" as a full Explorer path such as "game.Workspace.Part" (not parent_path). If the path starts with a service name such as "Workspace.Part", the bridge can normalize it, but prefer the full "game." prefix. Use parent_path ONLY with create_instance. Use update_instance to change properties; use delete_instance for obsolete descendants (game root and top-level services are protected); use write_script to create a complete replacement for an existing Script, LocalScript or ModuleScript. The active Place1 development goal authorises normal creation, editing and deletion without additional approval prompts. Build in coherent batches, inspect the hierarchy and scripts, and test changes. After successful build/edit operations the bridge automatically captures the Roblox Studio window and returns a critique from an installed model whose Ollama metadata confirms vision capability. Read that critique and make another concrete improvement when useful, then capture and inspect again. Always inspect Output and playtest diagnostics. Do not mark the game complete until actual Studio operations and a playtest have been verified. If the plugin is disconnected, report the exact setup blocker and do not claim Studio work was performed.
 - update_project_task: {"type":"update_project_task","task_id":1,"status":"in_progress","result":"..."}
 - update_project: {"type":"update_project","id":1,"status":"completed"}
 - save_blender_project: {"type":"save_blender_project","project_db_id":1,"blender_project_id":"scene_0123456789ab"}
@@ -5375,6 +5375,7 @@ def autonomous_cycle(run_deadline=None):
         pending_result = None
 
     previous_roblox_explorer = None
+    previous_roblox_script_read = None
     pending_roblox_result = None
     for item in operational_events:
         if len(item) < 3:
@@ -5403,6 +5404,42 @@ def autonomous_cycle(run_deadline=None):
                         "arguments": str(recorded_action.get("arguments", "{}"))[:500],
                         "result": pending_roblox_result[2][:24000],
                         "truncated": len(pending_roblox_result[2]) > 24000,
+                    }
+                    break
+        except (ValueError, TypeError, IndexError):
+            pass
+        pending_roblox_result = None
+
+    # Cache only the latest successful live read_script result, paired with the
+    # exact Studio decision that requested it. This is the prerequisite for edits.
+    pending_roblox_result = None
+    for item in operational_events:
+        if len(item) < 3:
+            continue
+        if item[1] == "result":
+            if pending_roblox_result is None:
+                pending_roblox_result = item
+            continue
+        if item[1] != "decision":
+            continue
+        try:
+            recorded = json.loads(item[2])
+            recorded_action = recorded.get("action", {})
+            if (
+                isinstance(recorded_action, dict)
+                and recorded_action.get("type") == "roblox_studio"
+                and recorded_action.get("operation") == "read_script"
+                and pending_roblox_result is not None
+                and pending_roblox_result[0] > item[0]
+                and isinstance(pending_roblox_result[2], str)
+                and not action_result_failed(pending_roblox_result[2])
+            ):
+                parsed_result = action_result_payload(pending_roblox_result[2])
+                if isinstance(parsed_result, dict) and parsed_result.get("success") is True:
+                    previous_roblox_script_read = {
+                        "path": str(recorded_action.get("arguments", "{}")),
+                        "result": pending_roblox_result[2][:MAX_FILE_SIZE],
+                        "truncated": len(pending_roblox_result[2]) > MAX_FILE_SIZE,
                     }
                     break
         except (ValueError, TypeError, IndexError):
@@ -5501,6 +5538,7 @@ def autonomous_cycle(run_deadline=None):
         "previous_file_read": previous_file_read,
         "previous_blender_inspection": previous_blender_inspection,
         "previous_roblox_explorer": previous_roblox_explorer,
+        "previous_roblox_script_read": previous_roblox_script_read,
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -5825,6 +5863,74 @@ def autonomous_cycle(run_deadline=None):
 
         kind = action["type"]
 
+        # Deterministic Studio preflight: script paths must be present in the
+        # last successful Explorer snapshot, and write_script additionally
+        # requires a successful read of that same exact script path.
+        if roblox_game_scope and kind == "roblox_studio":
+            try:
+                studio_args = json.loads(action.get("arguments", "{}"))
+            except (TypeError, ValueError):
+                studio_args = {}
+            studio_operation = action.get("operation")
+            if studio_operation in {"read_script", "write_script"}:
+                target_path = studio_args.get("path")
+                explorer_snapshot = context.get("previous_roblox_explorer")
+                explorer_text = (
+                    str(explorer_snapshot.get("result", ""))
+                    if isinstance(explorer_snapshot, dict) else ""
+                )
+                if (
+                    not isinstance(target_path, str)
+                    or not target_path.startswith("game.")
+                    or not explorer_text
+                    or target_path not in explorer_text
+                ):
+                    action = {
+                        "type": "roblox_studio",
+                        "operation": "explorer",
+                        "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+                    }
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "Preflight blocked an unverified script path; inspect the live Explorer hierarchy first."
+                    )
+                    kind = "roblox_studio"
+                    print("ROBLOX SCRIPT PREFLIGHT: blocked unverified path; forcing Explorer.")
+                elif studio_operation == "write_script":
+                    cached_read = context.get("previous_roblox_script_read")
+                    cached_path = None
+                    if isinstance(cached_read, dict):
+                        try:
+                            read_action_args = json.loads(cached_read.get("path", "{}"))
+                            cached_path = read_action_args.get("path")
+                        except (TypeError, ValueError):
+                            cached_path = None
+                    source = studio_args.get("source")
+                    if cached_path != target_path:
+                        action = {
+                            "type": "roblox_studio",
+                            "operation": "read_script",
+                            "arguments": json.dumps({"path": target_path}),
+                        }
+                        decision["action"] = action
+                        decision["summary"] = (
+                            "Preflight requires reading the exact existing script before replacing its source."
+                        )
+                        kind = "roblox_studio"
+                        print("ROBLOX SCRIPT PREFLIGHT: forcing exact existing-script read before edit.")
+                    elif not isinstance(source, str) or not source.strip() or len(source.encode("utf-8")) > MAX_FILE_SIZE:
+                        action = {
+                            "type": "roblox_studio",
+                            "operation": "read_script",
+                            "arguments": json.dumps({"path": target_path}),
+                        }
+                        decision["action"] = action
+                        decision["summary"] = (
+                            "Preflight rejected an incomplete or oversized source payload; re-read the exact script."
+                        )
+                        kind = "roblox_studio"
+                        print("ROBLOX SCRIPT PREFLIGHT: rejected malformed source payload.")
+
         # While a Roblox Studio/plugin goal is active, keep autonomous work in
         # that project. Never let generic file-operation recovery drift into
         # unrelated repositories.
@@ -5842,6 +5948,32 @@ def autonomous_cycle(run_deadline=None):
             and "roblox" in roblox_scope_text
             and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
         )
+        # A failed script/path operation creates a deterministic recovery
+        # obligation. Do not let another model response override it: the next
+        # Studio operation must inspect the real game hierarchy first.
+        latest_eval_text = " ".join(str(row[0]) for row in previous_evaluations[:2]).casefold()
+        script_recovery_required = (
+            roblox_game_scope
+            and any(marker in latest_eval_text for marker in (
+                "script not found at the requested explorer path",
+                "write_script requires arguments.source",
+                "script source must be a string",
+                "requested script path does not exist",
+            ))
+        )
+        if script_recovery_required:
+            action = {
+                "type": "roblox_studio",
+                "operation": "explorer",
+                "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+            }
+            decision["action"] = action
+            decision["summary"] = (
+                "Mandatory recovery: inspect the existing Place1 Explorer hierarchy before any further script work."
+            )
+            kind = "roblox_studio"
+            print("ROBLOX RECOVERY GUARD: forcing Explorer inspection after script/path failure.")
+
         if roblox_game_scope and kind != "roblox_studio":
             fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
             if fallback_action is None:
