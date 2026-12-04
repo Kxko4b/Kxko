@@ -128,10 +128,153 @@ def _find_roblox_window():
     return found[0]
 
 
+def _capture_window_printwindow(hwnd):
+    """Capture one HWND through Windows GDI without sampling other desktop windows."""
+    from PIL import Image
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG), ("top", wintypes.LONG),
+            ("right", wintypes.LONG), ("bottom", wintypes.LONG),
+        ]
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+    class BITMAPINFO(ctypes.Structure):
+        _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.GetWindowDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateDIBSection.argtypes = [
+        wintypes.HDC, ctypes.POINTER(BITMAPINFO), wintypes.UINT,
+        ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+    ]
+    gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
+    gdi32.BitBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+    ]
+    gdi32.BitBlt.restype = wintypes.BOOL
+
+    target = wintypes.HWND(hwnd)
+    if not user32.IsWindow(target):
+        raise RuntimeError("The Roblox Studio window handle is no longer valid.")
+    if user32.IsIconic(target):
+        raise RuntimeError("Roblox Studio is minimised; restore its window before visual inspection.")
+
+    rect = RECT()
+    if not user32.GetWindowRect(target, ctypes.byref(rect)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width < 160 or height < 120 or width * height > 40_000_000:
+        raise RuntimeError("Roblox Studio returned invalid window dimensions.")
+
+    info = BITMAPINFO()
+    info.bmiHeader = BITMAPINFOHEADER(
+        ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0,
+        width * height * 4, 0, 0, 0, 0,
+    )
+    bits = ctypes.c_void_p()
+    screen_dc = user32.GetWindowDC(target)
+    if not screen_dc:
+        raise ctypes.WinError(ctypes.get_last_error())
+    memory_dc = None
+    bitmap = None
+    old_bitmap = None
+    try:
+        memory_dc = gdi32.CreateCompatibleDC(screen_dc)
+        if not memory_dc:
+            raise ctypes.WinError(ctypes.get_last_error())
+        bitmap = gdi32.CreateDIBSection(
+            screen_dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0
+        )
+        if not bitmap or not bits.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        old_bitmap = gdi32.SelectObject(memory_dc, bitmap)
+        if not old_bitmap:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        # PW_RENDERFULLCONTENT asks DWM to render the full client area, including
+        # GPU-backed content where the application supports PrintWindow.
+        captured = bool(user32.PrintWindow(target, memory_dc, 2))
+        if not captured:
+            captured = bool(user32.PrintWindow(target, memory_dc, 0))
+        if not captured:
+            # Last native fallback: copy pixels from this HWND's own window DC.
+            captured = bool(gdi32.BitBlt(
+                memory_dc, 0, 0, width, height, screen_dc, 0, 0, 0x00CC0020
+            ))
+        if not captured:
+            raise RuntimeError("PrintWindow and window-DC BitBlt both failed.")
+
+        raw = ctypes.string_at(bits.value, width * height * 4)
+        image = Image.frombytes("RGB", (width, height), raw, "raw", "BGRX")
+        extrema = image.convert("L").getextrema()
+        if extrema == (0, 0):
+            raise RuntimeError("Windows returned an entirely black Roblox Studio frame.")
+        return image
+    finally:
+        if old_bitmap and memory_dc:
+            gdi32.SelectObject(memory_dc, old_bitmap)
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        if memory_dc:
+            gdi32.DeleteDC(memory_dc)
+        user32.ReleaseDC(target, screen_dc)
+
+
 def capture_roblox_studio(endpoint=DEFAULT_ENDPOINT):
-    from PIL import ImageGrab
     hwnd, title = _find_roblox_window()
-    image = ImageGrab.grab(window=hwnd)
+    failures = []
+    image = None
+
+    # Pillow's window= capture can fail on some Windows/Python combinations.
+    # Keep it as a fast first attempt, then use a native HWND-only GDI capture.
+    try:
+        from PIL import ImageGrab
+        image = ImageGrab.grab(window=hwnd)
+    except Exception as error:
+        failures.append("Pillow ImageGrab: " + (str(error) or error.__class__.__name__))
+
+    if image is None:
+        try:
+            image = _capture_window_printwindow(hwnd)
+        except Exception as error:
+            failures.append("Windows PrintWindow/GDI: " + (str(error) or error.__class__.__name__))
+
+    if image is None:
+        raise RuntimeError("Roblox Studio window capture failed. " + " | ".join(failures))
+
     image.thumbnail(MAX_IMAGE_SIZE)
     import io
     buffer = io.BytesIO()
