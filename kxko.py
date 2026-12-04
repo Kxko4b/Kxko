@@ -887,6 +887,7 @@ ANSWER_SYSTEM = (
     'Use only the context provided. Never claim that you did work, opened something, or finished a task '
     'unless recent_activity shows it. Do not replace a direct answer with a generic acknowledgement. '
     'Answer the actual question first. For a work request, keep the reply brief and do not claim completion. '
+    'Interpret dates and times using current_time in the owner computer local timezone; do not assume UTC. '
     'Return JSON with goal (short text), summary (short text) and phone_reply (your answer).'
 )
 
@@ -6464,7 +6465,24 @@ def autonomous_cycle(run_deadline=None):
 
                 flush_phone_outbox(limit=5)
 
-            mark_phone_messages_processed([row[0] for row in phone_messages])
+            generated_failure_reply = decision.get("phone_reply")
+            if isinstance(generated_failure_reply, str) and generated_failure_reply.strip():
+                if phone_enabled():
+                    failure_id = str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        "kxko-owner-failure:" + source_message_id
+                    ))
+                    queue_phone_command(
+                        "message",
+                        {
+                            "id": failure_id,
+                            "conversation_id": conversation_id,
+                            "body": redact_sensitive(generated_failure_reply)[:4000],
+                            "message_type": "message",
+                        },
+                        event_id="message:owner-failure:" + source_message_id,
+                    )
+                mark_phone_messages_processed([row[0] for row in phone_messages])
 
         sync_phone_outbox()
 
