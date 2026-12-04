@@ -205,7 +205,8 @@ local ALLOWED_PROPERTIES = {
     StudsPerTileU = true, StudsPerTileV = true, LightEmission = true,
     ZIndex = true, Visible = true, Active = true, Rotation = true,
     Face = true, ColorMap = true, MetalnessMap = true, NormalMap = true,
-    RoughnessMap = true, MaterialVariant = true,
+    RoughnessMap = true, MaterialVariant = true, Font = true,
+    Scale = true, Offset = true, MeshType = true,
 }
 
 local function applyProperties(instance, properties)
