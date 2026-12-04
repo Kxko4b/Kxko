@@ -2785,6 +2785,26 @@ def external_path_target(action):
     return target
 
 
+def is_roblox_plugin_read_target(action):
+    """Allow a separately approved read of the exact XML plugin named in Studio's error."""
+    if not isinstance(action, dict) or action.get("type") != "read_file":
+        return False
+    target = external_path_target(action)
+    if target is None or not target.is_file() or target.suffix.casefold() != ".rbxmx":
+        return False
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return False
+    roblox_root = (Path(local_app_data) / "Roblox").resolve()
+    try:
+        relative = target.relative_to(roblox_root)
+    except ValueError:
+        return False
+    # The Output stack explicitly identifies user_LocalScript.rbxmx.LocalScript.
+    # Do not broaden this exception to arbitrary installed or user plugins.
+    return relative.as_posix().casefold() == "plugins/localscript.rbxmx"
+
+
 # This code-owned schema is the permission boundary. The model can request only
 # the listed operations and fields; it cannot supply or change permission rules.
 ACTION_FIELDS = {
@@ -3275,12 +3295,21 @@ def owner_task_model_failure_fallback(messages, goals=None):
             ]
             preferred = [
                 entry for entry in candidates
-                if any(marker in entry["relative_path"].casefold() for marker in (
-                    "10366079803", "user_localscript", "rail builder", "rail_builder",
-                ))
+                if (
+                    entry["relative_path"].replace("/", "\\\\").casefold()
+                    == "plugins\\\\localscript.rbxmx"
+                    or any(marker in entry["relative_path"].casefold() for marker in (
+                        "10366079803", "user_localscript", "rail builder", "rail_builder",
+                    ))
+                )
             ]
-            # Never inspect an unrelated plugin merely because it is the first
-            # entry in the directory. Only the exact reported asset/source is eligible.
+            # The reported Studio stack names user_LocalScript.rbxmx.LocalScript.
+            # Prefer its exact local XML source over cached binary package versions
+            # of the same Marketplace asset. Never inspect an unrelated plugin.
+            preferred.sort(
+                key=lambda entry: 0 if entry["relative_path"].replace("/", "\\\\").casefold()
+                == "plugins\\\\localscript.rbxmx" else 1
+            )
             if preferred:
                 selected = preferred[0]
                 relative = selected["relative_path"].replace("/", "\\")
@@ -5192,7 +5221,15 @@ def autonomous_cycle(run_deadline=None):
                 or normalized_target.endswith("/kxko.py")
                 or "tests/test_roblox_studio_" in normalized_target
             )
-            if kind not in {"read_file", "write_file", "edit_file"} or not allowed_plugin_source:
+            allowed_external_plugin_read = False
+            if kind == "read_file":
+                try:
+                    allowed_external_plugin_read = is_roblox_plugin_read_target(action)
+                except (OSError, ValueError):
+                    allowed_external_plugin_read = False
+            if kind not in {"read_file", "write_file", "edit_file"} or not (
+                allowed_plugin_source or allowed_external_plugin_read
+            ):
                 print(
                     "ROBLOX SCOPE GUARD: blocked unrelated workspace/bookkeeping action:",
                     kind,
