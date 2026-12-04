@@ -80,7 +80,7 @@ local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
                      "The installed Roblox Rail Builder plugin has a duplicate toolbar button in LocalScript.rbxmx.")]
         context = {
             "previous_file_read": {
-                "path": "%LOCALAPPDATA%\\Roblox\\Plugins\\LocalScript.rbxmx",
+                "path": "C:\\\\Users\\\\halea\\\\AppData\\\\Local\\\\Roblox\\\\Plugins\\\\LocalScript.rbxmx",
                 "content": duplicated_xml,
                 "truncated": False,
             }
