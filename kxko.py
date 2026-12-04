@@ -3201,13 +3201,90 @@ def enforce_persistent_blender_goal_action(action, decision, context):
     return {"type": "inspect_blender_file", "path": relative_path}
 
 
-def owner_task_model_failure_fallback(messages):
-    """Build a safe first-step plan when Ollama cannot return JSON for a website/diary task."""
+def owner_task_model_failure_fallback(messages, goals=None):
+    """Build safe deterministic first steps when the hosted/local decision models fail."""
+    message_body = " ".join(
+        str(row[3]) for row in (messages or []) if len(row) > 3
+    )
+    goal_body = " ".join(
+        str(row[1]) for row in (goals or []) if isinstance(row, (list, tuple)) and len(row) > 1
+    )
+    body = (message_body + " " + goal_body).casefold()
+
+    # Do not let unavailable language models strand an owner-requested installed
+    # Roblox plugin repair. First request approval for filename-only discovery;
+    # after approval, use the saved listing to request approval for the exact file.
+    installed_plugin_repair = (
+        "roblox" in body
+        and any(term in body for term in (
+            "plugin", "rail builder", "raw.githubusercontent.com",
+            "installed", "toolbar", "10366079803", "bridge",
+        ))
+    )
+    if installed_plugin_repair:
+        listing_patterns = ("*.rbxm*", "*.lua")
+        listings = {}
+        try:
+            with database_connection() as con:
+                rows = con.execute(
+                    "SELECT key,value FROM agent_state WHERE key LIKE 'roblox_plugin_listing:%'"
+                ).fetchall()
+            listings = {row[0].split(":", 1)[1]: json.loads(row[1]) for row in rows}
+        except (sqlite3.Error, ValueError, TypeError, IndexError):
+            listings = {}
+
+        for pattern in listing_patterns:
+            listing = listings.get(pattern)
+            if listing is None:
+                return {
+                    "goal": "Inspect the installed Roblox Studio plugin",
+                    "summary": (
+                        "Request one-time owner approval for a read-only filename listing "
+                        "of Roblox's local plugin directory."
+                    ),
+                    "action": {
+                        "type": "list_external_files",
+                        "path": "%LOCALAPPDATA%\\Roblox",
+                        "pattern": pattern,
+                    },
+                }
+
+            entries = listing.get("entries", []) if isinstance(listing, dict) else []
+            candidates = [
+                entry for entry in entries
+                if isinstance(entry, dict)
+                and isinstance(entry.get("relative_path"), str)
+            ]
+            preferred = [
+                entry for entry in candidates
+                if any(marker in entry["relative_path"].casefold() for marker in (
+                    "10366079803", "user_localscript", "rail builder", "rail_builder",
+                ))
+            ]
+            if not preferred:
+                preferred = [
+                    entry for entry in candidates
+                    if entry["relative_path"].casefold().endswith((".rbxmx", ".lua"))
+                ]
+            if preferred:
+                selected = preferred[0]
+                relative = selected["relative_path"].replace("/", "\\")
+                return {
+                    "goal": "Inspect the exact installed Roblox Studio plugin source",
+                    "summary": (
+                        "Request separate one-time owner approval to read the identified plugin file. "
+                        "Do not inspect unrelated plugin files."
+                    ),
+                    "action": {
+                        "type": "read_file",
+                        "path": "%LOCALAPPDATA%\\Roblox\\" + relative,
+                    },
+                }
+
     if not messages or not owner_message_requires_action(messages):
         return None
-    body = " ".join(
-        str(row[3]) for row in messages if len(row) > 3
-    ).casefold()
+    if not body.strip():
+        return None
     asks_for_activity_diary_site = (
         "website" in body
         and (
@@ -4184,13 +4261,27 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 continue
             if len(entries) >= 200:
                 break
-        return json.dumps({
+        listing = {
             "directory": str(path),
             "pattern": pattern,
             "recursive": True,
             "entries": entries,
             "truncated": len(entries) >= 200,
-        }, ensure_ascii=False)
+            "recorded_at": now(),
+        }
+        # Persist only the filename inventory so a later decision-model failure
+        # can continue deterministically without listing the same directory again.
+        state_key = "roblox_plugin_listing:" + pattern
+        with database_connection() as con:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            con.execute(
+                "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (state_key, json.dumps(listing, ensure_ascii=False)),
+            )
+        return json.dumps(listing, ensure_ascii=False)
 
     if kind == "list_files":
         workspace = WORKSPACE.resolve()
@@ -4595,26 +4686,36 @@ def autonomous_cycle(run_deadline=None):
             bridge_error = redact_sensitive(str(error))[:240]
 
         if bridge_health.get("plugin_connected") is not True:
-            reason = (
-                "The local Roblox bridge could not start: " + bridge_error
-                if bridge_error
-                else "The local bridge is running, but Roblox Studio's plugin has not checked in."
+            goal_text = str(roblox_studio_goal[1]).casefold()
+            installed_plugin_repair = any(
+                term in goal_text
+                for term in ("plugin", "rail builder", "raw.githubusercontent.com", "installed plugin")
             )
-            print("ROBLOX STUDIO WAITING:", reason)
-            print("No model call made. Waiting for the KxkoBridge plugin to connect.")
-            if phone_enabled():
-                queue_phone_notification(
-                    "problem",
-                    "Kxko is waiting for Roblox Studio",
-                    (
-                        "Open Roblox Studio and connect the KxkoBridge plugin. "
-                        "After the first pairing, the plugin should reconnect automatically. "
-                        "Kxko will resume the active Roblox task when the bridge sees it."
-                    ),
-                    "roblox-plugin-offline:" + str(roblox_studio_goal[0]),
+            if not installed_plugin_repair:
+                reason = (
+                    "The local Roblox bridge could not start: " + bridge_error
+                    if bridge_error
+                    else "The local bridge is running, but Roblox Studio's plugin has not checked in."
                 )
-                sync_phone_outbox()
-            return True
+                print("ROBLOX STUDIO WAITING:", reason)
+                print("No model call made. Waiting for the KxkoBridge plugin to connect.")
+                if phone_enabled():
+                    queue_phone_notification(
+                        "problem",
+                        "Kxko is waiting for Roblox Studio",
+                        (
+                            "Open Roblox Studio and connect the KxkoBridge plugin. "
+                            "After the first pairing, the plugin should reconnect automatically. "
+                            "Kxko will resume the active Roblox task when the bridge sees it."
+                        ),
+                        "roblox-plugin-offline:" + str(roblox_studio_goal[0]),
+                    )
+                    sync_phone_outbox()
+                return True
+            print(
+                "ROBLOX PLUGIN REPAIR MODE:",
+                "bridge offline; continue with owner-approved local plugin inspection."
+            )
 
     memory = get_memory(30)
 
@@ -4954,7 +5055,7 @@ def autonomous_cycle(run_deadline=None):
             remember("model_error", "Decision generation failed: " + error_text)
             print("\nDECISION GENERATION FAILED:", error)
 
-            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages)
+            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals)
             if deterministic_fallback is not None:
                 decision = deterministic_fallback
                 print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision["summary"])
