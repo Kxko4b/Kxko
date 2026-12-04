@@ -1108,7 +1108,7 @@ def owner_message_requires_action(messages):
     return any(re.search(pattern, body) for pattern in task_patterns)
 
 def should_consolidate_website_projects(owner_task_messages, goals):
-    """Do not let legacy V2 discovery reactivate while Roblox is the owner's active task."""
+    """Avoid unrelated website-project housekeeping while Roblox is the active task."""
     active_roblox_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
@@ -1580,116 +1580,6 @@ def consolidate_website_projects():
     )
     return True
 
-
-
-def consolidate_duplicate_v2_website_projects():
-    """
-    Merge only the known duplicate V2 website project names into the oldest
-    active record. Preserve every task, plan, result, and historical project row.
-    """
-    duplicate_names = {
-        "v2 website integration and deployment",
-        "v2 website project",
-        "v2 website integration & deployment",
-    }
-    with database_connection() as con:
-        rows = con.execute(
-            "SELECT id, name, description FROM projects "
-            "WHERE status='active' ORDER BY id ASC"
-        ).fetchall()
-        matches = [
-            row for row in rows
-            if str(row[1] or "").strip().casefold() in duplicate_names
-        ]
-        if len(matches) < 2:
-            return False
-
-        canonical_id = matches[0][0]
-        canonical_name = "V2 Website Integration & Deployment"
-        descriptions = []
-        criteria_parts = []
-        blender_project_id = None
-        timestamp = now()
-
-        for project_id, _name, description in matches:
-            description = str(description or "").strip()
-            if description and description not in descriptions:
-                descriptions.append(description)
-            plan = con.execute(
-                "SELECT completion_criteria, blender_project_id "
-                "FROM project_plans WHERE project_id=?",
-                (project_id,),
-            ).fetchone()
-            if plan:
-                criteria = str(plan[0] or "").strip()
-                if criteria and criteria not in criteria_parts:
-                    criteria_parts.append(criteria)
-                blender_project_id = blender_project_id or plan[1]
-
-        for project_id, _name, _description in matches[1:]:
-            con.execute(
-                "UPDATE project_tasks SET project_id=? WHERE project_id=?",
-                (canonical_id, project_id),
-            )
-            con.execute(
-                "UPDATE projects SET status='merged' WHERE id=?",
-                (project_id,),
-            )
-
-        merged_criteria = " Also: ".join(criteria_parts)
-        canonical_plan = con.execute(
-            "SELECT project_id FROM project_plans WHERE project_id=?",
-            (canonical_id,),
-        ).fetchone()
-        if canonical_plan:
-            con.execute(
-                "UPDATE project_plans SET completion_criteria=?, "
-                "blender_project_id=?, updated=? WHERE project_id=?",
-                (merged_criteria, blender_project_id, timestamp, canonical_id),
-            )
-        elif criteria_parts or blender_project_id:
-            con.execute(
-                "INSERT INTO project_plans(project_id, completion_criteria, "
-                "blender_project_id, updated) VALUES (?, ?, ?, ?)",
-                (canonical_id, merged_criteria, blender_project_id, timestamp),
-            )
-
-        tasks = con.execute(
-            "SELECT id FROM project_tasks WHERE project_id=? "
-            "ORDER BY sequence ASC, id ASC",
-            (canonical_id,),
-        ).fetchall()
-        for sequence, (task_id,) in enumerate(tasks, start=1):
-            con.execute(
-                "UPDATE project_tasks SET sequence=? WHERE id=?",
-                (sequence, task_id),
-            )
-
-        con.execute(
-            "UPDATE projects SET name=?, description=? WHERE id=?",
-            (canonical_name, "\n\n".join(descriptions), canonical_id),
-        )
-        con.execute(
-            "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
-            (
-                timestamp,
-                "project_consolidation",
-                json.dumps({
-                    "canonical_project_id": canonical_id,
-                    "merged_project_ids": [row[0] for row in matches[1:]],
-                    "retained_task_ids": [row[0] for row in tasks],
-                    "retained_task_count": len(tasks),
-                    "history_rows_retained": True,
-                }, ensure_ascii=False),
-            ),
-        )
-
-    print(
-        "DUPLICATE V2 WEBSITE PROJECTS CONSOLIDATED:",
-        [row[0] for row in matches], "->", canonical_id,
-        "| retained", len(tasks), "task records."
-    )
-    return True
 
 
 def get_recent_failed_actions(limit=30):
@@ -3073,21 +2963,6 @@ def safe_path(relative, approved_path=None):
             "Repository access is disabled during the active Roblox game-development task. "
             "Use the existing Roblox Studio bridge and Place1 instead."
         )
-
-    # Never let Kxko create placeholder files in a secondary repository path.
-    # The sync manager must clone the real Git repository first.
-    try:
-        relative_target = target.relative_to(workspace)
-    except ValueError:
-        relative_target = None
-    if relative_target is not None and len(relative_target.parts) >= 2:
-        if tuple(part.casefold() for part in relative_target.parts[:2]) == ("repos", "v2"):
-            checkout_marker = WORKSPACE / "repos" / "V2" / ".git"
-            if not checkout_marker.exists():
-                raise FileNotFoundError(
-                    "V2 repository is not synced yet. Do not create placeholder files; "
-                    "wait for the sync manager to clone Kxko4b/V2 into repos/V2."
-                )
 
     if target == workspace:
         raise ValueError("Workspace root access is forbidden.")
@@ -5136,11 +5011,12 @@ ANTI-REPETITION IS A HARD RULE:
 - When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
 - Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
 
-IMPORTANT WORKSPACE PATH RULE:
+IMPORTANT WORKSPACE AND PROJECT-BOUNDARY RULES:
 - Every file-action path is relative to the workspace root. Never prefix a path with "workspace/".
-- The owner's GitHub repository V2 (Kxko4b/V2, branch main) is meant to appear at the workspace-relative path "repos/V2/".
-- Use list_files to verify that "repos/V2/..." is present, then read/edit files using paths such as "repos/V2/index.html".
-- If "repos/V2/" is absent from list_files, report that the repository sync is missing. Do not create placeholder files, duplicate folders such as "workspace/repos/V2" or "repos/v2", or pretend the repository is synced.
+- The owner has permanently removed the V2 repository. V2 no longer exists in the workspace or as an active project. Treat it as retired, not as a missing checkout.
+- Never search for, clone, sync, recreate, restore, reference as an active project, or create placeholder files for V2. Do not recommend bringing it back.
+- During an active Roblox game-development task, do not inspect or modify ANY repository under workspace/repos. Work only through supported Roblox Studio operations in the already-open Place1.
+- For other tasks, use only repositories and files that are actually present in the current workspace inventory. Never infer that a deleted repository should be restored.
 
 You can use the computer as a workspace, not just write code or research. Before opening an application, check for an existing instance and reuse/focus it whenever possible. The open_application tool performs this check automatically; launch_program is routed through the same manager. Only start a new instance if no usable instance exists. When switching to another app, Kxko-owned instances of the previous app are asked to close first. When a goal is completed, or the owner replaces/stops the task, close all Kxko-owned app windows gracefully. Never close an instance that was already open before Kxko reused it. Never force-kill a process; WM_CLOSE lets the app prompt to save unsaved work. Inspect the screen, navigate interfaces, move the mouse, click controls, type text, and use permitted keys through the desktop tools. Explore suitable installed apps such as editors, creative software, browsers, productivity tools, and development tools. Move between apps and continue multi-step tasks across cycles. Observe before acting, make one input at a time, and verify results. If an app or action is unavailable, adapt honestly.
 
@@ -5268,7 +5144,7 @@ def autonomous_cycle(run_deadline=None):
     else:
         print(
             "WEBSITE CONSOLIDATION SKIPPED:",
-            "an active Roblox task takes priority; V2 must not be reactivated."
+            "an active Roblox task takes priority; unrelated project housekeeping is paused."
         )
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
@@ -5890,8 +5766,8 @@ def autonomous_cycle(run_deadline=None):
         kind = action["type"]
 
         # While a Roblox Studio/plugin goal is active, keep autonomous work in
-        # that project. Do not let generic file-operation recovery drift into
-        # unrelated repositories such as V2.
+        # that project. Never let generic file-operation recovery drift into
+        # unrelated repositories.
         roblox_scope_text = " ".join(
             str(goal[1]) for goal in goals
             if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
@@ -6220,11 +6096,8 @@ def autonomous_cycle(run_deadline=None):
                 # every cycle. Repeating list_files cannot add information;
                 # move directly to inspecting an existing project file.
                 preferred_names = (
-                    "repos/V2/index.html",
-                    "repos/V2/app.js",
-                    "repos/V2/briefing.js",
-                    "repos/V2/live.js",
-                    "repos/Kxko-brief/app/src/main/AndroidManifest.xml",
+                    "index.html",
+                    "README.md",
                 )
                 available_files = {
                     str(path).replace("\\", "/").lstrip("./").casefold()
@@ -6249,7 +6122,7 @@ def autonomous_cycle(run_deadline=None):
                     decision["action"] = action
                     decision["summary"] = (
                         "The workspace inventory is already available; inspect an existing "
-                        "V2 source file and use its contents to choose a concrete next step."
+                        "an existing workspace source file and use its contents to choose a concrete next step."
                     )
                     kind = action["type"]
                     signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
