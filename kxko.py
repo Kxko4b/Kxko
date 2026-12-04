@@ -4973,9 +4973,9 @@ def autonomous_cycle(run_deadline=None):
     previous_file_read = None
     previous_blender_inspection = None
 
-    # Pair each decision with the result that followed it. Do not assume the
-    # newest decision was the read: later failed/recovery decisions must not
-    # hide a successful file read that is still needed for the current repair.
+    # Pair each decision with the result that followed it. get_memory returns
+    # ISO timestamps (not event IDs), so compare the timestamp strings. Do not
+    # assume the newest decision was the read: later failures must not hide it.
     pending_result = None
     for item in operational_memory:
         if len(item) < 3:
@@ -4993,7 +4993,7 @@ def autonomous_cycle(run_deadline=None):
                 isinstance(recorded_action, dict)
                 and recorded_action.get("type") == "read_file"
                 and pending_result is not None
-                and int(pending_result[0]) > int(item[0])
+                and str(pending_result[0]) >= str(item[0])
             ):
                 read_result = pending_result[2]
                 if isinstance(read_result, str) and not action_result_failed(read_result):
