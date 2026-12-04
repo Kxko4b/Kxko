@@ -87,6 +87,11 @@ def _find_roblox_window():
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    class ENUM_RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                    ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(ENUM_RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
@@ -116,7 +121,14 @@ def _find_roblox_window():
                 title_length = user32.GetWindowTextLengthW(hwnd)
                 title = ctypes.create_unicode_buffer(max(2, title_length + 1))
                 user32.GetWindowTextW(hwnd, title, len(title))
-                found.append((int(hwnd), title.value))
+                rect = ENUM_RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    width = max(0, rect.right - rect.left)
+                    height = max(0, rect.bottom - rect.top)
+                    area = width * height
+                    # Studio may expose auxiliary/plugin windows in the same
+                    # process. Prefer the actual editor window, not a small dock.
+                    found.append((int(hwnd), title.value, width, height, area))
         finally:
             kernel32.CloseHandle(handle)
         return True
@@ -124,9 +136,17 @@ def _find_roblox_window():
     user32.EnumWindows(enum_callback_type(visit), 0)
     if not found:
         raise RuntimeError("No visible Roblox Studio window was found.")
-    # Prefer the main window with a non-empty title.
-    found.sort(key=lambda item: bool(item[1]), reverse=True)
-    return found[0]
+    # Choose the largest visible Studio window. Small plugin/tool windows can
+    # have a title too (e.g. "RobloxStudio") but are not the editor viewport.
+    found.sort(key=lambda item: (item[4], bool(item[1])), reverse=True)
+    hwnd, title, width, height, area = found[0]
+    if width < 600 or height < 400:
+        sizes = ", ".join(f"{w}x{h} '{t[:60]}'" for _, t, w, h, _ in found[:5])
+        raise RuntimeError(
+            "Could not identify the main Roblox Studio editor window. "
+            f"Largest candidate is {width}x{height}; candidates: {sizes}"
+        )
+    return hwnd, title
 
 
 def _capture_window_printwindow(hwnd):
