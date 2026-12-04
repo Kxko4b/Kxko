@@ -108,6 +108,22 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HttpService"):
             self.bridge.execute("create_instance", {"class_name": "HttpService", "name": "Bad", "parent_path": "game"})
 
+    def test_create_instance_accepts_model_class_field_aliases(self):
+        for key in ("className", "ClassName", "instance_class", "instanceClass", "class"):
+            with self.subTest(key=key):
+                def complete(command, timeout=2):
+                    pending = self.bridge.pending[command["id"]]
+                    self.assertEqual(command["arguments"]["class_name"], "Part")
+                    pending["result"] = {"success": True, "class_name": "Part"}
+                    pending["event"].set()
+                with patch.object(self.bridge.commands, "put", side_effect=complete):
+                    result = self.bridge.execute("create_instance", {key: "Part"})
+                self.assertTrue(result["success"])
+
+    def test_create_instance_missing_class_has_actionable_error(self):
+        with self.assertRaisesRegex(ValueError, "requires a class_name field"):
+            self.bridge.execute("create_instance", {"name": "NewPart", "parent_path": "game.Workspace"})
+
     def test_authenticated_plugin_poll_returns_empty_timeout(self):
         request = urllib.request.Request(
             self.base + "/v1/plugin/poll",
