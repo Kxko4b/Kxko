@@ -4993,6 +4993,13 @@ def autonomous_cycle(run_deadline=None):
         previous_evaluations = con.execute(
             "SELECT content FROM events WHERE category='evaluation' ORDER BY id DESC LIMIT 4"
         ).fetchall()
+        # Read/decision pairs are operational state, not the 30-item
+        # conversational-memory window. Search a wider bounded history so an
+        # already-approved file read is still recoverable after many retries.
+        operational_events = con.execute(
+            "SELECT id, category, content FROM events "
+            "WHERE category IN ('decision', 'result') ORDER BY id DESC LIMIT 200"
+        ).fetchall()
 
     if memory_settings()["redact_sensitive"]:
         previous_decisions = [(redact_sensitive(row[0]),) for row in previous_decisions]
@@ -5003,12 +5010,12 @@ def autonomous_cycle(run_deadline=None):
     previous_file_read = None
     previous_blender_inspection = None
 
-    # Pair each decision with the result that followed it. get_memory returns
-    # ISO timestamps (not event IDs), so compare the timestamp strings. Do not
-    # assume the newest decision was the read: later failures must not hide it.
+    # Pair decisions and results by their database event IDs. Search beyond
+    # the small conversational-memory window so an approved read is recoverable
+    # even after dozens of retry cycles; newer successful edits invalidate it.
     pending_result = None
     newer_successful_edits = set()
-    for item in operational_memory:
+    for item in operational_events:
         if len(item) < 3:
             continue
         if item[1] == "result":
@@ -5023,7 +5030,7 @@ def autonomous_cycle(run_deadline=None):
             if (
                 isinstance(recorded_action, dict)
                 and pending_result is not None
-                and str(pending_result[0]) >= str(item[0])
+                and pending_result[0] > item[0]
                 and isinstance(pending_result[2], str)
                 and not action_result_failed(pending_result[2])
             ):
