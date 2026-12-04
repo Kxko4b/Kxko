@@ -274,29 +274,58 @@ end
 local function pollLoop(token)
     while connected do
         local ok, response = pcall(request, "GET", "/v1/plugin/poll", token)
-        if ok and response.Success then
-            if response.StatusCode == 200 and response.Body and #response.Body > 0 then
-                local decodedOk, command = pcall(function()
-                    return HttpService:JSONDecode(response.Body)
-                end)
-                if decodedOk and type(command) == "table" and type(command.id) == "string" then
-                    local result
-                    local ran, value = pcall(execute, command)
-                    if ran and type(value) == "table" then
-                        result = value
-                    else
-                        result = {success = false, error = tostring(value):sub(1, 1000)}
+        if not ok then
+            connected = false
+            statusLabel.Text = "Bridge connection lost · " .. tostring(response):sub(1, 100)
+            statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
+            return
+        end
+        if not response.Success then
+            connected = false
+            statusLabel.Text = "Bridge rejected connection · HTTP " .. tostring(response.StatusCode)
+            statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
+            return
+        end
+
+        if response.StatusCode == 200 and response.Body and #response.Body > 0 then
+            local decodedOk, command = pcall(function()
+                return HttpService:JSONDecode(response.Body)
+            end)
+            if not decodedOk or type(command) ~= "table" or type(command.id) ~= "string" then
+                statusLabel.Text = "Received an invalid command from Kxko"
+                statusLabel.TextColor3 = Color3.fromRGB(235, 170, 100)
+            else
+                local result
+                local ran, value = pcall(execute, command)
+                if ran and type(value) == "table" then
+                    result = value
+                else
+                    result = {success = false, error = tostring(value):sub(1, 1000)}
+                end
+
+                local delivered = false
+                local lastError = nil
+                for attempt = 1, 3 do
+                    local posted, postResponse = pcall(
+                        request, "POST", "/v1/plugin/result", token,
+                        {id = command.id, result = result}
+                    )
+                    if posted and postResponse.Success then
+                        delivered = true
+                        break
                     end
-                    pcall(request, "POST", "/v1/plugin/result", token, {
-                        id = command.id,
-                        result = result,
-                    })
+                    lastError = posted
+                        and ("HTTP " .. tostring(postResponse.StatusCode))
+                        or tostring(postResponse)
+                    if attempt < 3 then task.wait(attempt) end
+                end
+                if not delivered then
+                    connected = false
+                    statusLabel.Text = "Could not return command result · " .. tostring(lastError):sub(1, 90)
+                    statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
+                    return
                 end
             end
-        else
-            statusLabel.Text = "Connection error · check local bridge / HTTP access"
-            statusLabel.TextColor3 = Color3.fromRGB(235, 120, 100)
-            task.wait(3)
         end
         task.wait(0.25)
     end
@@ -304,6 +333,7 @@ end
 
 local pollRunning = false
 local reconnectRunning = false
+local startReconnectLoop
 
 local function connectWithToken(token)
     token = tostring(token or ""):gsub("%s+", "")
@@ -314,33 +344,40 @@ local function connectWithToken(token)
     end
 
     plugin:SetSetting("KxkoBridgeToken", token)
-    local ok, response = pcall(request, "GET", "/health", token)
-    -- /health is intentionally public on loopback; it proves Studio can reach
-    -- the local bridge before authenticated polling starts.
+    -- This authenticated handshake verifies both the local server and token.
+    -- A public /health response alone cannot prove that the plugin is paired.
+    local ok, response = pcall(request, "GET", "/v1/plugin/hello", token)
     if not ok or not response.Success then
-        statusLabel.Text = "Bridge unavailable · reconnecting automatically"
+        local detail = ok
+            and ("HTTP " .. tostring(response.StatusCode))
+            or tostring(response)
+        statusLabel.Text = "Bridge handshake failed · " .. detail:sub(1, 90)
         statusLabel.TextColor3 = Color3.fromRGB(235, 170, 100)
         return false
     end
 
     connected = true
-    statusLabel.Text = "Connected · waiting for Kxko commands"
+    statusLabel.Text = "Authenticated · waiting for Kxko commands"
     statusLabel.TextColor3 = Color3.fromRGB(130, 220, 150)
     if not pollRunning then
         pollRunning = true
         task.spawn(function()
             pollLoop(token)
             pollRunning = false
+            if not connected then
+                startReconnectLoop(token)
+            end
         end)
     end
     return true
 end
 
-local function startReconnectLoop(token)
+startReconnectLoop = function(token)
     if reconnectRunning or connected then return end
     reconnectRunning = true
     task.spawn(function()
-        -- Retry quietly while Studio and Kxko start in either order.
+        -- Retry quietly while Studio and Kxko start in either order, and after
+        -- a bridge restart or temporary localhost/HTTP permission failure.
         while not connected do
             if connectWithToken(token) then break end
             task.wait(5)
