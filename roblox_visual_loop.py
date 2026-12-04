@@ -189,8 +189,9 @@ def _capture_window_printwindow(hwnd):
     target = wintypes.HWND(hwnd)
     if not user32.IsWindow(target):
         raise RuntimeError("The Roblox Studio window handle is no longer valid.")
-    if user32.IsIconic(target):
-        raise RuntimeError("Roblox Studio is minimised; restore its window before visual inspection.")
+    # Do not reject a minimised HWND here: PrintWindow may still be able to
+    # render it. If the driver/application cannot provide pixels, validation
+    # below reports that explicitly instead of silently using another window.
 
     rect = RECT()
     if not user32.GetWindowRect(target, ctypes.byref(rect)):
