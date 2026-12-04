@@ -3377,6 +3377,8 @@ def validate_action(action):
         "recipient": 240,
         "message": 4000,
         "purpose": 1000,
+        "operation": 40,
+        "arguments": 20000,
     }
     for coord in ("x", "y"):
         if coord in action and (isinstance(action[coord], bool) or not isinstance(action[coord], int)):
@@ -3384,6 +3386,18 @@ def validate_action(action):
     for field in expected - {"type", "id", "x", "y"}:
         value = action[field]
         if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action"}:
+            continue
+        if kind == "roblox_studio" and field == "arguments":
+            if not isinstance(value, str):
+                raise ValueError("Roblox Studio arguments must be a JSON string.")
+            if len(value) > string_limits[field]:
+                raise ValueError("Roblox Studio arguments exceed the size limit.")
+            try:
+                decoded_arguments = json.loads(value)
+            except ValueError as error:
+                raise ValueError("Roblox Studio arguments must contain valid JSON.") from error
+            if not isinstance(decoded_arguments, dict):
+                raise ValueError("Roblox Studio arguments must decode to an object.")
             continue
         if not isinstance(value, str):
             raise ValueError("Field '" + field + "' must be a string.")
@@ -3409,6 +3423,9 @@ def validate_action(action):
                 "Field '" + integer_field + "' must be a positive integer."
             )
 
+    if kind == "roblox_studio":
+        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "write_script", "output", "playtest"}:
+            raise ValueError("Unsupported Roblox Studio operation.")
     if kind == "external_interaction":
         if action["kind"] not in {"create_account", "contact_person"}:
             raise ValueError("External interaction kind must be create_account or contact_person.")
