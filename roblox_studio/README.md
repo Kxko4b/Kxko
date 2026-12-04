@@ -5,25 +5,37 @@ It is intentionally local-only: the Python bridge binds to 127.0.0.1, requires a
 random bearer token, accepts only a small operation allowlist, and never evaluates
 arbitrary Lua or Python supplied by the model.
 
-## Install
+## Automatic installation
 
-1. Update Kxko to the latest main commit and restart the managed Kxko process.
-2. In PowerShell, from the Kxko repository root, install the plugin:
-   powershell
-   $pluginDir = "$env:LOCALAPPDATA\Roblox\Plugins"
-   $pluginFile = Join-Path $pluginDir "KxkoBridge.plugin.lua"
-   New-Item -ItemType Directory -Force $pluginDir | Out-Null
-   if (Test-Path $pluginFile) { throw "KxkoBridge.plugin.lua already exists. Back it up or choose a different filename before replacing it." }
-   Copy-Item ".\roblox_studio\RobloxStudioBridge.plugin.lua" $pluginFile
-3. Restart Roblox Studio. Open the Plugins tab and click KxkoBridge.
-4. Start Kxko. Its console reports the token file path:
-   memory\roblox_studio_token.txt
-5. Copy the token into the plugin's token field and press Connect.
-6. Confirm the plugin says it is connected. Keep both Kxko and Studio running.
+On Windows, every normal Kxko startup checks and installs the plugin at:
+
+`%LOCALAPPDATA%\\Roblox\\Plugins\\KxkoBridge.plugin.lua`
+
+- If the installed plugin matches the repository version, it is left untouched.
+- If missing, Kxko installs it.
+- If a differing KxkoBridge file exists, Kxko creates a timestamped backup
+  beside it before replacing it.
+- Kxko never modifies unrelated Roblox plugins.
+- If Roblox Studio is already running, Kxko reports that Studio must be restarted
+  to load the newly installed/updated plugin.
+
+The bridge token is generated and stored locally at
+`memory\\roblox_studio_token.txt`. On the first connection only, open the
+KxkoBridge dock widget in Studio, paste this token and press Connect. The plugin
+persists it using `plugin:SetSetting`; later launches should reconnect without
+requiring the token to be pasted again.
+
+## First-time connection
+
+1. Start Kxko normally and check its console for `ROBLOX STUDIO PLUGIN INSTALL`.
+2. Open or restart Roblox Studio.
+3. In the Plugins tab, open **KxkoBridge**.
+4. Paste the token from `memory\\roblox_studio_token.txt` and press **Connect**.
+5. Keep Kxko and Studio running.
 
 Roblox Studio must allow HTTP requests for plugins. If the plugin cannot reach
-http://127.0.0.1:8765/health, check Studio's HTTP request security setting and
-Windows firewall settings. Do not expose this port on the LAN or internet.
+`http://127.0.0.1:8765/health`, check Studio's HTTP request security setting.
+Do not expose this port on the LAN or internet.
 
 ## Operations
 
@@ -45,14 +57,13 @@ destructive place operations.
 
 ## Verification
 
-A successful integration check requires all of the following:
+A successful integration check requires live evidence from the same open place:
 
 1. status reports success and a place ID.
 2. explorer returns a real hierarchy from the open place.
 3. create_instance creates a harmless test object in Workspace.
 4. output returns captured Studio messages.
-5. The user manually starts a Studio playtest; playtest then reports its state
-   and diagnostics.
+5. A Studio playtest is started and playtest reports its state and diagnostics.
 
-The code being installed is not proof that the plugin is connected. Kxko must
-report a disconnected-plugin timeout if Studio does not poll the bridge.
+Installing the plugin is not proof that it is connected. Kxko must report a
+disconnected-plugin timeout if Studio does not poll the bridge.
