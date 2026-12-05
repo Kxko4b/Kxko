@@ -26,6 +26,15 @@ backup-*/
 # Generated workspace
 workspace/
 
+# Local virtual environments and generated tooling caches
+.venv*/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
 # Temporary files
 *.tmp
 *.log
