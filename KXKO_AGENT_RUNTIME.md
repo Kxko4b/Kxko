@@ -22,11 +22,13 @@ the primary task agent then applies the fix using tools and verifies the actual
 result. A diagnosis is never counted as a fix by itself. A failed repair is
 escalated again.
 
-The session engine is intentionally transport- and executor-agnostic so the
-Windows host can bind it to the staged API gateway and to its existing tools
-without bypassing the host's permission checks or application-specific
-preflight rules. No production service is switched to this engine merely by
-adding this module.
+The session engine is intentionally transport- and executor-agnostic. The
+Windows host integration is wired behind `KXKO_V2_AGENT_ENABLED=true` and
+binds the session engine to the existing action registry and its preflight
+checks. The deployed Supabase Edge Function `kxko-agent-v2` is active at
+version 2; the deployed URL uses the existing server-side `KXKO_AGENT_SECRET`
+and `OPENROUTER_API_KEY` configuration. The Windows feature flag remains off
+until the live host and approval flow have been validated.
 
 ## Available execution capability
 
@@ -40,7 +42,9 @@ scoped elevation broker.
 
 ## Staging status
 
-The native tool-use engine, transport client and Edge Function are in the
-feature branch only. The legacy Windows entrypoint still invokes the old
-single-action/cycle planner. No live cutover or Supabase deployment has been
-performed.
+The native tool-use engine and host integration are in the feature branch.
+The new Edge Function has been deployed to Supabase as `kxko-agent-v2`
+version 2. The live Windows agent still runs the legacy planner because the
+feature flag is off; no production cutover has occurred. The hosted gateway
+passed Deno type-check and CI, but a live Windows/Roblox/permission end-to-end
+smoke test remains outstanding.
