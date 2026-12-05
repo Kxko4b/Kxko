@@ -5860,11 +5860,27 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if not os.environ.get("KXKO_AGENT_SECRET", "").strip():
         raise RuntimeError("KXKO_V2_AGENT_ENABLED is set, but KXKO_AGENT_SECRET is missing.")
 
-    goal_text = (
-        str(active_goal[1])
-        if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1
-        else "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
-    )
+    if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
+        goal_text = str(active_goal[1])
+    else:
+        project_focus = next(
+            (
+                item for item in context.get("active_project_focus", [])
+                if isinstance(item, dict) and isinstance(item.get("task"), dict)
+            ),
+            None,
+        )
+        if project_focus:
+            task_focus = project_focus["task"]
+            goal_text = (
+                str(project_focus.get("project_name") or "Existing project")
+                + ": "
+                + str(task_focus.get("title") or "continue project task")
+                + " — "
+                + str(task_focus.get("description") or "")
+            )[:2000]
+        else:
+            goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
     if runtime_task_id is None:
         identity = (
             str(owner_task_messages[-1][0])
@@ -6934,9 +6950,8 @@ def autonomous_cycle(run_deadline=None):
     else:
         context["instruction"] = project_work_instruction([])
 
-    # The current task is derived from the newest active owner goal/message.
-    # No project-specific task is pinned in code: new owner requests replace the
-    # active goal through the normal inbox/goal lifecycle, and complete_goal clears it.
+    # Owner goals and persistent project tasks each receive a stable task ID.
+    # Completing one project task selects the next task's ID on the next cycle.
     active_goal = next(
         (
             goal for goal in goals
@@ -6944,10 +6959,29 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
+    project_task_focus = next(
+        (
+            item for item in unfinished_focus
+            if isinstance(item, dict) and isinstance(item.get("task"), dict)
+            and item["task"].get("id") is not None
+        ),
+        None,
+    )
+    if active_goal:
+        runtime_identity = "owner-goal:" + str(active_goal[0])
+    elif project_task_focus:
+        runtime_identity = (
+            "project-task:"
+            + str(project_task_focus.get("project_id"))
+            + ":"
+            + str(project_task_focus["task"].get("id"))
+        )
+    else:
+        runtime_identity = None
     runtime_journal = TaskJournal(DB)
     runtime_task_id = (
-        str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime-owner-goal:' + str(active_goal[0])))
-        if active_goal else None
+        str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + runtime_identity))
+        if runtime_identity else None
     )
     runtime_task = runtime_journal.get(runtime_task_id) if runtime_task_id else None
     if runtime_task and runtime_task.get('status') in {'active', 'paused', 'failed'}:
