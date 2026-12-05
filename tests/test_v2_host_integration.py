@@ -353,6 +353,9 @@ class V2HostIntegrationTests(unittest.TestCase):
 
 
     def test_resource_guard_pause_is_resumable_without_counting_as_failure(self):
+        def forbidden_transport(*args, **kwargs):
+            raise AssertionError("model transport must not be called under critical memory pressure")
+
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
             journal = TaskJournal(database_path)
@@ -367,7 +370,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 patch.object(kxko, "phone_enabled", return_value=False),
                 patch.object(kxko, "remember"),
                 patch.object(kxko.ResourceSnapshot, "capture", return_value=snapshot),
-                patch("kxko.SupabaseToolTransport", side_effect=AssertionError("model must not run under critical memory pressure")),
+                patch("kxko.SupabaseToolTransport", return_value=forbidden_transport),
                 patch.dict(os.environ, {
                     "KXKO_V2_AGENT_ENABLED": "true",
                     "KXKO_AGENT_SECRET": "test-secret",
