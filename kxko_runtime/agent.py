@@ -474,9 +474,68 @@ class ContinuousToolAgent:
                     return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
 
             turns += 1
-            calls = self._tool_calls(assistant)
-            messages.append(assistant)
             last_content = str(assistant.get("content") or "")
+            try:
+                calls = self._tool_calls(assistant)
+            except Exception as error:
+                # A malformed native function call is a model-output failure,
+                # not a reason to crash the Windows host. Preserve the assistant
+                # text, remove the invalid call envelope, escalate the actual
+                # parse failure to NVIDIA, and let the primary model repair it.
+                assistant_without_calls = dict(assistant)
+                assistant_without_calls.pop("tool_calls", None)
+                messages.append(assistant_without_calls)
+                raw_calls = assistant.get("tool_calls")
+                signature = self._failure_signature(
+                    "<assistant_tool_calls>",
+                    {"tool_calls": raw_calls},
+                    type(error).__name__ + ": " + str(error),
+                )
+                with self._failure_lock:
+                    self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+                    occurrence = self._failure_counts[signature]
+
+                diagnosis: Any = {
+                    "error": "NVIDIA escalation is not configured for this agent session."
+                }
+                if self.escalate_problem is not None:
+                    try:
+                        diagnosis = self.escalate_problem({
+                            "kind": "invalid_model_tool_call",
+                            "model": model,
+                            "error": type(error).__name__ + ": " + str(error),
+                            "raw_tool_calls": raw_calls,
+                            "failure_signature": signature,
+                            "occurrence": occurrence,
+                        })
+                    except Exception as escalation_error:
+                        diagnosis = {
+                            "error": type(escalation_error).__name__ + ": " + str(escalation_error)
+                        }
+
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "The previous assistant response contained an invalid native tool call. "
+                        "No tool was executed. Repair the tool call using the available schemas. "
+                        "NVIDIA diagnosis: " + self._json_text(diagnosis, self.result_char_limit)
+                    ),
+                })
+                repeated = occurrence >= self.repeat_failure_limit
+                reason = "repeated_identical_invalid_tool_call" if repeated else "invalid_tool_call_repair_requested"
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="paused" if repeated else "active",
+                    reason=reason,
+                )
+                if repeated:
+                    return AgentResult(
+                        "paused", last_content, model, turns, tool_calls_total,
+                        messages, reason
+                    )
+                continue
+
+            messages.append(assistant)
             if not calls:
                 if self.verify_completion is not None:
                     try:
