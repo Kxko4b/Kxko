@@ -545,6 +545,82 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertIn("Complete the project", compacted[2]["content"])
         self.assertIn("COMPACTED TASK HISTORY", compacted[1]["content"])
 
+
+    def test_repeated_compaction_preserves_the_original_user_instruction(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=10,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "Permanent system rules."},
+            {"role": "user", "content": "Build the complete railway and verify the result."},
+        ]
+        for index in range(18):
+            call_id = "first-" + str(index)
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }]},
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True})},
+            ])
+        first = agent._compact_messages(messages)
+        self.assertIn("Build the complete railway", first[2]["content"])
+        self.assertTrue(first[1]["content"].startswith("COMPACTED TASK HISTORY:"))
+
+        for index in range(18, 38):
+            call_id = "second-" + str(index)
+            first.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }]},
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True})},
+            ])
+
+        second = agent._compact_messages(first)
+        self.assertIn("Build the complete railway", second[2]["content"])
+        self.assertEqual(second[0]["content"], "Permanent system rules.")
+        self.assertTrue(second[1]["content"].startswith("COMPACTED TASK HISTORY:"))
+        self.assertNotIn("COMPACTED TASK HISTORY:", second[2]["content"])
+
+    def test_last_tool_observation_is_trimmed_when_it_exceeds_context_budget(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=16,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "Inspect the large file and explain the result."},
+        ]
+        for index in range(10):
+            call_id = "last-large-" + str(index)
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "read_file", "arguments": json.dumps({"path": str(index)})},
+                }]},
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": ("old result " * 1000) if index < 9 else ("NEWEST OBSERVATION " * 3000),
+                },
+            ])
+        compacted = agent._compact_messages(messages)
+        size = sum(len(json.dumps(item, ensure_ascii=False)) + 1 for item in compacted)
+        self.assertLessEqual(size, 20000)
+        last_tool = next(item for item in reversed(compacted) if item.get("role") == "tool")
+        self.assertIn("tool output truncated to fit context", last_tool["content"])
+        self.assertIn("NEWEST OBSERVATION", last_tool["content"])
+
     def test_completion_must_pass_host_verification(self):
         turn = 0
         verified = []
