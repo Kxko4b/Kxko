@@ -18,11 +18,11 @@ PANEL_ALT = "#202732"
 BORDER = "#2b3441"
 TEXT = "#edf1f6"
 MUTED = "#8995a5"
-ORANGE = "#d77b45"
-ORANGE_HOVER = "#e48b55"
-GREEN = "#62c995"
+ORANGE = "#3987f6"
+ORANGE_HOVER = "#5b9cff"
+GREEN = "#8fbaff"
 RED = "#e07878"
-MONO = "Cascadia Mono"
+MONO = "Arial"
 
 def locate():
     options = [Path(os.environ["KXKO_HOME"])] if os.environ.get("KXKO_HOME") else []
@@ -41,6 +41,13 @@ class App:
         self.root.geometry("1180x790")
         self.root.minsize(940, 680)
         self.root.configure(bg=BG)
+        if os.name == "nt":
+            try:
+                import ctypes
+                corner = ctypes.c_int(2)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(root.winfo_id(), 33, ctypes.byref(corner), ctypes.sizeof(corner))
+            except Exception:
+                pass
         self.offset = 0
         self.history = []
         self.history_index = 0
@@ -61,9 +68,9 @@ class App:
         style.configure("Value.Panel.TLabel", background=PANEL, foreground=TEXT, font=("Segoe UI Semibold", 18))
         style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Semibold", 22))
         style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("Sidebar.TFrame", background="#151a21")
-        style.configure("Sidebar.TLabel", background="#151a21", foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("SidebarMuted.TLabel", background="#151a21", foreground=MUTED, font=("Segoe UI", 8, "bold"))
+        style.configure("Sidebar.TFrame", background="#0b1424")
+        style.configure("Sidebar.TLabel", background="#0b1424", foreground=TEXT, font=("Segoe UI", 10))
+        style.configure("SidebarMuted.TLabel", background="#0b1424", foreground=MUTED, font=("Segoe UI", 8, "bold"))
         style.configure("TButton", background=PANEL_ALT, foreground=TEXT, borderwidth=0,
                         padding=(12, 9), font=("Segoe UI Semibold", 9))
         style.map("TButton", background=[("active", "#303b49"), ("disabled", "#222831")])
@@ -87,11 +94,11 @@ class App:
 
         brand = ttk.Frame(side, style="Sidebar.TFrame")
         brand.pack(fill="x", pady=(2, 34))
-        mark = tk.Canvas(brand, width=38, height=38, bg="#151a21", highlightthickness=0)
+        mark = tk.Canvas(brand, width=38, height=38, bg="#0b1424", highlightthickness=0)
         mark.pack(side="left")
         mark.create_rounded_rectangle = None
         mark.create_rectangle(2, 2, 36, 36, fill=ORANGE, outline="", width=0)
-        mark.create_text(19, 19, text="K", fill="#151a21", font=("Segoe UI Black", 20))
+        mark.create_text(19, 19, text="K", fill="#0b1424", font=("Segoe UI Black", 20))
         names = ttk.Frame(brand, style="Sidebar.TFrame")
         names.pack(side="left", padx=10)
         ttk.Label(names, text="KXKO", style="Sidebar.TLabel", font=("Segoe UI Black", 16)).pack(anchor="w")
@@ -129,7 +136,7 @@ class App:
         title_box.pack(side="left")
         ttk.Label(title_box, text="Overview", style="Title.TLabel").pack(anchor="w")
         ttk.Label(title_box, text="Your local Kxko agent, at a glance.", style="Sub.TLabel").pack(anchor="w", pady=(3, 0))
-        self.connection = tk.Label(top, text="●  CONNECTING", bg="#282a2d", fg="#e2b27e",
+        self.connection = tk.Label(top, text="●  CONNECTING", bg="#172640", fg="#e2b27e",
                                    font=("Segoe UI Semibold", 9), padx=12, pady=8)
         self.connection.pack(side="right", pady=5)
 
@@ -164,17 +171,24 @@ class App:
         ttk.Label(console_head, text="LIVE AGENT OUTPUT", style="Muted.Panel.TLabel").pack(side="left")
         ttk.Label(console_head, text="● STREAMING", style="Muted.Panel.TLabel",
                   foreground=GREEN).pack(side="right")
+        ttk.Button(console_head, text="Copy all", command=self.copy_output).pack(side="right", padx=6)
+        ttk.Button(console_head, text="Clear view", command=self.clear_output).pack(side="right", padx=6)
+        self.search_entry = ttk.Entry(console_head, width=20)
+        self.search_entry.pack(side="right", padx=6)
+        self.search_entry.insert(0, "Find in output")
+        self.search_entry.bind("<Return>", lambda event: self.find_output())
+
         out_wrap = ttk.Frame(console_panel, style="Panel.TFrame")
         out_wrap.pack(fill="both", expand=True)
         self.out = tk.Text(out_wrap, bg="#0b0e13", fg="#cbd5e1", insertbackground=TEXT,
-                           selectbackground="#46566a", font=(MONO, 9), relief="flat",
+                           selectbackground="#46566a", font=("Arial", 10), relief="flat",
                            wrap="word", padx=13, pady=12, height=12, borderwidth=0)
         scroll = ttk.Scrollbar(out_wrap, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=scroll.set)
         self.out.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.out.tag_configure("error", foreground="#ed9292")
-        self.out.tag_configure("success", foreground="#78d5a5")
+        self.out.tag_configure("success", foreground="#a9caff")
         self.out.tag_configure("prompt", foreground=ORANGE)
 
         ps = self._panel(main, 13)
@@ -183,7 +197,7 @@ class App:
         row.pack(fill="x")
         ttk.Label(row, text="POWERSHELL", style="Muted.Panel.TLabel").pack(side="left", padx=(0, 12))
         self.entry = tk.Entry(row, bg="#0b0e13", fg=TEXT, insertbackground=TEXT,
-                              font=(MONO, 9), relief="flat", borderwidth=0)
+                              font=("Arial", 10), relief="flat", borderwidth=0)
         self.entry.pack(side="left", fill="x", expand=True, ipady=10, padx=(0, 9))
         self.entry.bind("<Return>", lambda event: self.run_shell())
         self.entry.bind("<Up>", self.history_up)
@@ -194,7 +208,7 @@ class App:
                   style="Panel.TLabel", foreground=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(9, 0))
 
     def _side_item(self, parent, icon, label, active=False):
-        color = "#34271f" if active else "#151a21"
+        color = "#142b4d" if active else "#0b1424"
         fg = ORANGE_HOVER if active else "#aeb8c5"
         row = tk.Frame(parent, bg=color, padx=10, pady=10)
         row.pack(fill="x", pady=2)
@@ -211,7 +225,7 @@ class App:
         tmp = CMD.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, CMD)
-        self.connection.config(text="●  COMMAND SENT", bg="#34271f", fg=ORANGE_HOVER)
+        self.connection.config(text="●  COMMAND SENT", bg="#142b4d", fg=ORANGE_HOVER)
 
     def _append_output(self, text):
         start = self.out.index("end-1c")
@@ -224,6 +238,25 @@ class App:
         if tag:
             self.out.tag_add(tag, start, end)
         self.out.see("end")
+
+    def clear_output(self):
+        self.out.delete("1.0", "end")
+
+    def copy_output(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.out.get("1.0", "end-1c"))
+
+    def find_output(self):
+        term = self.search_entry.get().strip()
+        if not term or term == "Find in output":
+            return
+        self.out.tag_remove("search_hit", "1.0", "end")
+        pos = self.out.search(term, "1.0", stopindex="end", nocase=True)
+        if pos:
+            end = f"{pos}+{len(term)}c"
+            self.out.tag_add("search_hit", pos, end)
+            self.out.tag_configure("search_hit", background="#234c83", foreground="#ffffff")
+            self.out.see(pos)
 
     def run_shell(self):
         command = self.entry.get().strip()
@@ -272,7 +305,7 @@ class App:
             online = data.get("agent") == "running"
             self.connection.config(
                 text="●  AGENT ONLINE" if online else "●  MANAGER CONNECTED",
-                bg="#1d342b" if online else "#282a2d",
+                bg="#142b4d" if online else "#172640",
                 fg=GREEN if online else "#e2b27e"
             )
             self.details.config(text=(
@@ -282,7 +315,7 @@ class App:
                 f"Memory  {data.get('memory_cap', 'not capped')}"
             ))
         except Exception:
-            self.connection.config(text="●  WAITING FOR MANAGER", bg="#34271f", fg=ORANGE_HOVER)
+            self.connection.config(text="●  WAITING FOR MANAGER", bg="#142b4d", fg=ORANGE_HOVER)
         self.root.after(1500, self.refresh)
 
     def tail(self):
