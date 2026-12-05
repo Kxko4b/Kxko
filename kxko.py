@@ -2145,7 +2145,7 @@ def load_roblox_scenery_focus():
         if not row:
             return None
         payload = json.loads(row[0])
-        return payload if isinstance(payload, dict) and payload.get("status") == "active" else None
+        return payload if isinstance(payload, dict) and payload.get("status") in {"active", "blocked"} else None
     except (sqlite3.Error, ValueError, TypeError, KeyError):
         return None
 
@@ -2346,9 +2346,19 @@ def roblox_visual_qa_enabled():
     focus = load_roblox_scenery_focus()
     return not (
         isinstance(focus, dict)
-        and focus.get("status") == "active"
+        and focus.get("status") in {"active", "blocked"}
         and focus.get("disable_vision") is True
     )
+
+
+def block_roblox_scenery_focus(error):
+    focus = load_roblox_scenery_focus()
+    if not isinstance(focus, dict):
+        return False
+    focus["status"] = "blocked"
+    focus["blocked_at"] = now()
+    focus["blocker"] = redact_sensitive(str(error))[:600]
+    return save_roblox_scenery_focus(focus)
 
 
 def roblox_plugin_repair_requested(messages, goals=None):
@@ -4385,6 +4395,27 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         str(row[1]) for row in (goals or []) if isinstance(row, (list, tuple)) and len(row) > 1
     )
     body = (message_body + " " + goal_body).casefold()
+
+    scenery_focus = load_roblox_scenery_focus()
+    if isinstance(scenery_focus, dict):
+        if scenery_focus.get("status") == "blocked":
+            print("ROBLOX SCENERY TASK BLOCKED:", str(scenery_focus.get("blocker", "Studio operation failed"))[:400])
+            return None
+        scenery_action = roblox_scenery_development_action(messages, goals, context)
+        if scenery_action is not None:
+            return {
+                "goal": "Add procedural rural scenery to existing Place1",
+                "summary": (
+                    "Build the requested scenery directly in the existing Studio place as one "
+                    "bounded geometry batch: textured trees, crop fields with soil and straw-coloured "
+                    "seed heads, a farmhouse, barn and timber fencing. Use built-in textured Roblox "
+                    "materials only; do not capture screenshots or call any vision model."
+                ),
+                "action": scenery_action,
+            }
+        # The scenery batch has already been attempted. Do not fall back to
+        # more passive script reads or Explorer loops while this subtask is active.
+        return None
 
     game_action = roblox_game_development_action(messages, goals, context)
     if game_action is not None:
@@ -7163,6 +7194,16 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
+    scenery_focus = roblox_scenery_focus_from_message(
+        owner_task_messages, goals_before_consolidation
+    )
+    if scenery_focus:
+        save_roblox_scenery_focus(scenery_focus)
+        print(
+            "ROBLOX SCENERY TASK PERSISTED:",
+            "geometry-only batch requested;",
+            "vision QA disabled=" + str(scenery_focus.get("disable_vision", False)),
+        )
     active_roblox_scope = roblox_game_mode_active() or any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
@@ -7598,6 +7639,7 @@ def autonomous_cycle(run_deadline=None):
         "previous_roblox_explorer": previous_roblox_explorer,
         "previous_roblox_script_read": previous_roblox_script_read,
         "previous_roblox_action": previous_roblox_action,
+        "roblox_scenery_focus": load_roblox_scenery_focus(),
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -7717,6 +7759,22 @@ def autonomous_cycle(run_deadline=None):
         context["instruction"] = project_work_instruction(unfinished_focus)
     else:
         context["instruction"] = project_work_instruction([])
+
+    scenery_focus = load_roblox_scenery_focus()
+    if isinstance(scenery_focus, dict):
+        context["roblox_scenery_focus"] = scenery_focus
+        context["instruction"] = (
+            "CURRENT OWNER SUBTASK — PROCEDURAL SCENERY IN THE EXISTING PLACE. "
+            "Do not inspect scripts again or make another project plan. Build and place the "
+            "scenery batch using the dedicated geometry-only scenery_batch Studio operation. "
+            "Create trees with Wood trunks and LeafyGrass canopies; create farm plots with Ground "
+            "material, green stalks and straw-coloured seed heads; add a farmhouse, barn and timber "
+            "fences. Use built-in textured Roblox materials, not plain blue placeholders. "
+            "The owner explicitly prohibited vision models for this task: do not capture screenshots, "
+            "invoke cloud vision, invoke local vision models, or use visual critique. Verify by the "
+            "operation's returned group/part counts and normal Studio Output diagnostics. "
+            "The scenery request remains the highest-priority instruction until the batch succeeds."
+        )
 
     # Owner goals and persistent project tasks each receive a stable task ID.
     # Completing one project task selects the next task's ID on the next cycle.
