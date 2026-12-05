@@ -5882,11 +5882,28 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         else:
             goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
     if runtime_task_id is None:
-        identity = (
-            str(owner_task_messages[-1][0])
-            if owner_task_messages else "cycle:" + str(context.get("cycle_number", ""))
+        project_focus = next(
+            (
+                item for item in context.get("active_project_focus", [])
+                if isinstance(item, dict) and isinstance(item.get("task"), dict)
+                and item["task"].get("id") is not None
+            ),
+            None,
         )
-        runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-task:" + identity))
+        if isinstance(active_goal, (list, tuple)) and active_goal:
+            identity = "owner-goal:" + str(active_goal[0])
+        elif project_focus:
+            identity = (
+                "project-task:"
+                + str(project_focus.get("project_id"))
+                + ":"
+                + str(project_focus["task"].get("id"))
+            )
+        elif owner_task_messages:
+            identity = "owner-message:" + str(owner_task_messages[-1][0])
+        else:
+            identity = "cycle:" + str(context.get("cycle_number", ""))
+        runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + identity))
 
     runtime_task = runtime_journal.get(runtime_task_id)
     if runtime_task is None:
