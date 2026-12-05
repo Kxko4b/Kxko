@@ -74,8 +74,8 @@ DEFAULT_BROWSER_SETTINGS = {
 }
 
 DEFAULT_EXECUTION_LIMITS = {
-    "max_runtime_seconds": 28800,
-    "max_cycles_per_run": 100,
+    "max_runtime_seconds": 604800,
+    "max_cycles_per_run": 10000,
     "max_cycle_seconds": 1800,
     "max_model_calls_per_cycle": 20,
     "max_action_attempts_per_cycle": 5,
@@ -6482,13 +6482,24 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
     return _v2_redact_value(payload, max_string_chars=20000)
 
 
+def continuous_agent_enabled():
+    """Use the continuous owner-task executor by default when its gateway is configured.
+
+    An explicit false environment setting remains an emergency rollback switch.
+    """
+    setting = os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold()
+    if setting in {"0", "false", "no", "off"}:
+        return False
+    return bool(os.environ.get("KXKO_AGENT_SECRET", "").strip())
+
+
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
-    if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() not in {"1", "true", "yes", "on"}:
+    if not continuous_agent_enabled():
         return None
 
     if not os.environ.get("KXKO_AGENT_SECRET", "").strip():
-        raise RuntimeError("KXKO_V2_AGENT_ENABLED is set, but KXKO_AGENT_SECRET is missing.")
+        raise RuntimeError("The continuous agent requires KXKO_AGENT_SECRET.")
 
     if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
         goal_text = str(active_goal[1])
@@ -6674,10 +6685,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # one-cycle action/model budgets. Keep a generous task-wide deadline and
     # preserve the overall process run deadline as the outer emergency guard.
     try:
-        v2_task_timeout = int(os.environ.get("KXKO_V2_TASK_TIMEOUT_SECONDS", "28800"))
+        v2_task_timeout = int(os.environ.get("KXKO_V2_TASK_TIMEOUT_SECONDS", "604800"))
     except (TypeError, ValueError):
-        v2_task_timeout = 28800
-    v2_task_timeout = max(60, min(86400, v2_task_timeout))
+        v2_task_timeout = 604800
+    v2_task_timeout = max(60, min(604800, v2_task_timeout))
     v2_limits = dict(budget.limits)
     v2_limits["max_cycle_seconds"] = v2_task_timeout
     v2_limits["max_action_attempts_per_cycle"] = max(
@@ -6931,9 +6942,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # serialized input small enough to leave room for schemas and outputs.
         max_conversation_chars=64000,
         result_char_limit=10000,
-        max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
-        max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
-        max_elapsed_seconds=(max(1.0, min(float(v2_task_timeout), budget.run_deadline - budget.clock())) if budget.run_deadline is not None else float(v2_task_timeout)),
+        # No arbitrary task-level tool-call, model-turn, or wall-clock cap.
+        # Owner cancellation, resource pressure, provider timeouts/quotas and
+        # explicit approval gates remain authoritative.
+        max_tool_calls=None,
+        max_turns=None,
+        max_elapsed_seconds=None,
     )
 
     resume_messages = (
@@ -7898,7 +7912,7 @@ def autonomous_cycle(run_deadline=None):
     print("Every MODEL ATTEMPT line shows provider, model, credential label, outcome, status, duration and reason.")
     print("Kxko is deciding...")
 
-    if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}:
+    if continuous_agent_enabled():
         try:
             v2_result = run_kxko_v2_session(
                 context,
@@ -9544,7 +9558,7 @@ def main():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
                 break
             if succeeded and not STOP_EVENT.is_set():
-                if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                if continuous_agent_enabled():
                     print("KXKO V2: completed the task inside one continuous model/tool session; legacy cycle batch skipped.")
                 else:
                     continue_active_task_batch(run_deadline=run_deadline, max_steps=3)

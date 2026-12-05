@@ -24,3 +24,12 @@ Secrets stay in environment variables or the secret manager, never in Git. Brows
 ## GitHub updates
 
 Run the managed sync service rather than launching multiple agent copies. It applies safe fast-forward updates and restarts the managed agent after source changes.
+
+
+## Continuous owner-task execution
+
+When `KXKO_AGENT_SECRET` is configured, owner instructions use the continuous native-tool agent by default. Set `KXKO_V2_AGENT_ENABLED=0` only as an emergency rollback to the legacy cycle planner.
+
+The continuous agent keeps one model conversation open across tool calls, checkpoints it for restart recovery, and continues until the model reports completion and the host verifies the task. There is no default per-task tool-call, model-turn, or wall-clock ceiling. The process has a seven-day emergency runtime ceiling; the owner stop control, resource-pressure pause, provider availability, context-window constraints, and exact owner-approval gates still apply. Read-only tools may run concurrently when the resource policy allows it; mutating tools are not automatically parallelized.
+
+For quota-aware model fallback, set `KXKO_AGENT_MODEL_FALLBACKS` to a comma-separated list of gateway-supported model IDs, ordered by preference after the primary `KXKO_AGENT_MODEL`. When the gateway returns HTTP 402, 429, or 503 for a model, the same conversation and tool schemas are retried against the next configured model. Authentication failures and malformed responses are not hidden by model fallback. The gateway must have access to the configured model/provider routes; this setting cannot override provider RPD limits or create additional quota.

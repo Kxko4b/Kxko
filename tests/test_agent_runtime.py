@@ -18,6 +18,16 @@ def tool(name, *, parallel_safe=False):
 
 class ContinuousAgentTests(unittest.TestCase):
 
+    def test_default_session_has_no_arbitrary_call_turn_or_wall_clock_ceiling(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
+            tools=[],
+            execute_tool=lambda *args: None,
+        )
+        self.assertIsNone(agent.max_tool_calls)
+        self.assertIsNone(agent.max_turns)
+        self.assertIsNone(agent.max_elapsed_seconds)
+
     def test_malformed_tool_arguments_escalate_to_nvidia_then_recover(self):
         requests = []
         escalations = []
