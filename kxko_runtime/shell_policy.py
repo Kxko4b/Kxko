@@ -1,6 +1,7 @@
 """Conservative approval policy for the Windows shell tool."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
     if action.get("type") != "run_shell":
         return None
 
-    raw_cwd = str(action.get("cwd") or ".")
+    raw_cwd = os.path.expandvars(str(action.get("cwd") or "."))
     cwd = Path(raw_cwd).expanduser()
     if not cwd.is_absolute():
         cwd = Path(allowed_root) / cwd
@@ -40,6 +41,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         r"\b(?:invoke-expression|iex|start-process|winget\s+install|choco\s+install|scoop\s+install)\b",
         r"\b(?:pip|pip3|python\s+-m\s+pip|py\s+-m\s+pip)\s+install\b",
         r"\b(?:git\s+(?:push|commit|reset|clean|checkout|switch|merge|rebase|cherry-pick|tag))\b",
+        r"\bgit\s+branch\s+(?:-[dD]|--delete)\b",
         r"\b(?:npm|pnpm|yarn)\s+(?:install|add|remove|uninstall|update|publish)\b",
         r"\b(?:docker|podman)\s+(?:run|rm|rmi|system\s+prune|compose\s+up|compose\s+down)\b",
     )
