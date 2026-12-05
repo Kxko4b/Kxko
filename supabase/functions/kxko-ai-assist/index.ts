@@ -237,9 +237,8 @@ async function modelsFor(
     // Match the account's live catalogue by exact ID or provider-prefixed suffix.
     // Do not use any paid Requesty model as an automatic fallback.
     const freeCandidates = [
-      "nemotron-3.5-lightning-30b-a3b",
-      "nemotron-3-ultra-550b-a55b",
-      "nemotron-3-nano-omni-30b-a3b-reasoning",
+      // NVIDIA/Nemotron is reserved for explicit owner-authorized development
+      // and debugging. It must not be used through Requesty as a hidden fallback.
       "gemma-4-31b-it",
     ];
     try {
@@ -1259,6 +1258,12 @@ Deno.serve(async (req) => {
 
   // Dedicated NVIDIA escalation: never part of routine provider sweeps.
   if (task === "problem_escalation") {
+    if (body?.explicit_owner_request !== true) {
+      return json(403, {
+        error: "NVIDIA is reserved for explicit owner-authorized development, testing, fixing, or debugging requests.",
+        provider: "nvidia",
+      });
+    }
     const credential = { name: "Kxko_Api#6", provider: "nvidia", key: setting("Kxko_Api#6") };
     if (!credential.key) {
       return json(503, { error: "NVIDIA escalation credential is not configured", provider: "nvidia" });

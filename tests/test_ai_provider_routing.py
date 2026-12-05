@@ -121,7 +121,11 @@ class AIProviderRoutingTests(unittest.TestCase):
             "repair": "Install the dependency",
             "verification": "Run the import test",
         }
-        failure = {"kind": "tool_execution_failure", "error": "ModuleNotFoundError"}
+        failure = {
+            "kind": "development_debugging_request",
+            "error": "ModuleNotFoundError",
+            "explicit_owner_request": True,
+        }
         with patch.object(provider, "_call_openrouter_assist", return_value=diagnostic) as gateway:
             result = provider.escalate_problem(failure)
         self.assertEqual(result, diagnostic)
@@ -130,6 +134,14 @@ class AIProviderRoutingTests(unittest.TestCase):
         self.assertEqual(args[3], ("root_cause", "diagnosis", "repair", "verification"))
         self.assertEqual(kwargs["task"], "problem_escalation")
         self.assertNotIn("NVIDIA_RECOVERY_AVAILABLE", vars(kxko))
+
+    def test_nvidia_escalation_rejects_automatic_failures(self):
+        provider = kxko.AIProvider(self.config())
+        with self.assertRaisesRegex(PermissionError, "explicit owner-authorized"):
+            provider.escalate_problem({
+                "kind": "tool_execution_failure",
+                "error": "Studio plugin failed",
+            })
 
     def test_critical_memory_engineering_route_uses_compact_decision_model(self):
         provider = kxko.AIProvider(self.config())
