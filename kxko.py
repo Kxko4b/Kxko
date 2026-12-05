@@ -3008,12 +3008,28 @@ def safe_path(relative, approved_path=None):
 
     expanded = os.path.expandvars(relative)
     candidate = normalize_workspace_path(expanded)
-    target = (candidate if candidate.is_absolute() else WORKSPACE / candidate).resolve()
     workspace = WORKSPACE.resolve()
+    lexical_target = candidate if candidate.is_absolute() else workspace / candidate
+    target = lexical_target.resolve()
 
-    # A live Roblox game-development task is executed in the existing Studio
-    # session. Repository checkouts are not part of that task: block reads and
-    # writes alike so model drift cannot wander into unrelated repositories.
+    # V2 is a retired project. This is a permanent code-level deny rule, not
+    # a prompt preference: block reads, writes, edits and listings even when
+    # Roblox task mode is inactive. Check both the lexical and resolved path
+    # so a symlink cannot be used to bypass the restriction.
+    for checked_path in (lexical_target, target):
+        try:
+            relative = checked_path.relative_to(workspace)
+        except ValueError:
+            continue
+        parts = tuple(part.casefold() for part in relative.parts)
+        if len(parts) >= 2 and parts[0] == "repos" and parts[1] == "v2":
+            raise PermissionError(
+                "Access to the retired repos/V2 project is permanently blocked. "
+                "Do not inspect, create, edit, list, restore, or recreate it."
+            )
+
+    # During active Roblox game development, repository checkouts remain out
+    # of scope; development must use the existing Place1 Studio bridge.
     try:
         relative_target = target.relative_to(workspace)
     except ValueError:
@@ -4876,7 +4892,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     continue
                 if not resolved.is_relative_to(workspace):
                     continue
-                relative = str(path.relative_to(WORKSPACE))
+                relative_path = path.relative_to(WORKSPACE)
+                relative_parts = tuple(part.casefold() for part in relative_path.parts)
+                if len(relative_parts) >= 2 and relative_parts[0] == "repos" and relative_parts[1] == "v2":
+                    continue
+                relative = str(relative_path)
                 if relative not in seen:
                     seen.add(relative)
                     files.append(relative)
