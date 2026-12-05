@@ -4397,8 +4397,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             print("ROBLOX VISUAL QA: capturing the existing Studio window...")
             visual = inspect_roblox_studio(
                 endpoint=CONFIG.get("endpoint", "http://127.0.0.1:11434"),
-                # Visual QA is a separate observation stage. Do not squeeze its
-                # model inference into the nearly exhausted action budget.
+                # Cloud vision uses the existing Gemini and Cohere credentials
+                # behind the authenticated Supabase gateway; local Ollama remains
+                # the fallback if both cloud providers are unavailable.
+                gateway_url=CONFIG.get("ai_fallback", {}).get("openrouter_assist_url", ""),
+                agent_key=os.environ.get("KXKO_AGENT_SECRET", "").strip(),
                 timeout=240,
                 brief=json.dumps(arguments, ensure_ascii=False),
             )
