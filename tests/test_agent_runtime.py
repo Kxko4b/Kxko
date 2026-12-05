@@ -78,6 +78,74 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(len(escalations), 2)
         self.assertEqual(checkpoints[-1]["failure_counts"][escalations[-1]["failure_signature"]], 2)
 
+
+    def test_output_token_limit_continues_same_task_conversation(self):
+        requests = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "finish_reason": "length",
+                    "message": {"role": "assistant", "content": "The answer is incomplete"},
+                }
+            self.assertIn("output-token limit", requests[-1][-1]["content"])
+            return {
+                "model": "provider/model-a",
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "The completed result is ready."},
+            }
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+        )
+        result = agent.run(system_prompt="s", task="Complete a long task.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(result.content, "The completed result is ready.")
+
+    def test_provider_claiming_tool_calls_without_calls_escalates_to_nvidia(self):
+        requests = []
+        escalations = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "content": "I will call a tool."},
+                }
+            self.assertIn("NVIDIA diagnosis", requests[-1][-1]["content"])
+            return {"message": {"role": "assistant", "content": "I can now continue safely."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return native tool calls."},
+        )
+        result = agent.run(system_prompt="s", task="Do work.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(len(requests), 2)
+
+    def test_content_filter_finish_reason_pauses_instead_of_claiming_success(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {
+                "model": "provider/model-a",
+                "finish_reason": "content_filter",
+                "message": {"role": "assistant", "content": ""},
+            },
+            tools=[],
+            execute_tool=lambda *args: None,
+        )
+        result = agent.run(system_prompt="s", task="Do work.")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "model_finish_reason_content_filter")
+
     def test_same_conversation_continues_until_final_answer(self):
         requests = []
         executed = []
