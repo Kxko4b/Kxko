@@ -7630,6 +7630,12 @@ def autonomous_cycle(run_deadline=None):
             deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals, context)
             if deterministic_fallback is not None:
                 decision = deterministic_fallback
+                # A deterministic Roblox Explorer/script read is an intentional
+                # one-shot recovery. Preserve that fact so the failed-action
+                # guard cannot block the fallback chosen for this exact incident.
+                recovered_malformed_roblox_action = is_forced_roblox_recovery_action(
+                    decision.get("action"), True
+                )
                 print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision.get("summary", "Continue the active owner task using the deterministic fallback."))
             else:
                 if phone_messages:
