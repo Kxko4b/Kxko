@@ -6333,7 +6333,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         transport=SupabaseToolTransport(model=selected_model),
         tools=adapter.tools,
         execute_tool=adapter.execute,
-        escalate_problem=lambda problem: AI.escalate_problem(problem, budget=budget),
+        escalate_problem=lambda problem: AI.escalate_problem(problem),
         checkpoint=save_checkpoint,
         should_stop=STOP_EVENT.is_set,
         resource_check=resource_check,
@@ -7288,7 +7288,7 @@ def autonomous_cycle(run_deadline=None):
                     "error": safe_v2_error,
                     "task": context.get("instruction"),
                     "recent_context": context,
-                }, budget=budget)
+                })
                 remember("nvidia_recovery", {
                     "kind": "v2_host_integration_failure",
                     "diagnosis": diagnosis,
@@ -8401,7 +8401,7 @@ def autonomous_cycle(run_deadline=None):
                 "result": str(result)[:6000],
                 "failure_signature": failure_signature,
                 "recent_context": redact_sensitive(context)[:5000],
-            }, budget=budget)
+            })
             remember("nvidia_recovery", {
                 "kind": "tool_execution_failure",
                 "goal": str(goal)[:1200],
