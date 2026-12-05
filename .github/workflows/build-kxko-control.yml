@@ -23,6 +23,8 @@ jobs:
           deno-version: v2.x
       - name: Type-check staged native agent Edge Function
         run: deno check supabase/functions/kxko-agent-v2/index.ts
+      - name: Test strict free-model pricing policy
+        run: deno test supabase/functions/kxko-agent-v2/pricing_test.ts
       - name: Test continuous agent runtime
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test native tool gateway client
