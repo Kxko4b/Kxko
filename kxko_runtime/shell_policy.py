@@ -44,6 +44,16 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         r"\b(?:docker|podman)\s+(?:run|rm|rmi|system\s+prune|compose\s+up|compose\s+down)\b",
     )
     lowered = command.casefold()
+    external_path_markers = (
+        r"[a-z]:\\",
+        r"\\\\",
+        r"%userprofile%|%appdata%|%localappdata%",
+        r"\$env:(?:userprofile|appdata|localappdata|home)",
+        r"(?:^|[\\s\\/])\.\.(?:[\\s\\/]|$)",
+    )
+    if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in external_path_markers):
+        return "The command references a path outside the checked working directory."
+
     if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in risky):
         return "The command can modify, install, delete, publish or control system resources."
 
