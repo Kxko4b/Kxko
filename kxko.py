@@ -2281,17 +2281,17 @@ def build_roblox_scenery_groups():
     # A low timber fence defines the farm boundary and keeps the fields legible.
     fence_parts = []
     for z in (-142, -25):
-        for x in range(700, 901, 25):
+        for x in range(700, 1001, 25):
             fence_parts.append(_scenery_part(
                 "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
             ))
         fence_parts.append(_scenery_part(
-            "Fence_Rail_Lower", (800, 1.4, z), (205, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
+            "Fence_Rail_Lower", (850, 1.4, z), (305, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
         ))
         fence_parts.append(_scenery_part(
-            "Fence_Rail_Upper", (800, 3.1, z), (205, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
+            "Fence_Rail_Upper", (850, 3.1, z), (305, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
         ))
-    for x in (700, 900):
+    for x in (700, 1000):
         for z in range(-130, -30, 25):
             fence_parts.append(_scenery_part(
                 "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
