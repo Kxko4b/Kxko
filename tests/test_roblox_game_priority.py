@@ -130,6 +130,19 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertIsNotNone(focus)
         self.assertTrue(focus["disable_vision"])
         self.assertIn("scenerie", focus["message_excerpt"].casefold())
+    def test_proceed_scenery_instruction_is_not_treated_as_small_talk(self):
+        messages = self.owner_message(
+            "I want you to proceed on developing the game by adding scenerie. "
+            "You should not use your vision models, and instead model trees or farms "
+            "or whatever, and then place them around the map. Use texture instead of blue wheat."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(messages))
+        focus = kxko.roblox_scenery_focus_from_message(
+            messages, [(93, "Roblox game development in existing Place1", "active")]
+        )
+        self.assertIsNotNone(focus)
+        self.assertTrue(focus["disable_vision"])
+        self.assertEqual(focus["kind"], "scenery")
     def test_scenery_request_is_persisted_and_builds_without_vision_models(self):
         request = self.owner_message(
             "I want you to proceed on developing the game by adding scenerie. "
