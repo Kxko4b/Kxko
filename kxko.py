@@ -6165,8 +6165,14 @@ def autonomous_cycle(run_deadline=None):
                 already_verifying = (
                     action.get("operation") == verify_operation
                     and (
-                        verify_operation == "explorer"
-                        or current_args.get("path") == verify_args.get("path")
+                        (
+                            verify_operation == "explorer"
+                            and current_args.get("root_path") == verify_args.get("root_path")
+                        )
+                        or (
+                            verify_operation == "read_script"
+                            and current_args.get("path") == verify_args.get("path")
+                        )
                     )
                 )
                 if not already_verifying:
