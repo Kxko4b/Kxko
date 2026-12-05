@@ -200,6 +200,39 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(checkpoints[-1]["task_id"], "task-1")
 
 
+
+    def test_long_task_compacts_history_without_losing_initial_instruction(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=10,
+        )
+        messages = [
+            {"role": "system", "content": "system rules"},
+            {"role": "user", "content": "Build the complete train."},
+        ]
+        for index in range(15):
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call-" + str(index),
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": "call-" + str(index),
+                "content": json.dumps({"success": True, "part": index}),
+            })
+        compacted = agent._compact_messages(messages)
+        self.assertLessEqual(len(compacted), 20)
+        self.assertEqual(compacted[0]["role"], "system")
+        self.assertIn("Build the complete train", compacted[2]["content"])
+        self.assertIn("build_part", compacted[1]["content"])
+        self.assertNotEqual(compacted[3]["role"], "tool")
+
     def test_completion_must_pass_host_verification(self):
         turn = 0
         verified = []
