@@ -20,11 +20,11 @@ def route_profile_for(system: object, user: object, required_fields: Iterable[st
     if {"assessment", "usefulness", "next_direction"}.issubset(fields):
         return "evaluation"
     if {"goal", "summary", "action"}.issubset(fields):
-        text = (str(system) + " " + str(user)).casefold()
+        text = str(user).casefold()
         if _CODE_PATTERN.search(text):
             return "engineering"
         return "owner_decision"
-    text = (str(system) + " " + str(user)).casefold()
+    text = str(user).casefold()
     if _CODE_PATTERN.search(text):
         return "engineering"
     if _RESEARCH_PATTERN.search(text):
