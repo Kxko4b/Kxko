@@ -104,11 +104,25 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
 
   const record = models.find((item) => item.id === selected);
   if (!record) throw new Error("Requested model is not listed as supporting native tool calls.");
+  const isFree = (
+    numericPrice(record.pricing?.prompt) === 0 &&
+    numericPrice(record.pricing?.completion) === 0 &&
+    (record.context_length ?? 0) >= 32_000
+  );
+  if (isFree) {
+    // When a pinned free model becomes unavailable mid-task, try other live
+    // free tool-capable models before returning an error to the Windows host.
+    const fallbacks = models.filter((item) =>
+      item.id !== selected &&
+      numericPrice(item.pricing?.prompt) === 0 &&
+      numericPrice(item.pricing?.completion) === 0 &&
+      (item.context_length ?? 0) >= 32_000
+    );
+    return [selected, ...fallbacks.map((item) => item.id)].slice(0, 3);
+  }
+
   const paidAllowed = (Deno.env.get("KXKO_AGENT_ALLOW_PAID") ?? "false").trim() === "true";
-  if (
-    !paidAllowed &&
-    (numericPrice(record.pricing?.prompt) > 0 || numericPrice(record.pricing?.completion) > 0)
-  ) {
+  if (!paidAllowed) {
     throw new Error("Paid models are disabled unless KXKO_AGENT_ALLOW_PAID is explicitly enabled.");
   }
   return [selected];
@@ -186,8 +200,8 @@ Deno.serve(async (request: Request) => {
   };
   if (body.tools.length > 0) {
     payload.tools = body.tools;
-    payload.tool_choice = "auto";
-    payload.parallel_tool_calls = body.parallel_tool_calls !== false;
+    // OpenRouter defaults to automatic tool choice when a tools array exists.
+    // Omitting optional controls improves compatibility across free tool models.
   }
 
   const attempts: Array<{ model: string; status: number; detail: string }> = [];
