@@ -109,16 +109,18 @@ This branch is still a migration in progress. The following pieces exist:
 - A native OpenRouter/Supabase transport and staged `kxko-agent-v2` Edge Function for Chat Completions tool calling.
 - A typed `run_shell` action for PowerShell, CMD and Python commands with structured output and a timeout.
 - A conservative shell policy: safe project checks can run autonomously; unknown commands, package installs, destructive/system-control commands, command chaining and external paths require exact one-time owner approval.
-- A character-budgeted conversation compactor, cumulative turn/tool counters across resume, and a hard requirement for real tool evidence before a task can complete.
+- A character-budgeted conversation compactor that retains earlier discoveries, cumulative turn/tool/failure counters across resume, and a hard requirement for real tool evidence and a completed durable goal/project task before a task can finish.
+- Restart-safe tool execution: each call is checkpointed before the side effect, uncertain calls are never blindly replayed, and NVIDIA diagnoses interrupted operations before the primary agent inspects the actual state.
+- Exact Kxko-brief approval binding to a native tool-call ID, including recovery when the Windows process restarts before an approval result is checkpointed. Tasks stay paused until the owner approves or rejects the exact operation.
 - Automatic NVIDIA escalation hooks for real action/provider/runtime failures in both the legacy host and the continuous V2 session.
 
-**Staging status:** the continuous tool-use engine is wired into the Windows host behind the opt-in `KXKO_V2_AGENT_ENABLED=true` setting. When enabled, each owner task is handed to one model-led tool-use conversation and the legacy per-action batch is skipped. The dedicated `kxko-agent-v2` Supabase Edge Function is deployed and active at version 2. The Windows host flag remains off: the new gateway has passed type-check/CI, but a full live Windows, Roblox Studio and Kxko-brief approval test has not yet been performed. The live agent still uses the legacy runtime until that staged validation is complete.
+**Staging status:** the continuous tool-use engine is wired into the Windows host behind the opt-in `KXKO_V2_AGENT_ENABLED=true` setting. When enabled, each owner task is handed to one model-led tool-use conversation and the legacy per-action batch is skipped. The dedicated `kxko-agent-v2` Supabase Edge Function is deployed and active at version 5. The gateway forwards a task capability profile; fast work preserves throughput ordering, while engineering/research prefer live tool-capable coding/reasoning models. Paid models remain disabled by default. The Windows host flag remains off: CI and the Windows packaging job pass, and the deployed endpoint passes an unauthenticated-401 smoke test, but a full authenticated Windows, Roblox Studio and Kxko-brief approval test has not yet been performed. The live agent still uses the legacy runtime until that staged validation is complete.
 
 ## Remaining migration and validation
 
-1. Complete the end-to-end Windows smoke test with the deployed gateway, including real application/browser tools, PowerShell, task checkpoint/resume and cancellation.
+1. Complete the authenticated end-to-end Windows smoke test with the deployed v5 gateway, including real application/browser tools, PowerShell, task checkpoint/resume, crash recovery and cancellation.
 2. Validate the existing Roblox Studio session/place and visual QA loop; never create a replacement place/session.
-3. Exercise Kxko-brief approval and rejection against live permissions, including the new approved-shell continuation.
+3. Exercise Kxko-brief approval and rejection against live permissions, including the new approved-shell continuation and restart recovery while an approval is pending.
 4. Implement a scoped Windows elevation broker for genuine administrator-only tasks; current shell execution runs as the normal user and intentionally does not bypass UAC.
 5. Continue extracting the remaining legacy monolith into dedicated modules after parity and rollback behaviour are proven.
 6. Keep the legacy runtime as rollback until live tests pass; only then enable the V2 flag and merge/cut over.
