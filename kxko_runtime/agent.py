@@ -232,7 +232,7 @@ class ContinuousToolAgent:
         # Prefer discarding complete older turns over sending a prompt that is
         # likely to overflow the selected model's context window.
         size_probe = initial + [{"role": "system", "content": ""}] + messages[cutoff:]
-        while cutoff < len(messages) - 1 and (
+        while cutoff < len(messages) and (
             len(size_probe) > self.max_conversation_messages
             or encoded_size(size_probe) > self.max_conversation_chars
         ):
@@ -277,7 +277,7 @@ class ContinuousToolAgent:
         )
         compacted = [
             initial[0],
-            {"role": "system", "content": summary[:24000]},
+            {"role": "system", "content": summary[:min(24000, max(1000, self.max_conversation_chars // 4))]},
             initial[1],
         ] + messages[cutoff:]
 
