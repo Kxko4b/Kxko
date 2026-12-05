@@ -47,7 +47,7 @@ def provider_order_for(
 ) -> list[str]:
     """Return a short, capability-matched route with no safety-model detour."""
     local_decision = ["ollama_decision", "ollama"]
-    local_engineering = ["ollama_coder", "ollama"]
+    local_engineering = ["ollama_coder"]
     fast_hosted = ["anthropic_fast"] if has_anthropic_key else []
     reasoning_hosted = ["anthropic_reasoning"] if has_anthropic_key else []
 
@@ -67,7 +67,9 @@ def provider_order_for(
 
     if configured_primary.startswith("ollama"):
         if profile == "engineering":
-            preferred.extend([configured_primary, *complex_order, *configured_order])
+            # A coding specialist is the one local fallback; do not immediately
+            # reload the same task into a second general-purpose local model.
+            preferred.extend([provider for provider in configured_order if provider == "ollama_coder"])
         elif profile == "evaluation":
             preferred.extend([configured_primary, *configured_order])
         else:
