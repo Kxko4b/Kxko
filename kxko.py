@@ -1422,13 +1422,6 @@ def run_approved_phone_action(permissions, budget):
             )
             if resumed:
                 print("KXKO V2: owner rejection attached to the original task conversation.")
-        request_id = request.get("id")
-        if isinstance(request_id, str) and hasattr(PHONE, "acknowledge_permissions"):
-            try:
-                PHONE.acknowledge_permissions([request_id])
-            except PhoneBridgeError as error:
-                print("Rejected permission acknowledgement will retry:", error)
-
     for request in permissions:
         if not isinstance(request, dict) or request.get("status") != "approved":
             continue
@@ -6237,10 +6230,16 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
                 nvidia_diagnosis = {
                     "escalation_error": redact_sensitive(str(escalation_error))[:500]
                 }
+        approved = (
+            bool(result.get("approved", True))
+            if isinstance(result, dict)
+            else True
+        )
         replacement = {
             "success": bool(succeeded),
-            "approved": True,
+            "approved": approved,
             "result": result,
+            "rejected": bool(result.get("rejected", False)) if isinstance(result, dict) else False,
             "nvidia_diagnosis": nvidia_diagnosis,
         }
         found = False
