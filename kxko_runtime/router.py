@@ -54,7 +54,7 @@ def provider_order_for(
     if profile == "evaluation":
         preferred = local_decision
     elif profile == "engineering":
-        preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering
+        preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering + ["ollama_decision"]
     elif profile == "research":
         preferred = reasoning_hosted + ["openrouter_assist"] + local_decision
     elif profile == "owner_decision":
