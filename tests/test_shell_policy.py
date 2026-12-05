@@ -66,6 +66,24 @@ class ShellPolicyTests(unittest.TestCase):
         )
         self.assertIn("path outside", reason)
 
+
+    def test_relative_working_directory_uses_actual_executor_base(self):
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        # A relative '..' resolves to the installation root, which is allowed.
+        self.assertIsNone(shell_approval_reason(
+            self.action("python -m unittest", cwd=".."),
+            allowed_root=self.root,
+            base_directory=workspace,
+        ))
+        # Two levels up resolves outside the permitted installation root.
+        reason = shell_approval_reason(
+            self.action("python -m unittest", cwd="../.."),
+            allowed_root=self.root,
+            base_directory=workspace,
+        )
+        self.assertIn("outside", reason)
+
     def test_working_directory_outside_kxko_requires_approval(self):
         outside = self.root.parent
         reason = shell_approval_reason(
