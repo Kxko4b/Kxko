@@ -48,6 +48,7 @@ from kxko_runtime.agent import (
     ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
+from kxko_runtime.shell_policy import shell_approval_reason
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -5935,6 +5936,19 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         action,
                         runtime_task_id,
                         "This file operation targets a location outside the Kxko workspace.",
+                    )
+
+            if action.get("type") == "run_shell":
+                shell_reason = shell_approval_reason(action, allowed_root=ROOT)
+                if shell_reason:
+                    approval_state.update({
+                        "action": dict(action),
+                        "action_hash": action_failure_signature(action),
+                    })
+                    return _v2_queue_owner_approval(
+                        action,
+                        runtime_task_id,
+                        shell_reason,
                     )
 
             if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
