@@ -17,6 +17,7 @@ import argparse
 import time
 import os
 import subprocess
+import shutil
 import ctypes
 import re
 import math
@@ -3437,6 +3438,7 @@ ACTION_FIELDS = {
     "add_blender_objects_to_file": {"path", "objects"},
     "list_blender_projects": set(),
     "roblox_studio": {"operation", "arguments"},
+    "run_shell": {"command", "shell", "cwd", "timeout_seconds"},
 }
 
 
@@ -4438,13 +4440,16 @@ def validate_action(action):
         "purpose": 1000,
         "operation": 40,
         "arguments": 110000,
+        "command": 50000,
+        "shell": 20,
+        "cwd": 1000,
     }
     for coord in ("x", "y"):
         if coord in action and (isinstance(action[coord], bool) or not isinstance(action[coord], int)):
             raise ValueError("Field '" + coord + "' must be an integer.")
     for field in expected - {"type", "id", "x", "y"}:
         value = action[field]
-        if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action"}:
+        if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action", "timeout_seconds"}:
             continue
         if kind == "roblox_studio" and field == "arguments":
             # Models sometimes emit nested JSON objects even though the action
@@ -4486,7 +4491,7 @@ def validate_action(action):
     ):
         raise ValueError("Field 'id' must be a positive integer.")
 
-    for integer_field in ("task_id", "project_db_id"):
+    for integer_field in ("task_id", "project_db_id", "timeout_seconds"):
         if integer_field in action and (
             isinstance(action[integer_field], bool)
             or not isinstance(action[integer_field], int)
@@ -4495,6 +4500,14 @@ def validate_action(action):
             raise ValueError(
                 "Field '" + integer_field + "' must be a positive integer."
             )
+
+    if kind == "run_shell":
+        if action["shell"] not in {"powershell", "cmd", "python"}:
+            raise ValueError("Shell must be powershell, cmd, or python.")
+        if not 1 <= action["timeout_seconds"] <= 3600:
+            raise ValueError("Command timeout must be between 1 and 3600 seconds.")
+        if len(action["command"]) > 50000:
+            raise ValueError("Command exceeds the 50000-character limit.")
 
     if kind == "roblox_studio":
         if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
@@ -4966,6 +4979,76 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             max_content_chars=settings["max_content_chars"],
             navigation_timeout_seconds=settings["navigation_timeout_seconds"],
         )
+
+    if kind == "run_shell":
+        shell = action["shell"]
+        command = action["command"]
+        requested_cwd = os.path.expandvars(action["cwd"])
+        cwd = Path(requested_cwd)
+        if not cwd.is_absolute():
+            cwd = WORKSPACE / cwd
+        cwd = cwd.resolve()
+        if not cwd.is_dir():
+            raise NotADirectoryError("Command working directory does not exist: " + str(cwd))
+
+        if shell == "powershell":
+            executable = shutil.which("pwsh") or shutil.which("powershell")
+            if not executable:
+                raise FileNotFoundError("PowerShell was not found on this Windows installation.")
+            argv = [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
+        elif shell == "cmd":
+            executable = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+            argv = [executable, "/d", "/s", "/c", command]
+        else:
+            argv = [sys.executable, "-c", command]
+
+        timeout = int(action["timeout_seconds"])
+        if budget is not None:
+            timeout = max(1, min(timeout, int(budget.check_time())))
+        started = time.perf_counter()
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            completed = subprocess.run(
+                argv,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+                creationflags=creationflags,
+            )
+            stdout = completed.stdout[-30000:]
+            stderr = completed.stderr[-30000:]
+            return {
+                "success": completed.returncode == 0,
+                "shell": shell,
+                "exit_code": completed.returncode,
+                "stdout": stdout,
+                "stderr": stderr,
+                "working_directory": str(cwd),
+                "duration_seconds": round(time.perf_counter() - started, 3),
+            }
+        except subprocess.TimeoutExpired as error:
+            stdout = error.stdout or ""
+            stderr = error.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            return {
+                "success": False,
+                "error": "Command timed out after " + str(timeout) + " seconds.",
+                "error_type": "timeout",
+                "shell": shell,
+                "stdout": str(stdout)[-30000:],
+                "stderr": str(stderr)[-30000:],
+                "working_directory": str(cwd),
+                "duration_seconds": round(time.perf_counter() - started, 3),
+            }
 
     if kind == "write_file":
         path = safe_path(action["path"], approved_path)
