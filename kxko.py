@@ -7670,6 +7670,7 @@ def continue_active_task_batch(run_deadline=None, max_steps=3):
 # ---------------- MAIN ----------------
 
 def main():
+    global NVIDIA_RECOVERY_AVAILABLE
     parser = argparse.ArgumentParser()
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--cycles", type=int, default=0)
