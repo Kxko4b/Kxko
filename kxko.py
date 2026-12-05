@@ -1404,7 +1404,7 @@ def expire_overdue_goals(local_now=None):
     rows = get_goals()
     expired = []
     pattern = re.compile(
-        r"\\b(?:until|by|before)\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*(today|tonight)\\b",
+        r"\b(?:until|by|before)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(today|tonight)\b",
         re.IGNORECASE,
     )
     for goal_id, description, status in rows:
