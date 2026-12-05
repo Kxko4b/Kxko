@@ -5855,6 +5855,122 @@ def _v2_queue_owner_approval(action, task_id, reason):
     }
 
 
+def _v2_bounded_context(value, *, string_limit=2000, list_limit=8, depth=0):
+    """Bound arbitrary context data while keeping its useful structure."""
+    if depth > 5:
+        return str(value)[:300]
+    if isinstance(value, str):
+        return value[:string_limit]
+    if isinstance(value, dict):
+        return {
+            str(key)[:100]: _v2_bounded_context(
+                item,
+                string_limit=string_limit,
+                list_limit=list_limit,
+                depth=depth + 1,
+            )
+            for key, item in list(value.items())[:32]
+        }
+    if isinstance(value, (list, tuple)):
+        return [
+            _v2_bounded_context(
+                item,
+                string_limit=string_limit,
+                list_limit=list_limit,
+                depth=depth + 1,
+            )
+            for item in list(value)[-list_limit:]
+        ]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:300]
+
+
+def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_text):
+    """Create a compact, secret-redacted starting prompt for a long-running task."""
+    base_context = dict(context or {})
+    base_context["instruction"] = str(task_instruction or "")[:4000]
+    compact = compact_gateway_user_context(base_context, task="complex_work")
+
+    # The legacy compactor predates the native tool-use runtime. Preserve the
+    # specific evidence the continuous agent needs without forwarding the
+    # entire local memory/workspace inventory on every new task.
+    for key in ("current_time", "cycle_number"):
+        if key in base_context:
+            compact[key] = _v2_bounded_context(base_context[key], string_limit=500)
+
+    approvals = base_context.get("pending_owner_approvals")
+    if isinstance(approvals, list):
+        compact["pending_owner_approvals"] = [
+            _v2_bounded_context(item, string_limit=600, list_limit=6)
+            for item in approvals[-8:]
+        ]
+
+    conversation = base_context.get("recent_phone_conversation")
+    if isinstance(conversation, list):
+        compact["recent_phone_conversation"] = [
+            {
+                "speaker": str(item.get("speaker", ""))[:30],
+                "time": str(item.get("time", ""))[:60],
+                "text": str(item.get("text", ""))[:1000],
+            }
+            for item in conversation[-8:]
+            if isinstance(item, dict)
+        ]
+
+    # These integration-specific snapshots carry information that is not
+    # present in the generic project/goal summary.
+    special_limits = {
+        "previous_roblox_explorer": 7000,
+        "previous_roblox_script_read": 16000,
+        "previous_roblox_action": 3500,
+    }
+    for key, limit in special_limits.items():
+        if key in base_context and base_context[key] is not None:
+            compact[key] = _v2_bounded_context(
+                base_context[key],
+                string_limit=limit,
+                list_limit=16,
+            )
+
+    owner_messages = []
+    for row in list(owner_task_messages or [])[-4:]:
+        if not isinstance(row, (list, tuple)) or len(row) < 4:
+            continue
+        owner_messages.append({
+            "message_id": str(row[0])[:100],
+            "conversation_id": str(row[1])[:100],
+            "type": str(row[2])[:40],
+            "text": redact_sensitive(str(row[3]))[:3000],
+        })
+
+    payload = {
+        "owner_instruction": redact_sensitive(str(task_instruction or ""))[:4000],
+        "owner_messages": owner_messages,
+        "current_goal": redact_sensitive(str(goal_text or ""))[:2000],
+        "current_context": _v2_redact_value(compact, max_string_chars=20000),
+    }
+
+    # Keep one predictable request ceiling. If an unusual source snapshot is
+    # still large, discard older history before dropping task-specific evidence.
+    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
+        payload["current_context"].pop("recent_history", None)
+        payload["current_context"].pop("recent_actions", None)
+        payload["current_context"].pop("workspace", None)
+    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
+        payload["current_context"]["previous_roblox_script_read"] = _v2_bounded_context(
+            base_context.get("previous_roblox_script_read", ""),
+            string_limit=8000,
+            list_limit=8,
+        )
+        payload["owner_messages"] = owner_messages[-2:]
+    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
+        payload["current_context"].pop("previous_roblox_explorer", None)
+        payload["current_context"].pop("previous_roblox_action", None)
+
+    return _v2_redact_value(payload, max_string_chars=20000)
+
+
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
     global NVIDIA_RECOVERY_AVAILABLE
@@ -5922,22 +6038,13 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if owner_task_messages and len(owner_task_messages[-1]) > 3
         else str(context.get("instruction") or goal_text)
     )
-    task_payload = {
-        "owner_instruction": task_instruction,
-        "owner_messages": [
-            {
-                "message_id": str(row[0]),
-                "conversation_id": str(row[1]),
-                "type": str(row[2]),
-                "text": redact_sensitive(str(row[3]))[:4000],
-            }
-            for row in owner_task_messages
-            if isinstance(row, (list, tuple)) and len(row) >= 4
-        ],
-        "current_context": context,
-        "current_goal": goal_text,
-    }
-    task_text = json.dumps(_v2_redact_value(task_payload), ensure_ascii=False, default=str)
+    task_payload = _v2_build_task_payload(
+        context,
+        owner_task_messages,
+        task_instruction,
+        goal_text,
+    )
+    task_text = json.dumps(task_payload, ensure_ascii=False, default=str)
 
     tool_fields = {
         name: fields
