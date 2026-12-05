@@ -6200,10 +6200,28 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     def before_tool_execute(call):
         active_tool_call["id"] = str(call.get("id") or "")
 
+    # V2 owns one continuous task session, so it must not inherit the legacy
+    # one-cycle action/model budgets. Keep a generous task-wide deadline and
+    # preserve the overall process run deadline as the outer emergency guard.
+    try:
+        v2_task_timeout = int(os.environ.get("KXKO_V2_TASK_TIMEOUT_SECONDS", "28800"))
+    except (TypeError, ValueError):
+        v2_task_timeout = 28800
+    v2_task_timeout = max(60, min(86400, v2_task_timeout))
+    v2_limits = dict(budget.limits)
+    v2_limits["max_cycle_seconds"] = v2_task_timeout
+    v2_limits["max_action_attempts_per_cycle"] = max(
+        1000, min(10000, int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")))
+    )
+    v2_limits["max_model_calls_per_cycle"] = max(
+        1000, min(4096, int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")))
+    )
+    v2_budget = ExecutionBudget(v2_limits, run_deadline=budget.run_deadline)
+
     adapter = ActionToolAdapter(
         action_fields=tool_fields,
         validate_action=validate_action,
-        execute_action=lambda action: execute_action(action, budget=budget),
+        execute_action=lambda action: execute_action(action, budget=v2_budget),
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
@@ -6410,7 +6428,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         result_char_limit=10000,
         max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
         max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
-        max_elapsed_seconds=max(1, min(28800, budget.check_time())),
+        max_elapsed_seconds=max(60, min(v2_task_timeout, budget.check_time() if budget.run_deadline is not None else v2_task_timeout)),
     )
 
     saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
