@@ -98,7 +98,7 @@ Deno.test("paid model configuration falls back only to strictly free 32k tool mo
     { id: "unknown-price/free", pricing: { prompt: "0", completion: null }, context_length: 64_000 },
   ];
   const fallbacks = freeToolModelFallbacks(models, "engineering", "paid/coder-model", 3);
-  if (fallbacks.join(",") !== "fast/free,reasoning/free") {
+  if (fallbacks.join(",") !== "reasoning/free,fast/free") {
     throw new Error("Fallbacks must exclude paid/unknown-price/small-context models.");
   }
 });
