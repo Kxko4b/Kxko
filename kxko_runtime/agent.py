@@ -1019,7 +1019,7 @@ class ActionToolAdapter:
     """
 
     DEFAULT_PARALLEL_SAFE = {
-        "read_file", "list_files", "list_external_files", "browser_search",
+        "list_files", "browser_search",
         "browser_open", "list_applications", "get_active_window",
         "observe_desktop", "list_blender_projects",
     }
