@@ -1267,8 +1267,17 @@ Deno.serve(async (req) => {
     }
     const attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }> = [];
     const cycleId = crypto.randomUUID();
+    // NVIDIA can take longer on reasoning prompts, and an individual model
+    // may time out even when the credential and route are healthy. Try the
+    // small, pre-filtered candidate set sequentially; the helper stops on the
+    // first valid response and never fans out concurrent requests.
+    const escalationCandidates = models.slice(0, 3);
+    console.log("[KXKO_AI] nvidia_escalation_candidates", JSON.stringify({
+      count: escalationCandidates.length,
+      models: escalationCandidates,
+    }));
     const winner = await attemptProviderModelsInParallel(
-      credential, models.slice(0, 1), prompt, Date.now() + TOTAL_UPSTREAM_BUDGET_MS, attempts,
+      credential, escalationCandidates, prompt, Date.now() + TOTAL_UPSTREAM_BUDGET_MS, attempts,
     );
     await persistProviderAttempts(attempts, cycleId);
     if (!winner) {
