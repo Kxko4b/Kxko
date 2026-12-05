@@ -419,6 +419,7 @@ class ContinuousToolAgent:
         tools = [spec.as_api_tool() for spec in self.tool_specs.values()]
 
         while True:
+            dynamic_parallel_limit = self.max_parallel_tools
             if self.should_stop():
                 reason = "cancelled_by_owner"
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
@@ -443,6 +444,14 @@ class ContinuousToolAgent:
                     self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                      tool_calls=tool_calls_total, status="paused", reason=str(reason))
                     return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, str(reason))
+                if isinstance(resource_state, Mapping):
+                    try:
+                        dynamic_parallel_limit = max(
+                            1,
+                            min(self.max_parallel_tools, int(resource_state.get("max_parallel_tools", self.max_parallel_tools))),
+                        )
+                    except (TypeError, ValueError):
+                        dynamic_parallel_limit = self.max_parallel_tools
 
             if turns >= self.max_turns:
                 reason = "emergency_model_turn_limit"
@@ -624,12 +633,13 @@ class ContinuousToolAgent:
             # Unknown tools are returned as structured errors for the model to fix.
             specs = [self.tool_specs.get(call["name"]) for call in calls]
             can_parallelise = (
-                len(calls) > 1
+                dynamic_parallel_limit > 1
+                and len(calls) > 1
                 and all(spec is not None and spec.parallel_safe for spec in specs)
             )
             results: dict[str, Any] = {}
             if can_parallelise:
-                with ThreadPoolExecutor(max_workers=min(self.max_parallel_tools, len(calls))) as pool:
+                with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
                     futures = {pool.submit(self._execute_one, call): call for call in calls}
                     for future in as_completed(futures):
                         call, result = future.result()
