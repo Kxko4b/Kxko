@@ -245,15 +245,32 @@ class ContinuousToolAgent:
         ):
             return messages
 
-        initial = messages[:2]
-        cutoff = max(2, len(messages) - self.keep_recent_messages)
+        # A previous compaction inserts a summary system message between the
+        # original system prompt and original user task. Preserve that task
+        # verbatim on every later compaction; never let an earlier summary
+        # replace the instruction that started the conversation.
+        already_compacted = (
+            len(messages) >= 3
+            and messages[0].get("role") == "system"
+            and messages[1].get("role") == "system"
+            and str(messages[1].get("content", "")).startswith("COMPACTED TASK HISTORY:")
+            and messages[2].get("role") == "user"
+        )
+        if already_compacted:
+            initial = [messages[0], messages[2]]
+            history_start = 3
+        else:
+            initial = messages[:2]
+            history_start = 2
+
+        cutoff = max(history_start, len(messages) - self.keep_recent_messages)
         # Retained history must start at a turn boundary, never with an orphaned tool result.
         while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
             cutoff += 1
 
         # Prefer discarding complete older turns over sending a prompt that is
         # likely to overflow the selected model's context window.
-        size_probe = initial + [{"role": "system", "content": ""}] + messages[cutoff:]
+        size_probe = [initial[0], {"role": "system", "content": ""}, initial[1]] + messages[cutoff:]
         while cutoff < len(messages) and (
             len(size_probe) > self.max_conversation_messages
             or encoded_size(size_probe) > self.max_conversation_chars
@@ -261,9 +278,9 @@ class ContinuousToolAgent:
             cutoff += 1
             while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
                 cutoff += 1
-            size_probe = initial + [{"role": "system", "content": ""}] + messages[cutoff:]
+            size_probe = [initial[0], {"role": "system", "content": ""}, initial[1]] + messages[cutoff:]
 
-        discarded = messages[2:cutoff]
+        discarded = messages[history_start:cutoff]
         tool_results = {
             str(item.get("tool_call_id")): str(item.get("content", ""))
             for item in discarded
@@ -297,33 +314,35 @@ class ContinuousToolAgent:
             "operation succeeded beyond the result shown. Re-inspect current state when needed.\n"
             + "\n".join(summary_lines[-80:])
         )
+        summary_limit = min(24000, max(1000, self.max_conversation_chars // 4))
         compacted = [
             initial[0],
-            {"role": "system", "content": summary[:min(24000, max(1000, self.max_conversation_chars // 4))]},
+            {"role": "system", "content": summary[:summary_limit]},
             initial[1],
         ] + messages[cutoff:]
 
-        # A single large observation can exceed the remaining context budget.
-        # Trim only its display payload; never mutate tool-call argument JSON.
-        while encoded_size(compacted) > self.max_conversation_chars and len(compacted) > 4:
+        # A single large observation, including the newest one, can exceed the
+        # remaining context budget. Trim only display payloads, never tool-call
+        # argument JSON, IDs, or the user's original instruction.
+        while encoded_size(compacted) > self.max_conversation_chars and len(compacted) > 3:
             removed = False
-            for index in range(3, len(compacted) - 1):
+            for index in range(3, len(compacted)):
                 item = compacted[index]
                 if item.get("role") == "tool":
                     content = str(item.get("content", ""))
-                    if len(content) > 5000:
+                    if len(content) > 1000:
                         compacted[index] = {
                             **item,
-                            "content": content[:2500] + "\\n[older tool output truncated]\n" + content[-2000:],
+                            "content": content[:1500] + "\n[tool output truncated to fit context]\n" + content[-1000:],
                         }
                         removed = True
                         break
                 elif item.get("role") == "assistant" and isinstance(item.get("content"), str):
                     content = item["content"]
-                    if len(content) > 3000:
+                    if len(content) > 1500:
                         compacted[index] = {
                             **item,
-                            "content": content[:1500] + "\\n[older assistant text truncated]\n" + content[-1000:],
+                            "content": content[:1000] + "\n[assistant text truncated to fit context]\n" + content[-500:],
                         }
                         removed = True
                         break
