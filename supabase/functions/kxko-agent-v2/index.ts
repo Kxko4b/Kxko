@@ -79,9 +79,30 @@ function numericPrice(value: unknown): number {
 async function resolveModel(requested: string | undefined, apiKey: string): Promise<string> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
-  if (selected === "openrouter/free") return selected;
-
   const models = await freeToolModels(apiKey);
+
+  if (selected === "openrouter/free") {
+    // The generic free router is not a guarantee of tool support. Resolve it
+    // to a concrete, currently-listed free model that explicitly advertises
+    // native tools and has enough context for the task transcript.
+    const preferredId = (Deno.env.get("KXKO_AGENT_FREE_MODEL") ?? "").trim();
+    const free = models.filter((item) =>
+      numericPrice(item.pricing?.prompt) === 0 &&
+      numericPrice(item.pricing?.completion) === 0 &&
+      (item.context_length ?? 0) >= 32_000
+    );
+    const preferred = preferredId ? free.find((item) => item.id === preferredId) : undefined;
+    if (preferred) return preferred.id;
+    if (preferredId) {
+      console.log("[KXKO_V2] configured free model unavailable or lacks tool support; using live catalogue fallback");
+    }
+    const candidate = free[0];
+    if (!candidate) {
+      throw new Error("No currently available free model advertises native tool calls and at least 32k context.");
+    }
+    return candidate.id;
+  }
+
   const record = models.find((item) => item.id === selected);
   if (!record) throw new Error("Requested model is not listed as supporting native tool calls.");
   const paidAllowed = (Deno.env.get("KXKO_AGENT_ALLOW_PAID") ?? "false").trim() === "true";
