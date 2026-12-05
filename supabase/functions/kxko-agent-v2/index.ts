@@ -189,7 +189,12 @@ Deno.serve(async (request: Request) => {
     messages: body.messages,
     stream: false,
     temperature: 0.2,
-    max_tokens: Math.max(256, Math.min(32_000, Number(Deno.env.get("KXKO_AGENT_MAX_TOKENS") ?? 12000))),
+    max_tokens: (() => {
+      const configured = Number(Deno.env.get("KXKO_AGENT_MAX_TOKENS") ?? 8192);
+      return Number.isFinite(configured)
+        ? Math.max(256, Math.min(16_000, Math.floor(configured)))
+        : 8192;
+    })(),
   };
   if (body.tools.length > 0) {
     payload.tools = body.tools;
