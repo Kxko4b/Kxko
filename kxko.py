@@ -1837,6 +1837,9 @@ def action_result_failed(result):
         "Dry run:",
         "Project task not found.",
         "Project plan not found.",
+        "Completion blocked:",
+        "Goal completion blocked:",
+        "Project task completion blocked:",
     )
     return normalized.startswith(failure_prefixes)
 
