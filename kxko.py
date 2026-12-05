@@ -6046,7 +6046,13 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 ]
                 break
         if not call_ids:
-            return True
+            return {
+                "verified": False,
+                "reason": (
+                    "The model has not used any host tool yet. Perform a real operation "
+                    "or inspect the relevant system state before declaring this task complete."
+                ),
+            }
         results = {
             str(message.get("tool_call_id")): message.get("content", "")
             for message in messages[last_assistant_index + 1:]
