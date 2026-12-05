@@ -309,6 +309,42 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertIn("build_part", compacted[1]["content"])
         self.assertNotEqual(compacted[3]["role"], "tool")
 
+
+    def test_compaction_respects_actual_character_budget(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=80,
+            keep_recent_messages=60,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "system rules " * 20},
+            {"role": "user", "content": "Complete the project " * 20},
+        ]
+        for index in range(25):
+            call_id = "large-" + str(index)
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "inspect", "arguments": json.dumps({"index": index})},
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": "inspect",
+                "content": "result " * 1200,
+            })
+        compacted = agent._compact_messages(messages)
+        size = sum(len(json.dumps(item, ensure_ascii=False)) + 1 for item in compacted)
+        self.assertLessEqual(size, 20000)
+        self.assertEqual(compacted[0]["role"], "system")
+        self.assertIn("Complete the project", compacted[2]["content"])
+        self.assertIn("COMPACTED TASK HISTORY", compacted[1]["content"])
+
     def test_completion_must_pass_host_verification(self):
         turn = 0
         verified = []
