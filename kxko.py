@@ -49,6 +49,7 @@ from kxko_runtime.agent import (
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
 from kxko_runtime.shell_policy import shell_approval_reason, references_retired_v2_path
+from kxko_runtime.capabilities import CapabilityRegistry
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -3896,6 +3897,7 @@ ACTION_FIELDS = {
     "list_blender_projects": set(),
     "roblox_studio": {"operation", "arguments"},
     "run_shell": {"command", "shell", "cwd", "timeout_seconds"},
+    "share_desktop_screenshot": {"title", "description"},
 }
 
 
@@ -6551,11 +6553,29 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         for name, fields in ACTION_FIELDS.items()
         if name not in {"external_interaction", "request_permission"}
     }
+    # Meta-tools expose a searchable, extensible catalogue without forcing every
+    # future integration to consume another permanent top-level model schema.
+    tool_fields.update({
+        "discover_capabilities": {"query", "category"},
+        "invoke_capability": {"name", "arguments"},
+    })
     descriptions = {
         "run_shell": (
             "Execute a PowerShell, CMD or Python command as the signed-in Windows user. "
             "Returns exit code, stdout, stderr, working directory and timeout status. "
             "Use for software installation, development, system inspection and automation."
+        ),
+        "share_desktop_screenshot": (
+            "Capture a screenshot from Kxko's selected or tracked application and upload it "
+            "as a private artifact. Sensitive-window checks and the desktop stop flag still apply."
+        ),
+        "discover_capabilities": (
+            "Search Kxko's full registered capability catalogue by query and/or category. "
+            "Returns each capability's exact name, description and argument schema."
+        ),
+        "invoke_capability": (
+            "Invoke one capability returned by discover_capabilities, using its exact name "
+            "and arguments. Unknown or invalid calls are rejected by the host registry."
         ),
         "roblox_studio": (
             "Operate the already-open Roblox Studio session through its authenticated bridge. "
@@ -6687,6 +6707,113 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         parallel_safe=parallel_safe,
     )
 
+    capabilities = CapabilityRegistry()
+    capabilities.register_action_tools(
+        adapter.tools,
+        adapter.execute,
+        excluded={"discover_capabilities", "invoke_capability"},
+    )
+
+    def capability_foreground_application(_arguments):
+        return desktop_vision.get_foreground_application()
+
+    def capability_focus_running_application(arguments):
+        application = application_manager.find_running_application(arguments["name"])
+        if not application:
+            return {
+                "success": False,
+                "error": "No matching running application was found.",
+                "application": arguments["name"],
+            }
+        if application.get("hwnd") is None:
+            return {
+                "success": False,
+                "error": "The application process exists but has no visible window yet.",
+                "application": arguments["name"],
+                "process_id": application.get("process_id"),
+            }
+        focused = application_manager.focus_application(application["process_id"])
+        return {
+            "success": bool(focused),
+            "application": arguments["name"],
+            "process_id": application["process_id"],
+            "window_title": application.get("window_title", ""),
+        }
+
+    def capability_roblox_bridge_health(_arguments):
+        health = ROBLOX_BRIDGE.health()
+        return {
+            "ok": bool(health.get("ok")),
+            "plugin_connected": bool(health.get("plugin_connected")),
+            "plugin_last_seen": health.get("plugin_last_seen"),
+            "url": health.get("url"),
+        }
+
+    def capability_phone_connection_status(_arguments):
+        communication = CONFIG.get("communication", {})
+        return {
+            "enabled": bool(phone_enabled()),
+            "poll_messages": bool(communication.get("poll_messages", True)),
+            "agent_secret_configured": bool(os.environ.get("KXKO_AGENT_SECRET", "").strip()),
+        }
+
+    empty_object_schema = {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False,
+    }
+    capabilities.register(
+        name="desktop.foreground_application",
+        category="Desktop",
+        description="Inspect the foreground application, process and visible-window metadata.",
+        parameters=empty_object_schema,
+        handler=capability_foreground_application,
+        source="desktop_vision",
+    )
+    capabilities.register(
+        name="applications.focus_running",
+        category="Applications",
+        description="Bring an already-running application window to the foreground by its visible name.",
+        parameters={
+            "type": "object",
+            "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 160}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        handler=capability_focus_running_application,
+        source="application_manager",
+    )
+    capabilities.register(
+        name="roblox.bridge_health",
+        category="Roblox Studio",
+        description="Check whether the authenticated Roblox Studio plugin is connected to the local bridge.",
+        parameters=empty_object_schema,
+        handler=capability_roblox_bridge_health,
+        source="roblox_studio_bridge",
+    )
+    capabilities.register(
+        name="phone.connection_status",
+        category="Phone",
+        description="Check whether Kxko's authenticated phone communication and message polling are enabled.",
+        parameters=empty_object_schema,
+        handler=capability_phone_connection_status,
+        source="phone_bridge",
+    )
+
+    def execute_agent_tool(name, arguments):
+        if name == "discover_capabilities":
+            return capabilities.discover(
+                query=arguments.get("query", ""),
+                category=arguments.get("category", ""),
+            )
+        if name == "invoke_capability":
+            return capabilities.invoke(
+                arguments.get("name", ""),
+                arguments.get("arguments", {}),
+            )
+        return adapter.execute(name, arguments)
+
     def save_checkpoint(snapshot):
         safe_messages = _v2_sanitise_messages(snapshot.get("messages", []))
         existing = runtime_journal.get(runtime_task_id) or {}
@@ -6694,6 +6821,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         state["agent_session"] = {
             "messages": safe_messages,
             "model": snapshot.get("model"),
+            "profile": profile,
             "turns": int(snapshot.get("turns", 0)),
             "tool_calls": int(snapshot.get("tool_calls", 0)),
             "failure_counts": dict(snapshot.get("failure_counts") or {}),
@@ -6925,7 +7053,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         )
         return True
 
-    profile = route_profile_for("", task_instruction)
+    # Route from the actual persistent goal as well as the latest message.
+    # Scheduler boilerplate such as "continue the active owner goal" must not
+    # downgrade a Roblox/Blender/software task to the generic fast profile.
+    routing_context = "\n".join(
+        part for part in (
+            task_instruction,
+            goal_text,
+            str(context.get("instruction") or ""),
+            " ".join(
+                str(row[3]) for row in (owner_task_messages or [])[-4:]
+                if isinstance(row, (list, tuple)) and len(row) > 3
+            ),
+        )
+        if part
+    )
+    profile = route_profile_for("", routing_context)
     default_model = os.environ.get("KXKO_AGENT_MODEL", "openrouter/free").strip() or "openrouter/free"
     if profile in {"engineering", "research"}:
         selected_model = (
@@ -6941,7 +7084,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     agent = ContinuousToolAgent(
         transport=SupabaseToolTransport(model=selected_model, profile=profile),
         tools=adapter.tools,
-        execute_tool=adapter.execute,
+        execute_tool=execute_agent_tool,
         checkpoint=save_checkpoint,
         should_stop=STOP_EVENT.is_set,
         resource_check=resource_check,
@@ -6969,19 +7112,47 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         else None
     )
     pinned_model = saved_session.get("model") if isinstance(saved_session, dict) else None
+    saved_profile = saved_session.get("profile") if isinstance(saved_session, dict) else None
+    if isinstance(pinned_model, str) and pinned_model.casefold().startswith("nvidia/"):
+        # The hosted tool gateway deliberately excludes NVIDIA from its free
+        # task-model catalogue. NVIDIA remains available through the dedicated
+        # incident-recovery path, not as a stale persisted task-model pin.
+        print(
+            "MODEL ROUTING: dropping legacy NVIDIA task-model pin; "
+            "using the current hosted tool-capable route."
+        )
+        pinned_model = None
+    elif pinned_model and saved_profile and saved_profile != profile:
+        print(
+            "MODEL ROUTING: saved session profile changed from",
+            saved_profile, "to", profile, "; migrating to the current routed model."
+        )
+        pinned_model = None
     resume_turns = int(saved_session.get("turns", 0)) if isinstance(saved_session, dict) else 0
     resume_tool_calls = int(saved_session.get("tool_calls", 0)) if isinstance(saved_session, dict) else 0
     resume_failure_counts = saved_session.get("failure_counts", {}) if isinstance(saved_session, dict) else {}
     resume_in_flight_calls = saved_session.get("in_flight_calls", []) if isinstance(saved_session, dict) else []
+    capability_discovery_prompt = (
+        "\n\nCAPABILITY DISCOVERY:\n"
+        "The direct function tools are not the complete integration catalogue. "
+        "Use discover_capabilities with a short query or category to search all "
+        "host-registered capabilities. The result includes exact argument schemas. "
+        "Use invoke_capability with that exact capability name and a JSON arguments "
+        "object to call an on-demand capability. Do not invent capability names or "
+        "attempt arbitrary Python imports. Existing direct tools remain available. "
+        "All invoked host actions still pass through their normal validation and "
+        "owner-approval checks."
+    )
     print(
         "KXKO V2 CONTINUOUS AGENT:",
         "resuming saved conversation" if resume_messages else "starting one task conversation",
         "| profile=" + profile + "| model=" + str(pinned_model or selected_model),
         "| tools=" + str(len(adapter.tools)),
+        "| registered_capabilities=" + str(len(capabilities)),
     )
 
     result = agent.run(
-        system_prompt=KXKO_V2_SYSTEM_PROMPT,
+        system_prompt=KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt,
         task=task_text,
         task_id=runtime_task_id,
         resume_messages=resume_messages,
