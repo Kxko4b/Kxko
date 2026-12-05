@@ -1393,6 +1393,29 @@ def sync_phone_outbox():
     flush_phone_outbox(limit=5)
 
 
+def _v2_has_pending_approval(action_hash):
+    """Check that the exact approved operation belongs to a paused V2 session."""
+    if not isinstance(action_hash, str) or not action_hash:
+        return False
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key=?",
+                ("v2_approval:" + action_hash,),
+            ).fetchone()
+        if not row:
+            return False
+        mapping = json.loads(row[0])
+        return (
+            isinstance(mapping, dict)
+            and mapping.get("action_hash") == action_hash
+            and isinstance(mapping.get("task_id"), str)
+            and isinstance(mapping.get("tool_call_id"), str)
+        )
+    except Exception:
+        return False
+
+
 def run_approved_phone_action(permissions, budget):
     """Claim one exact owner-approved action before running it, at most once."""
     if not phone_enabled() or not isinstance(permissions, list):
@@ -1447,6 +1470,10 @@ def run_approved_phone_action(permissions, budget):
                 and browser_url_requires_owner_permission(action.get("url", ""))
             )
             approved_interaction = action.get("type") == "external_interaction"
+            approved_v2_shell = (
+                action.get("type") == "run_shell"
+                and _v2_has_pending_approval(expected_hash)
+            )
             if approved_interaction:
                 result = (
                     "OWNER APPROVED ONCE: " + json.dumps(action, ensure_ascii=False)
@@ -1456,7 +1483,12 @@ def run_approved_phone_action(permissions, budget):
                 remember("permission_granted_once", result)
                 outcome = "succeeded"
             else:
-                if authorized_path is None and not approved_launch and not approved_browser_open:
+                if (
+                    authorized_path is None
+                    and not approved_launch
+                    and not approved_browser_open
+                    and not approved_v2_shell
+                ):
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()
                 result = execute_action(
