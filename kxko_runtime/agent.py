@@ -69,6 +69,8 @@ class ContinuousToolAgent:
         max_elapsed_seconds: float = 8 * 60 * 60,
         repeat_failure_limit: int = 3,
         result_char_limit: int = 30000,
+        max_conversation_messages: int = 180,
+        keep_recent_messages: int = 120,
     ):
         self.transport = transport
         self.tool_specs = {tool.name: tool for tool in tools}
@@ -85,6 +87,8 @@ class ContinuousToolAgent:
         self.max_elapsed_seconds = max(1.0, float(max_elapsed_seconds))
         self.repeat_failure_limit = max(1, int(repeat_failure_limit))
         self.result_char_limit = max(1000, int(result_char_limit))
+        self.max_conversation_messages = max(20, int(max_conversation_messages))
+        self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self._failure_counts: dict[str, int] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -205,6 +209,58 @@ class ContinuousToolAgent:
             "updated_at": time.time(),
         })
 
+    def _compact_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the original instruction and recent tool turns, summarising older work."""
+        if len(messages) <= self.max_conversation_messages:
+            return messages
+
+        initial = messages[:2]
+        cutoff = max(2, len(messages) - self.keep_recent_messages)
+        # Never leave an orphaned tool result at the start of the retained tail.
+        while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
+            cutoff += 1
+        discarded = messages[2:cutoff]
+        tool_results = {
+            str(item.get("tool_call_id")): str(item.get("content", ""))
+            for item in discarded
+            if item.get("role") == "tool"
+        }
+        summary_lines = []
+        for item in discarded:
+            if item.get("role") != "assistant":
+                continue
+            calls = item.get("tool_calls") or []
+            for call in calls:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                call_id = str(call.get("id") or "")
+                name = str(function.get("name") or "unknown_tool")
+                arguments = function.get("arguments", "{}")
+                if not isinstance(arguments, str):
+                    arguments = self._json_text(arguments, 600)
+                result = tool_results.get(call_id, "result not retained")
+                summary_lines.append(
+                    "- " + name + "(" + arguments[:600] + ") => " + result[:900]
+                )
+            if isinstance(item.get("content"), str) and item["content"].strip():
+                summary_lines.append("- Assistant update: " + item["content"][:500])
+
+        summary = (
+            "COMPACTED TASK HISTORY: Older turns were summarised to preserve context length. "
+            "These are completed operations and their recorded results; do not assume any "
+            "operation succeeded beyond the result shown. Re-inspect current state when needed.\n"
+            + "\n".join(summary_lines[-80:])
+        )
+        compacted = [
+            initial[0],
+            {"role": "system", "content": summary[:24000]},
+            initial[1],
+        ] + messages[cutoff:]
+        return compacted
+
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         spec = self.tool_specs.get(call["name"])
         if spec is None:
@@ -310,6 +366,7 @@ class ContinuousToolAgent:
                 return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
 
             try:
+                messages = self._compact_messages(messages)
                 response = self.transport(messages, tools, model)
                 assistant, returned_model = self._extract_message(response)
                 model = returned_model or model
