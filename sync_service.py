@@ -30,6 +30,8 @@ BACKUP_DIR = STATE_DIR / "backups"
 LOG_FILE = STATE_DIR / "sync_service.log"
 AGENT_LOG_FILE = STATE_DIR / "kxko_console.log"
 MAX_LOG_FILE_BYTES = 5 * 1024 * 1024
+CONTROL_FILE = STATE_DIR / "desktop_command.json"
+STATUS_FILE = STATE_DIR / "desktop_status.json"
 
 # Keep one sync manager per Windows logon session. The handle must remain open
 # for the entire lifetime of the manager; Windows releases the mutex on exit.
@@ -548,7 +550,108 @@ def _rotate_agent_log() -> None:
             logging.warning("Could not rotate Kxko console log; keeping current file.")
 
 
-def start_agent() -> subprocess.Popen:
+
+def apply_agent_mode(process, mode):
+    """Apply a Windows Job Object CPU cap to the managed Kxko process tree."""
+    if os.name != "nt" or process is None or process.poll() is not None:
+        return "pending"
+    import ctypes
+    from ctypes import wintypes
+    class CpuRate(ctypes.Structure):
+        _fields_ = [("ControlFlags", wintypes.DWORD), ("CpuRate", wintypes.DWORD)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    job = getattr(process, "_kxko_job", None)
+    if mode == "efficient":
+        if not job:
+            kernel.CreateJobObjectW.restype = wintypes.HANDLE
+            job = kernel.CreateJobObjectW(None, None)
+            assigned = False
+            if job:
+                h = kernel.OpenProcess(0x0100 | 0x0200 | 0x1000, False, process.pid)
+                if h:
+                    try:
+                        assigned = bool(kernel.AssignProcessToJobObject(job, h))
+                    finally:
+                        kernel.CloseHandle(h)
+            if assigned:
+                process._kxko_job = job
+            else:
+                if job: kernel.CloseHandle(job)
+                job = None
+        if job:
+            info = CpuRate(0x1 | 0x4, 2500)  # hard cap at 25%
+            if kernel.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info)):
+                return "25% hard cap"
+        h = kernel.OpenProcess(0x0200 | 0x1000, False, process.pid)
+        if h:
+            try: kernel.SetPriorityClass(h, 0x00004000)
+            finally: kernel.CloseHandle(h)
+        return "below-normal priority fallback"
+    if job:
+        info = CpuRate(0x1, 10000)
+        kernel.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info))
+    h = kernel.OpenProcess(0x0200 | 0x1000, False, process.pid)
+    if h:
+        try: kernel.SetPriorityClass(h, 0x00000020)
+        finally: kernel.CloseHandle(h)
+    return "unlimited"
+
+
+def write_desktop_status(agent, mode, paused, sync_label, last_action):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    running = agent is not None and agent.poll() is None
+    data = {
+        "agent": "running" if running else ("stopped" if paused else "starting"),
+        "pid": agent.pid if running else None,
+        "mode": mode,
+        "cpu_cap": getattr(agent, "_kxko_cpu_policy", "pending") if running else ("25% hard cap (next start)" if mode == "efficient" else "unlimited"),
+        "memory_cap": "not capped",
+        "project": str(ROOT),
+        "sync": sync_label,
+        "last_action": last_action,
+        "updated_at": dt.datetime.now().astimezone().isoformat(),
+    }
+    tmp = STATUS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, STATUS_FILE)
+
+
+def handle_desktop_command(agent, mode, paused):
+    if not CONTROL_FILE.exists():
+        return agent, mode, paused, "none"
+    try:
+        data = json.loads(CONTROL_FILE.read_text(encoding="utf-8"))
+        CONTROL_FILE.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return agent, mode, paused, "invalid command"
+    action = str(data.get("action", "")).casefold()
+    if action == "stop":
+        if agent is not None: stop_agent(agent)
+        logging.info("Desktop control: agent stopped; GitHub sync remains active.")
+        return None, mode, True, "turned off"
+    if action == "start":
+        paused = False
+        if managed_agent_needs_start(agent): agent = start_agent(mode)
+        logging.info("Desktop control: agent started.")
+        return agent, mode, paused, "started"
+    if action == "restart":
+        if agent is not None: stop_agent(agent)
+        agent = start_agent(mode)
+        logging.info("Desktop control: agent restarted.")
+        return agent, mode, False, "restarted"
+    if action == "mode":
+        requested = str(data.get("mode", "full")).casefold()
+        if requested in {"efficient", "full"}:
+            mode = requested
+            policy = apply_agent_mode(agent, mode) if agent is not None else "applied on next start"
+            if agent is not None: agent._kxko_cpu_policy = policy
+            logging.info("Desktop control: %s mode (%s).", mode, policy)
+            return agent, mode, paused, mode + " mode"
+    logging.warning("Desktop control: ignored unknown command %r.", action)
+    return agent, mode, paused, "ignored command"
+
+
+def start_agent(mode: str = "full") -> subprocess.Popen:
     """Start Kxko and persist its stdout/stderr for remote diagnostics."""
     _rotate_agent_log()
     command = [sys.executable, str(ROOT / "kxko.py"), "--loop"]
@@ -563,7 +666,9 @@ def start_agent() -> subprocess.Popen:
         stdout=log_handle, stderr=subprocess.STDOUT,
     )
     process._kxko_log_handle = log_handle
-    logging.info("Started Kxko agent (PID %s); console output: %s.", process.pid, AGENT_LOG_FILE)
+    policy = apply_agent_mode(process, mode)
+    process._kxko_cpu_policy = policy
+    logging.info("Started Kxko agent (PID %s, mode %s, %s); console output: %s.", process.pid, mode, policy, AGENT_LOG_FILE)
     return process
 
 
@@ -675,13 +780,18 @@ def main() -> int:
     logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
     logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
     log_offsets: dict[str, int] = {}
+    mode, paused = "full", False
+    last_action, sync_label = "manager started", "waiting for first check"
     try:
         while True:
+            agent, mode, paused, last_action = handle_desktop_command(agent, mode, paused)
+            write_desktop_status(agent, mode, paused, sync_label, last_action)
             updated = False
             # Keep the primary Kxko repository and secondary workspace repositories
             # independent: a failure syncing the main repo must never skip retained secondary repositories.
             try:
                 updated = sync_once(push_local=args.push_local) or updated
+                sync_label = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
             except Exception:
                 logging.exception("Primary Kxko repository sync failed; continuing with secondary repositories.")
 
@@ -700,22 +810,31 @@ def main() -> int:
                 forward_console_logs(bridge, log_offsets)
             try:
                 if args.manage_agent:
-                    if updated:
+                    if updated and not paused:
                         if agent is not None:
                             stop_agent(agent)
                             agent = None
                         logging.info("GitHub update pulled; restarting the sync manager in-place.")
                         # Replace this process rather than spawning a second manager.
                         os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
-                    elif managed_agent_needs_start(agent):
+                    elif not paused and managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
                         logging.warning("Managed Kxko process is not running; starting it again.")
-                        agent = start_agent()
+                        agent = start_agent(mode)
             except Exception:
                 logging.exception("Agent supervision failed; will retry.")
-            if args.once:
-                break
-            time.sleep(args.interval)
+            agent, mode, paused, cmd_action = handle_desktop_command(agent, mode, paused)
+            if cmd_action != "none": last_action = cmd_action
+            write_desktop_status(agent, mode, paused, sync_label, last_action)
+            if args.once: break
+            for _ in range(args.interval):
+                time.sleep(1)
+                agent, mode, paused, cmd_action = handle_desktop_command(agent, mode, paused)
+                if cmd_action != "none": last_action = cmd_action
+                if args.manage_agent and not paused and managed_agent_needs_start(agent):
+                    logging.warning("Managed Kxko process is not running; starting it again.")
+                    agent = start_agent(mode)
+                write_desktop_status(agent, mode, paused, sync_label, last_action)
     except KeyboardInterrupt:
         logging.info("Stopped by user.")
     finally:
