@@ -321,6 +321,9 @@ def browser_settings(config=None):
 CONFIG = load_config()
 PHONE = PhoneBridge()
 STOP_EVENT = threading.Event()
+# Set by successful NVIDIA incident diagnosis. The scheduler uses it to resume
+# the affected owner task immediately instead of entering generic cooldown.
+NVIDIA_RECOVERY_AVAILABLE = False
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
 LAST_KXKO_APP_NAME = None
 CURRENT_WORK_APP_NAME = None
@@ -2717,13 +2720,15 @@ class AIProvider:
             "Do not change the owner's task, claim to have executed a repair, or "
             "suggest bypassing host permission checks."
         )
-        return self._call_openrouter_assist(
+        diagnosis = self._call_openrouter_assist(
             system,
             failure,
             budget,
             ("root_cause", "diagnosis", "repair", "verification"),
             task="problem_escalation",
         )
+        globals()["NVIDIA_RECOVERY_AVAILABLE"] = True
+        return diagnosis
 
     def generate_json(self, system, user, budget=None, required_fields=()):
         handlers = {
@@ -5571,6 +5576,7 @@ Return JSON with goal, summary, action. For an owner work message, phone_reply i
 
 
 def autonomous_cycle(run_deadline=None):
+    global NVIDIA_RECOVERY_AVAILABLE
     budget = ExecutionBudget(execution_limits(), run_deadline)
     cycle_start = time.perf_counter()
     DESKTOP_BUDGET["used"] = 0
@@ -7782,6 +7788,26 @@ def main():
                 print("\nCYCLE ERROR:", error)
                 print("CYCLE TRACEBACK:\n" + safe_trace)
                 succeeded = False
+                try:
+                    diagnosis = AI.escalate_problem({
+                        "kind": "autonomous_cycle_exception",
+                        "error": str(error)[:2000],
+                        "traceback": safe_trace,
+                        "recent_memory": get_memory(8),
+                    })
+                    remember("nvidia_recovery", {
+                        "kind": "autonomous_cycle_exception",
+                        "diagnosis": diagnosis,
+                        "created_at": now(),
+                    })
+                    print("NVIDIA CYCLE RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
+                except Exception as nvidia_error:
+                    print("NVIDIA CYCLE ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
+
+            if not succeeded and NVIDIA_RECOVERY_AVAILABLE and not STOP_EVENT.is_set():
+                NVIDIA_RECOVERY_AVAILABLE = False
+                succeeded = True
+                print("NVIDIA RECOVERY: returning the same owner task to the primary agent immediately.")
 
             if STOP_EVENT.is_set():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
