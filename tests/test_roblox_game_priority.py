@@ -117,6 +117,67 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertEqual(action["operation"], "explorer")
         self.assertEqual(json.loads(action["arguments"])["root_path"], "game.ReplicatedStorage")
 
+    def test_scenery_request_is_persisted_and_builds_without_vision_models(self):
+        request = self.owner_message(
+            "I want you to proceed on developing the game by adding scenerie. "
+            "You should not use your vision models; model trees or farms and place them around the map. "
+            "Use textured materials, not blue wheat."
+        )
+        goal = [(90, "Roblox game development in existing Place1", "active")]
+        focus = kxko.roblox_scenery_focus_from_message(request, goal)
+        self.assertIsNotNone(focus)
+        self.assertEqual(focus["kind"], "scenery")
+        self.assertTrue(focus["disable_vision"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            connection = sqlite3.connect(db_path)
+            connection.execute("CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                try:
+                    yield connection
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            with patch.object(kxko, "database_connection", fake_database_connection):
+                self.assertTrue(kxko.save_roblox_scenery_focus(focus))
+                loaded = kxko.load_roblox_scenery_focus()
+                self.assertEqual(loaded["message_excerpt"], focus["message_excerpt"])
+                self.assertFalse(kxko.roblox_visual_qa_enabled())
+
+                decision = kxko.owner_task_model_failure_fallback(
+                    request, goal, {"roblox_scenery_focus": loaded, "recent_actions": [], "recently_failed_actions": []}
+                )
+                self.assertEqual(decision["action"]["operation"], "scenery_batch")
+                kxko.validate_action(decision["action"])
+                arguments = json.loads(decision["action"]["arguments"])
+                self.assertEqual(arguments["name"], "Kxko_Scenery")
+                materials = {
+                    part["properties"]["Material"]
+                    for group in arguments["groups"]
+                    for part in group["parts"]
+                }
+                self.assertIn("LeafyGrass", materials)
+                self.assertIn("Ground", materials)
+                self.assertTrue(kxko.complete_roblox_scenery_focus({
+                    "path": "Workspace.Kxko_Scenery", "created_groups": 23, "created_parts": 319
+                }))
+                self.assertIsNone(kxko.load_roblox_scenery_focus())
+                self.assertTrue(kxko.roblox_visual_qa_enabled())
+            connection.close()
+
+    def test_blocked_scenery_task_does_not_fall_back_to_script_inspection(self):
+        decision = kxko.owner_task_model_failure_fallback(
+            self.owner_message(),
+            [(91, "Roblox game development in existing Place1", "active")],
+            {"roblox_scenery_focus": {"status": "blocked", "blocker": "Studio plugin offline"}},
+        )
+        self.assertIsNone(decision)
     def test_activation_supersedes_stale_rail_builder_goal_and_preserves_studio(self):
         with tempfile.TemporaryDirectory() as temp:
             db_path = Path(temp) / "memory.db"
