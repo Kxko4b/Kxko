@@ -6231,6 +6231,40 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             state=state,
         )
 
+        # Backup the exact permission-to-tool-call mapping at the same time
+        # as the approval tool result is checkpointed. This closes the small
+        # restart window between the tool result and the session returning.
+        if snapshot.get("status") == "approval_required" and approval_state.get("action_hash"):
+            expected_hash = approval_state["action_hash"]
+            for message in reversed(safe_messages):
+                if message.get("role") != "tool":
+                    continue
+                try:
+                    parsed = json.loads(message.get("content", ""))
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    isinstance(parsed, dict)
+                    and parsed.get("status") == "approval_required"
+                    and parsed.get("approval_id") == expected_hash
+                    and message.get("tool_call_id")
+                ):
+                    mapping = {
+                        "task_id": runtime_task_id,
+                        "tool_call_id": str(message["tool_call_id"]),
+                        "action_hash": expected_hash,
+                    }
+                    with database_connection() as con:
+                        con.execute(
+                            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                        )
+                        con.execute(
+                            "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            ("v2_approval:" + expected_hash, json.dumps(mapping)),
+                        )
+                    break
+
     def verify_last_tool_group(messages, final_answer):
         last_assistant_index = -1
         call_ids = []
@@ -6574,9 +6608,34 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
                 message["content"] = json.dumps(replacement, ensure_ascii=False, default=str)[:30000]
                 found = True
                 break
+
         if not found:
-            return False
+            # The host may have restarted after Kxko-brief queued/claimed the
+            # approved action but before the tool result was checkpointed.
+            # Attach the real result to the original assistant tool call rather
+            # than losing the approval or re-running the operation.
+            call_exists = any(
+                message.get("role") == "assistant"
+                and any(
+                    isinstance(call, dict) and str(call.get("id")) == tool_call_id
+                    for call in message.get("tool_calls", [])
+                )
+                for message in messages
+            )
+            if not call_exists:
+                return False
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "name": str(mapping.get("tool_name") or "approved_action"),
+                "content": json.dumps(replacement, ensure_ascii=False, default=str)[:30000],
+            })
+
         session["messages"] = messages
+        session["in_flight_calls"] = [
+            item for item in session.get("in_flight_calls", [])
+            if not isinstance(item, dict) or str(item.get("id")) != tool_call_id
+        ]
         session["status"] = "active"
         session["reason"] = None
         state["agent_session"] = session
