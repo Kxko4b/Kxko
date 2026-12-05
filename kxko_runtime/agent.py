@@ -179,6 +179,7 @@ class ContinuousToolAgent:
         if not isinstance(raw_calls, list):
             raise ValueError("Assistant tool_calls must be a list.")
         calls = []
+        seen_ids: set[str] = set()
         for index, raw in enumerate(raw_calls):
             if not isinstance(raw, Mapping):
                 raise ValueError("A tool call must be an object.")
@@ -198,8 +199,14 @@ class ContinuousToolAgent:
                 parsed = arguments
             if not isinstance(parsed, dict):
                 raise ValueError("Tool arguments for " + name + " must be an object.")
-            call_id = raw.get("id") or ("tool-call-" + str(index + 1))
-            calls.append({"id": str(call_id), "name": name, "arguments": parsed})
+            call_id = raw.get("id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                raise ValueError("A native tool call must include a non-empty ID.")
+            call_id = call_id.strip()
+            if call_id in seen_ids:
+                raise ValueError("The assistant returned duplicate tool-call IDs.")
+            seen_ids.add(call_id)
+            calls.append({"id": call_id, "name": name, "arguments": parsed})
         return calls
 
     def _checkpoint(
