@@ -4921,11 +4921,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     if len(files) >= 250:
                         return
                 continue
-                if relative not in seen:
-                    seen.add(relative)
-                    files.append(relative)
-                if len(files) >= 250:
-                    return
 
         # Put the connected owner repositories first so the file-list limit
         # cannot hide them behind large Blender/workspace assets.
