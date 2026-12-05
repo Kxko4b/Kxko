@@ -1,8 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const MAX_MESSAGES = 240;
+const MAX_MESSAGES = 256;
 const MAX_TOOLS = 160;
-const MAX_BODY_BYTES = 3_000_000;
+const MAX_BODY_BYTES = 6_000_000;
 const REQUEST_TIMEOUT_MS = 150_000;
 const MODEL_CACHE_MS = 5 * 60 * 1000;
 
