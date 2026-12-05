@@ -831,6 +831,9 @@ def main() -> int:
                         os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
                     elif not paused and managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
+                        if agent is not None:
+                            logging.error("Managed Kxko exited unexpectedly (exit code %s). Last output is in %s.", agent.poll(), AGENT_LOG_FILE)
+                            last_action = f"crashed (exit {agent.poll()})"
                         logging.warning("Managed Kxko process is not running; starting it again.")
                         agent = start_agent(mode)
             except Exception:
@@ -844,6 +847,9 @@ def main() -> int:
                 agent, mode, paused, cmd_action = handle_desktop_command(agent, mode, paused)
                 if cmd_action != "none": last_action = cmd_action
                 if args.manage_agent and not paused and managed_agent_needs_start(agent):
+                    if agent is not None:
+                        logging.error("Managed Kxko exited unexpectedly (exit code %s). Last output is in %s.", agent.poll(), AGENT_LOG_FILE)
+                        last_action = f"crashed (exit {agent.poll()})"
                     logging.warning("Managed Kxko process is not running; starting it again.")
                     agent = start_agent(mode)
                 write_desktop_status(agent, mode, paused, sync_label, last_action)
