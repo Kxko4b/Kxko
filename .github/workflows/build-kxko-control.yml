@@ -25,6 +25,32 @@ jobs:
         run: deno check supabase/functions/kxko-agent-v2/index.ts
       - name: Test strict free-model pricing policy
         run: deno test supabase/functions/kxko-agent-v2/pricing_test.ts
+      - name: Smoke-test deployed V2 gateway authentication
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.error
+          import urllib.request
+
+          url = "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-agent-v2"
+          request = urllib.request.Request(
+              url,
+              data=b"{}",
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  raise SystemExit("Gateway unexpectedly accepted an unauthenticated request.")
+          except urllib.error.HTTPError as error:
+              body = json.loads(error.read().decode("utf-8", errors="replace"))
+              if error.code != 401 or body.get("error") != "unauthorized":
+                  raise SystemExit(
+                      "Gateway auth smoke test got unexpected HTTP "
+                      + str(error.code) + ": " + str(body)
+                  )
+              print("Deployed gateway reachable; unauthenticated request correctly rejected.")
+          PY
       - name: Test continuous agent runtime
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test native tool gateway client
