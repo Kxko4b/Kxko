@@ -349,6 +349,50 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIn("conversation-entry-nine", json.dumps(payload["current_context"]["recent_phone_conversation"]))
         self.assertNotIn("history-0", serialized)
 
+
+    def test_resource_guard_pause_is_resumable_without_counting_as_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            snapshot = kxko.ResourceSnapshot(
+                cpu_percent=18.0,
+                memory_percent=99.0,
+                available_memory_mb=250,
+            )
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {}),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch.object(kxko.ResourceSnapshot, "capture", return_value=snapshot),
+                patch("kxko.SupabaseToolTransport", side_effect=AssertionError("model must not run under critical memory pressure")),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "100",
+                    "KXKO_V2_MAX_TURNS": "20",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task", "cycle_number": 222},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+
+            task_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:cycle:222",
+            ))
+            saved = journal.get(task_id)
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "paused")
+        self.assertTrue(saved["checkpoint"]["agent_session"]["reason"].startswith("resource_guard:"))
+        self.assertEqual(saved["checkpoint"]["agent_session"]["turns"], 0)
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
