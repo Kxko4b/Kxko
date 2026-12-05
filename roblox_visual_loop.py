@@ -337,16 +337,106 @@ def capture_roblox_studio(endpoint=DEFAULT_ENDPOINT):
     return data, image.size, title
 
 
-def inspect_roblox_studio(endpoint=DEFAULT_ENDPOINT, timeout=90, brief=""):
-    """Capture and critique the current Studio window with a confirmed vision model."""
+def _parse_vision_report(text):
+    report = json.loads(text)
+    if not isinstance(report, dict):
+        raise ValueError("Vision model returned a non-object report.")
+    for field in ("summary", "visible_elements", "quality_issues", "improvements"):
+        expected = str if field == "summary" else list
+        if not isinstance(report.get(field), expected):
+            raise ValueError("Vision report has invalid field: " + field)
+    confidence = report.get("confidence", "low")
+    if confidence not in ("low", "medium", "high"):
+        confidence = "low"
+    return {
+        "summary": report["summary"][:2200],
+        "visible_elements": [str(x)[:350] for x in report["visible_elements"][:24]],
+        "quality_issues": [str(x)[:350] for x in report["quality_issues"][:18]],
+        "improvements": [str(x)[:350] for x in report["improvements"][:18]],
+        "confidence": confidence,
+    }
+
+
+def _call_cloud_vision(gateway_url, agent_key, image_bytes, prompt, timeout):
+    if not gateway_url or not agent_key:
+        raise RuntimeError("Cloud vision gateway URL or KXKO_AGENT_SECRET is not configured.")
+    from PIL import Image
+    import io
+
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        image = source.convert("RGB")
+        image.thumbnail((1440, 900))
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=86, optimize=True)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+
+    if len(encoded) > 7_000_000:
+        raise ValueError("Compressed Roblox screenshot exceeds the cloud vision size limit.")
+
+    payload = {
+        "task": "roblox_vision",
+        "prompt": prompt,
+        "image": {"mime_type": "image/jpeg", "data": encoded},
+    }
+    request = urllib.request.Request(
+        gateway_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-kxko-agent-key": agent_key,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    provider = str(result.get("provider", "unknown"))
+    model = str(result.get("model", "unknown"))
+    report = _parse_vision_report(result.get("text", ""))
+    return {
+        "status": "analysed",
+        "provider": provider,
+        "model": model,
+        "cycle_id": str(result.get("cycle_id", "")),
+        "attempts": result.get("attempts", []),
+        "report": report,
+    }
+
+
+def inspect_roblox_studio(
+    endpoint=DEFAULT_ENDPOINT, timeout=90, brief="",
+    gateway_url="", agent_key="",
+):
+    """Capture Studio and use cloud vision first, with local Ollama as fallback."""
     try:
-        models = discover_vision_models(endpoint)
-        if not models:
-            return {"status": "unavailable", "reason": "No installed Ollama model advertises vision capability."}
         image_bytes, image_size, window_title = capture_roblox_studio(endpoint)
         prompt = VISION_PROMPT
         if brief:
             prompt += "\nCURRENT BUILD BRIEF (context only):\n" + str(brief)[:5000]
+
+        cloud_error = None
+        try:
+            result = _call_cloud_vision(
+                gateway_url, agent_key, image_bytes, prompt, min(timeout, 90)
+            )
+            result.update({
+                "window_title": window_title[:200],
+                "image_size": list(image_size),
+                "fallback": False,
+            })
+            return result
+        except Exception as error:
+            cloud_error = (str(error) or error.__class__.__name__)[:350]
+            print("ROBLOX CLOUD VISION unavailable; trying local Ollama:", cloud_error)
+
+        models = discover_vision_models(endpoint)
+        if not models:
+            return {
+                "status": "unavailable",
+                "reason": "Cloud vision failed (" + str(cloud_error) +
+                    "); no installed Ollama model advertises vision capability.",
+            }
+
         payload = {
             "model": models[0],
             "stream": False,
@@ -359,30 +449,20 @@ def inspect_roblox_studio(endpoint=DEFAULT_ENDPOINT, timeout=90, brief=""):
             "options": {"temperature": 0.1},
             "keep_alive": "5m",
         }
-        result = _request_json(endpoint.rstrip("/") + "/api/chat", payload, timeout=timeout)
-        report = json.loads(result.get("message", {}).get("content", ""))
-        if not isinstance(report, dict):
-            raise ValueError("Vision model returned a non-object report.")
-        for field in ("summary", "visible_elements", "quality_issues", "improvements"):
-            expected = str if field == "summary" else list
-            if not isinstance(report.get(field), expected):
-                raise ValueError("Vision report has invalid field: " + field)
-        confidence = report.get("confidence", "low")
-        if confidence not in ("low", "medium", "high"):
-            confidence = "low"
+        result = _request_json(
+            endpoint.rstrip("/") + "/api/chat", payload, timeout=timeout
+        )
+        report = _parse_vision_report(result.get("message", {}).get("content", ""))
         return {
             "status": "analysed",
+            "provider": "ollama",
             "model": models[0],
+            "cloud_fallback_reason": cloud_error,
             "other_installed_vision_models": models[1:],
             "window_title": window_title[:200],
             "image_size": list(image_size),
-            "report": {
-                "summary": report["summary"][:1600],
-                "visible_elements": [str(x)[:300] for x in report["visible_elements"][:15]],
-                "quality_issues": [str(x)[:300] for x in report["quality_issues"][:12]],
-                "improvements": [str(x)[:300] for x in report["improvements"][:12]],
-                "confidence": confidence,
-            },
+            "fallback": True,
+            "report": report,
         }
     except Exception as error:
         return {"status": "unavailable", "reason": (str(error) or error.__class__.__name__)[:500]}
