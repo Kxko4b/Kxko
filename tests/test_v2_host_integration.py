@@ -528,6 +528,84 @@ class V2HostIntegrationTests(unittest.TestCase):
             "action_hash": expected_hash,
         })
 
+
+    def test_pending_owner_approval_keeps_the_agent_paused_without_a_model_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "pending-approval-task"
+            journal.create("Continue after approval", task_id=task_id)
+            approval_hash = "pending-approval-hash"
+            transcript = [
+                {"role": "system", "content": "rules"},
+                {"role": "user", "content": "Open the local preview."},
+                {"role": "assistant", "tool_calls": [{
+                    "id": "browser-open-1",
+                    "function": {
+                        "name": "browser_open",
+                        "arguments": "{\"url\":\"http://192.168.1.20:8080\"}",
+                    },
+                }]},
+                {"role": "tool", "tool_call_id": "browser-open-1", "name": "browser_open",
+                 "content": json.dumps({
+                     "status": "approval_required",
+                     "approval_required": True,
+                     "approval_id": approval_hash,
+                 })},
+            ]
+            journal.checkpoint(
+                task_id,
+                current_step=1,
+                state={"agent_session": {
+                    "messages": transcript,
+                    "model": "provider/free-tool-model",
+                    "turns": 1,
+                    "tool_calls": 1,
+                    "status": "approval_required",
+                }},
+            )
+            journal.set_status(task_id, "paused", "owner_approval_pending")
+            with sqlite3.connect(database_path) as con:
+                con.execute(
+                    "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO agent_state(key,value) VALUES(?,?)",
+                    (
+                        "v2_approval:" + approval_hash,
+                        json.dumps({
+                            "task_id": task_id,
+                            "tool_call_id": "browser-open-1",
+                            "action_hash": approval_hash,
+                        }),
+                    ),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Open the local preview."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+            saved = TaskJournal(database_path).get(task_id)
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "paused")
+        self.assertEqual(saved["failure_signature"], "owner_approval_pending")
+        self.assertEqual(saved["checkpoint"]["agent_session"]["status"], "approval_required")
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
