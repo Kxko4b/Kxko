@@ -210,5 +210,38 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertIsNone(fallback)
 
+    def test_invalid_action_recovery_reads_script_from_verified_explorer_path(self):
+        explorer = {
+            "result": json.dumps({
+                "success": True,
+                "tree": {
+                    "path": "ServerScriptService",
+                    "class_name": "Folder",
+                    "children": [{
+                        "path": "ServerScriptService.GameController",
+                        "class_name": "Script",
+                        "children": [],
+                    }],
+                },
+            }),
+        }
+        fallback = kxko.recover_invalid_roblox_game_action(
+            {"type": "roblox_studio", "operation": "read_model"},
+            self.owner_message(),
+            [(54, "Roblox game development in existing Place1", "active")],
+            {
+                "recent_actions": [],
+                "recently_failed_actions": [],
+                "previous_roblox_explorer": explorer,
+            },
+        )
+
+        self.assertEqual(fallback["operation"], "read_script")
+        self.assertEqual(
+            json.loads(fallback["arguments"])["path"],
+            "game.ServerScriptService.GameController",
+        )
+        self.assertEqual(kxko.validate_action(fallback), None)
+
 if __name__ == "__main__":
     unittest.main()
