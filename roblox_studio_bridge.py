@@ -6,6 +6,7 @@ the plugin must poll and explicitly return each result. No eval/loadstring endpo
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -19,7 +20,7 @@ from urllib.parse import urlparse
 
 MAX_BODY = 1_000_000
 ALLOWED_OPERATIONS = {
-    "status", "explorer", "read_script", "create_instance",
+    "status", "explorer", "read_script", "create_instance", "scenery_batch",
     "write_script", "update_instance", "delete_instance", "output", "playtest",
 }
 ALLOWED_CLASSES = {
@@ -47,6 +48,86 @@ ALLOWED_CLASSES = {
     "UIListLayout", "UIGridLayout", "UIPageLayout", "UIPadding",
     "UIAspectRatioConstraint", "UIScale", "UICorner", "UIStroke", "UIGradient",
 }
+
+SCENERY_MATERIALS = {
+    "Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks",
+    "Slate", "Brick", "Glass", "Mud", "Sand",
+}
+SCENERY_SHAPES = {"Block", "Ball", "Cylinder"}
+SCENERY_PROPERTIES = {
+    "Anchored", "CanCollide", "CastShadow", "Material", "Color",
+    "Shape", "Position", "Size", "Orientation",
+}
+
+
+def validate_scenery_batch_arguments(arguments):
+    """Validate a bounded, geometry-only scenery batch before it reaches Studio."""
+    if not isinstance(arguments, dict) or set(arguments) != {"name", "parent_path", "groups"}:
+        raise ValueError("scenery_batch requires only name, parent_path and groups.")
+    if arguments["name"] != "Kxko_Scenery" or arguments["parent_path"] != "game.Workspace":
+        raise ValueError("scenery_batch is restricted to the Kxko_Scenery model under game.Workspace.")
+    groups = arguments["groups"]
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 40:
+        raise ValueError("scenery_batch requires between 1 and 40 geometry groups.")
+    total_parts = 0
+    seen_groups = set()
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {"name", "parts"}:
+            raise ValueError("Each scenery group must contain only name and parts.")
+        name = group["name"]
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,80}", name):
+            raise ValueError("Scenery group names must be simple identifiers.")
+        if name in seen_groups:
+            raise ValueError("Scenery group names must be unique within a batch.")
+        seen_groups.add(name)
+        parts = group["parts"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 250:
+            raise ValueError("Each scenery group must contain 1 to 250 parts.")
+        total_parts += len(parts)
+        for part in parts:
+            if not isinstance(part, dict) or set(part) != {"name", "properties"}:
+                raise ValueError("Each scenery part must contain only name and properties.")
+            part_name = part["name"]
+            if not isinstance(part_name, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,80}", part_name):
+                raise ValueError("Scenery part names must be simple identifiers.")
+            properties = part["properties"]
+            if not isinstance(properties, dict) or set(properties) - SCENERY_PROPERTIES:
+                raise ValueError("Scenery part contains unsupported properties.")
+            required = {"Anchored", "CanCollide", "Material", "Color", "Shape", "Position", "Size"}
+            if not required.issubset(properties):
+                raise ValueError("Scenery part is missing required geometry/material properties.")
+            if properties["Anchored"] is not True or not isinstance(properties["CanCollide"], bool):
+                raise ValueError("Scenery parts must be anchored and have an explicit collision setting.")
+            if properties["Material"] not in SCENERY_MATERIALS:
+                raise ValueError("Scenery material is not allowlisted.")
+            if properties["Shape"] not in SCENERY_SHAPES:
+                raise ValueError("Scenery shape is not allowlisted.")
+            color = properties["Color"]
+            if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+                raise ValueError("Scenery colours must be six-digit hexadecimal strings.")
+            for field, positive in (("Position", False), ("Size", True)):
+                values = properties[field]
+                if not isinstance(values, list) or len(values) != 3:
+                    raise ValueError(field + " must be a three-number array.")
+                for value in values:
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError(field + " values must be finite numbers.")
+                    if not math.isfinite(float(value)) or abs(float(value)) > 2000:
+                        raise ValueError(field + " value is outside the scenery bounds.")
+                    if positive and (float(value) <= 0 or float(value) > 250):
+                        raise ValueError("Scenery part sizes must be positive and no larger than 250 studs.")
+            orientation = properties.get("Orientation", [0, 0, 0])
+            if not isinstance(orientation, list) or len(orientation) != 3 or any(
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value)) or abs(float(value)) > 360
+                for value in orientation
+            ):
+                raise ValueError("Orientation must contain three finite angles between -360 and 360.")
+    if total_parts > 350:
+        raise ValueError("A scenery batch cannot create more than 350 parts.")
+    return total_parts
+
+
 ALLOWED_PROPERTIES = {
     "Name", "Anchored", "CanCollide", "Transparency", "Material",
     "Size", "Position", "Color", "Orientation", "Shape",
@@ -209,6 +290,8 @@ class RobloxStudioBridge:
             raise ValueError("Roblox Studio arguments must be a JSON object.")
         if len(_json_bytes(arguments)) > MAX_BODY:
             raise ValueError("Roblox Studio request is too large.")
+        if operation == "scenery_batch":
+            validate_scenery_batch_arguments(arguments)
         if operation == "create_instance":
             # Models and older tool schemas may spell the required class field
             # differently. Normalize only explicit class-name aliases; never
