@@ -6093,7 +6093,47 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 }
             if action_result_failed(parsed):
                 return {"verified": False, "reason": "The last tool group contains an unsuccessful operation."}
-        return {"verified": True, "reason": "Every operation in the final tool-call group returned successfully."}
+        # The task ledger is not complete until its durable owner goal or
+        # active project task has actually been marked complete by a tool call.
+        if isinstance(active_goal, (list, tuple)) and active_goal:
+            with database_connection() as con:
+                row = con.execute(
+                    "SELECT status FROM goals WHERE id=?",
+                    (active_goal[0],),
+                ).fetchone()
+            if not row or row[0] != "completed":
+                return {
+                    "verified": False,
+                    "reason": (
+                        "The active owner goal is still open. Continue making progress, "
+                        "or use complete_goal only after its completion criteria are met."
+                    ),
+                }
+        else:
+            project_focus = next(
+                (
+                    item for item in context.get("active_project_focus", [])
+                    if isinstance(item, dict) and isinstance(item.get("task"), dict)
+                ),
+                None,
+            )
+            if project_focus:
+                task_id = project_focus["task"].get("id")
+                with database_connection() as con:
+                    row = con.execute(
+                        "SELECT status FROM project_tasks WHERE id=?",
+                        (task_id,),
+                    ).fetchone()
+                if not row or row[0] != "completed":
+                    return {
+                        "verified": False,
+                        "reason": (
+                            "The current persistent project task is still open. "
+                            "Finish and verify its work, then update that exact project task to completed."
+                        ),
+                    }
+
+        return {"verified": True, "reason": "Tool results and the durable owner/project task state are verified."}
 
     def resource_check():
         snapshot = ResourceSnapshot.capture()
