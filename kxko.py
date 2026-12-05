@@ -6629,9 +6629,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "completed" if result.status == "completed" else "paused",
         result.reason,
     )
-    # A diagnosis consumed inside this session must not leak into a later,
-    # unrelated autonomous cycle and mask its failure.
-    if result.status in {"completed", "approval_required", "cancelled"}:
     if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
         with database_connection() as con:
             con.execute(
