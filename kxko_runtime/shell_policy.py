@@ -62,7 +62,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         r"\\\\",
         r"%userprofile%|%appdata%|%localappdata%",
         r"\$env:(?:userprofile|appdata|localappdata|home)",
-        r"(?:^|[\\s/\\\\])\.\.(?:[\\s/\\\\]|$)",
+        r"(?:^|[\s/\\])\.\.(?:[\s/\\]|$)",
     )
     if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in external_path_markers):
         return "The command references a path outside the checked working directory."
