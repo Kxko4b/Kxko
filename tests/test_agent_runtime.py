@@ -561,12 +561,17 @@ class ContinuousAgentTests(unittest.TestCase):
         ]
         for index in range(18):
             call_id = "first-" + str(index)
+            result = (
+                "ORIGINAL_INSPECTION_RESULT: discovered the exact existing railcar cab and preserved its dimensions."
+                if index == 0 else
+                json.dumps({"success": True})
+            )
             messages.extend([
                 {"role": "assistant", "tool_calls": [{
                     "id": call_id,
                     "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
                 }]},
-                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True})},
+                {"role": "tool", "tool_call_id": call_id, "content": result},
             ])
         first = agent._compact_messages(messages)
         self.assertIn("Build the complete railway", first[2]["content"])
@@ -586,6 +591,7 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertIn("Build the complete railway", second[2]["content"])
         self.assertEqual(second[0]["content"], "Permanent system rules.")
         self.assertTrue(second[1]["content"].startswith("COMPACTED TASK HISTORY:"))
+        self.assertIn("ORIGINAL_INSPECTION_RESULT", second[1]["content"])
         self.assertNotIn("COMPACTED TASK HISTORY:", second[2]["content"])
 
     def test_latest_large_tool_observation_is_summarized_when_over_context(self):
