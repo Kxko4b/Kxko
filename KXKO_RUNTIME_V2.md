@@ -1,4 +1,4 @@
-# Kxko Runtime v2 — API-led agent runtime
+# Kxko V2 — API-led agent runtime
 
 ## Target behaviour
 
@@ -47,6 +47,22 @@ Keep focused safeguards for actions with materially higher consequences, such as
 When a tool fails, report the actual cause (for example: app not installed, OS permission denied, admin elevation required, API unavailable, timeout, or missing connector). Do not use vague blanket messages such as "action not allowed" as a substitute for diagnosing the failure. Where possible, offer and attempt a safe, supported alternative.
 
 This broad-access design does not mean bypassing operating-system protections, defeating security controls, misusing credentials, or silently performing high-impact actions. Kxko should use the access legitimately available to the user and make consequential boundaries explicit.
+
+## Windows privilege model
+
+Kxko V2 should have broad practical access to the applications, files, browsers, developer tools and operating-system functions available to the signed-in user. The product name "Kxko V2" refers to this new agent system in this repository; it is not a dependency on or import of the separate repository named `V2`.
+
+Do not run the entire AI agent permanently with an unrestricted administrator token as the default. Keep the main interactive agent at the normal user level so browser content, downloaded files, plugins and model-generated tool arguments do not automatically inherit system-wide administrator power.
+
+Provide an optional, narrowly scoped elevated execution broker for operations that genuinely require administrator rights. It should:
+- Be able to perform legitimate system-level tasks when the user has authorized them and Windows grants the required rights.
+- Support installing/updating ordinary software, managing eligible services and processes, and changing system-wide settings when permitted.
+- Validate each requested operation, record what it did, and return structured results to the same hosted-model task session.
+- Avoid repeatedly prompting for ordinary low-risk actions covered by the user's configured policy.
+- Require focused approval for destructive or security-sensitive changes, such as deleting important data, changing account/security controls, or making irreversible system changes.
+- Explain real technical blockers (UAC credentials, device policy, missing admin membership, protected OS resource, unavailable API) and offer a legitimate alternative where possible.
+
+Administrator rights increase what Kxko can change, but do not grant literally unlimited access. Windows still has separate boundaries such as UAC consent, protected processes/resources, other users' credentials, application sandboxes, device-management policy and unavailable integrations. Never disable platform protections or claim those boundaries no longer exist merely to make an action appear successful.
 
 ## Model responsibilities and local responsibilities
 
