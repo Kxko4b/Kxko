@@ -126,7 +126,27 @@ async function resolveModels(
 
   const paidAllowed = (Deno.env.get("KXKO_AGENT_ALLOW_PAID") ?? "false").trim() === "true";
   if (!paidAllowed) {
-    throw new Error("Paid models are disabled unless KXKO_AGENT_ALLOW_PAID is explicitly enabled.");
+    // A configured fast/reasoning model may be paid even though paid usage is
+    // disabled. Do not spend or fail the task: fall back to live, strictly-free
+    // tool-capable models ranked for the same capability profile.
+    const freeFallbacks = rankModelsForProfile(
+      models.filter((item) =>
+        item.id !== selected &&
+        isStrictlyFree(item.pricing) &&
+        (item.context_length ?? 0) >= 32_000
+      ),
+      profile,
+    );
+    if (freeFallbacks.length) {
+      console.log(
+        "[KXKO_V2] paid model disabled; using free capability fallback",
+        JSON.stringify({ profile, rejected_model: selected, fallbacks: freeFallbacks.slice(0, 3).map((item) => item.id) }),
+      );
+      return freeFallbacks.slice(0, 3).map((item) => item.id);
+    }
+    throw new Error(
+      "Paid models are disabled and no strictly-free tool-capable fallback is currently available.",
+    );
   }
   return [selected];
 }
