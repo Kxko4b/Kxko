@@ -39,7 +39,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         return "The shell command is unusually long and needs review."
 
     # Chaining, redirection and dynamic evaluation defeat simple command checks.
-    if any(token in command for token in (";", "&&", "||", "|", ">", "<", "`", "$(")):
+    if any(token in command for token in (";", "&&", "||", "&", "|", ">", "<", "`", "$(", "\\n", "\\r")):
         return "The command uses chaining, redirection or dynamic evaluation."
 
     risky = (
@@ -62,7 +62,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         r"\\\\",
         r"%userprofile%|%appdata%|%localappdata%",
         r"\$env:(?:userprofile|appdata|localappdata|home)",
-        r"(?:^|[\\s\\/])\.\.(?:[\\s\\/]|$)",
+        r"(?:^|[\\s/\\\\])\.\.(?:[\\s/\\\\]|$)",
     )
     if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in external_path_markers):
         return "The command references a path outside the checked working directory."
