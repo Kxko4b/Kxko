@@ -206,6 +206,7 @@ class ContinuousToolAgent:
             "tool_calls": tool_calls,
             "status": status,
             "reason": reason,
+            "failure_counts": dict(self._failure_counts),
             "updated_at": time.time(),
         })
 
@@ -320,6 +321,9 @@ class ContinuousToolAgent:
         task_id: str | None = None,
         resume_messages: list[dict[str, Any]] | None = None,
         model: str | None = None,
+        resume_turns: int = 0,
+        resume_tool_calls: int = 0,
+        resume_failure_counts: Mapping[str, int] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
         messages = list(resume_messages or [
@@ -328,9 +332,21 @@ class ContinuousToolAgent:
         ])
         if not messages:
             raise ValueError("An agent session needs an initial conversation.")
-        turns = 0
-        tool_calls_total = 0
-        last_content = ""
+        turns = max(0, int(resume_turns))
+        tool_calls_total = max(0, int(resume_tool_calls))
+        self._failure_counts = {
+            str(signature): max(0, int(count))
+            for signature, count in (resume_failure_counts or {}).items()
+            if isinstance(signature, str) and isinstance(count, int) and not isinstance(count, bool)
+        }
+        last_content = next(
+            (
+                str(message.get("content") or "")
+                for message in reversed(messages)
+                if message.get("role") == "assistant"
+            ),
+            "",
+        )
         tools = [spec.as_api_tool() for spec in self.tool_specs.values()]
 
         while True:
