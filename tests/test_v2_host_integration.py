@@ -304,6 +304,51 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(saved["goal"], "Test Project: Implement feature — Build and verify the feature.")
         self.assertEqual(task_status, "completed")
 
+
+    def test_initial_task_context_is_bounded_and_keeps_live_evidence(self):
+        context = {
+            "instruction": "Original instruction",
+            "cycle_number": 12,
+            "current_time": {"local": "2026-12-05", "zone": "Europe/Berlin"},
+            "phone_messages": [{"message_id": "m1", "type": "message", "text": "Build the train."}],
+            "recent_phone_conversation": [
+                {"speaker": "owner", "time": str(index), "text": "conversation-" + str(index) * 200}
+                for index in range(10)
+            ],
+            "pending_owner_approvals": [
+                {"id": "approval-1", "status": "pending", "summary": "Approval summary", "reason": "Owner check"}
+            ],
+            "active_and_previous_goals": [
+                {"id": 8, "description": "Build the train", "status": "active"}
+            ],
+            "projects": [{"name": "Train", "description": "A test project."}],
+            "active_project_focus": [{"project_id": 2, "task": {"id": 41, "title": "Build the cab"}}],
+            "workspace": ["file-" + str(index) for index in range(3000)],
+            "recent_history": ["history-" + str(index) for index in range(2000)],
+            "previous_roblox_explorer": "LIVE EXPLORER EVIDENCE " + ("Explorer item " * 2000),
+            "previous_roblox_script_read": "ROBLOX SOURCE EVIDENCE " + ("local value = 1\\n" * 3000),
+            "previous_roblox_action": {"operation": "read_script", "path": "game.Workspace.Train"},
+        }
+        owner_messages = [
+            ("m1", "conversation-1", "message", "Build the requested train."),
+            ("m2", "conversation-1", "message", "Keep the cab from the existing model."),
+        ]
+        payload = kxko._v2_build_task_payload(
+            context,
+            owner_messages,
+            "Build the requested train, preserving its existing cab.",
+            "Train development",
+        )
+        serialized = json.dumps(payload, ensure_ascii=False)
+        self.assertLessEqual(len(serialized), 65000)
+        self.assertIn("Build the requested train", payload["owner_instruction"])
+        self.assertIn("Keep the cab", payload["owner_messages"][-1]["text"])
+        self.assertIn("LIVE EXPLORER EVIDENCE", payload["current_context"]["previous_roblox_explorer"])
+        self.assertIn("ROBLOX SOURCE EVIDENCE", payload["current_context"]["previous_roblox_script_read"])
+        self.assertIn("approval-1", json.dumps(payload["current_context"]))
+        self.assertIn("conversation-9", json.dumps(payload["current_context"]["recent_phone_conversation"]))
+        self.assertNotIn("history-0", serialized)
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
