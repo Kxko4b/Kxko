@@ -62,6 +62,7 @@ class ContinuousToolAgent:
         should_stop: Callable[[], bool] | None = None,
         resource_check: Callable[[], Any] | None = None,
         verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
+        is_tool_failure: Callable[[Any], bool] | None = None,
         max_parallel_tools: int = 4,
         max_tool_calls: int = 5000,
         max_turns: int = 2048,
@@ -77,6 +78,7 @@ class ContinuousToolAgent:
         self.should_stop = should_stop or (lambda: False)
         self.resource_check = resource_check
         self.verify_completion = verify_completion
+        self.is_tool_failure = is_tool_failure or self._is_failure
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
         self.max_tool_calls = max(1, int(max_tool_calls))
         self.max_turns = max(1, int(max_turns))
@@ -84,6 +86,7 @@ class ContinuousToolAgent:
         self.repeat_failure_limit = max(1, int(repeat_failure_limit))
         self.result_char_limit = max(1000, int(result_char_limit))
         self._failure_counts: dict[str, int] = {}
+        self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
 
     @staticmethod
@@ -220,9 +223,15 @@ class ContinuousToolAgent:
                     "error_type": "tool_exception",
                 }
 
-        if self._is_failure(result) and self.escalate_problem is not None:
+        try:
+            failed = bool(self.is_tool_failure(result))
+        except Exception:
+            failed = self._is_failure(result)
+        if failed and self.escalate_problem is not None:
             signature = self._failure_signature(call["name"], call["arguments"], result)
-            self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+            with self._failure_lock:
+                self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+                occurrence = self._failure_counts[signature]
             try:
                 diagnosis = self.escalate_problem({
                     "kind": "tool_failure",
@@ -230,7 +239,7 @@ class ContinuousToolAgent:
                     "arguments": call["arguments"],
                     "result": result,
                     "failure_signature": signature,
-                    "occurrence": self._failure_counts[signature],
+                    "occurrence": occurrence,
                 })
                 if isinstance(result, Mapping):
                     result = dict(result)
@@ -430,11 +439,12 @@ class ContinuousToolAgent:
                 )
 
             # Stop a model that keeps issuing the exact same failed tool call.
-            repeated = [
-                (signature, count)
-                for signature, count in self._failure_counts.items()
-                if count >= self.repeat_failure_limit
-            ]
+            with self._failure_lock:
+                repeated = [
+                    (signature, count)
+                    for signature, count in self._failure_counts.items()
+                    if count >= self.repeat_failure_limit
+                ]
             if repeated:
                 reason = "repeated_identical_tool_failure"
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
