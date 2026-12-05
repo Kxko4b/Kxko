@@ -466,7 +466,7 @@ def tool_specs_from_action_fields(
         fields = sorted(set(raw_fields))
         properties: dict[str, Any] = {}
         for field in fields:
-            if field in {"id", "task_id", "project_db_id", "x", "y"}:
+            if field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
                 properties[field] = {"type": "integer"}
             elif field in {"objects", "tasks"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
