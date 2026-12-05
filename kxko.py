@@ -5214,22 +5214,39 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 if "source" in arguments and arguments["source"] != source:
                     raise ValueError("Conflicting script source values were supplied.")
                 arguments["source"] = source
-        result = ROBLOX_BRIDGE.execute(
-            action["operation"], arguments,
-            timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
-        )
-        # Every successful game-building/editing operation enters the visual QA
-        # loop. The observer only reports; the next reasoning cycle decides how
-        # to improve the scene, so screenshots never directly execute actions.
-        if result.get("success") is True and action["operation"] in {
-            "create_instance", "update_instance", "delete_instance", "write_script",
-        }:
+        visual_qa_allowed = roblox_visual_qa_enabled()
+        try:
+            result = ROBLOX_BRIDGE.execute(
+                action["operation"], arguments,
+                timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
+            )
+        except Exception as error:
+            if action["operation"] == "scenery_batch":
+                block_roblox_scenery_focus(error)
+            raise
+
+        if action["operation"] == "scenery_batch":
+            if result.get("success") is True:
+                complete_roblox_scenery_focus(result)
+                print(
+                    "ROBLOX SCENERY BUILD SUCCEEDED:",
+                    result.get("created_groups", 0), "groups,",
+                    result.get("created_parts", 0), "parts; built-in textured materials used."
+                )
+            else:
+                block_roblox_scenery_focus(result.get("error", "Scenery batch did not succeed."))
+        # This owner subtask explicitly disables image-based inspection. For
+        # all other tasks, retain the established visual QA loop.
+        if (
+            visual_qa_allowed
+            and result.get("success") is True
+            and action["operation"] in {
+                "create_instance", "update_instance", "delete_instance", "write_script",
+            }
+        ):
             print("ROBLOX VISUAL QA: capturing the existing Studio window...")
             visual = inspect_roblox_studio(
                 endpoint=CONFIG.get("endpoint", "http://127.0.0.1:11434"),
-                # Cloud vision uses the existing Gemini and Cohere credentials
-                # behind the authenticated Supabase gateway; local Ollama remains
-                # the fallback if both cloud providers are unavailable.
                 gateway_url=CONFIG.get("ai_fallback", {}).get("openrouter_assist_url", ""),
                 agent_key=os.environ.get("KXKO_AGENT_SECRET", "").strip(),
                 timeout=240,
