@@ -178,6 +178,132 @@ class V2HostIntegrationTests(unittest.TestCase):
         resume.assert_called_once()
         self.assertEqual(resume.call_args.args[0], action_hash)
 
+
+    def test_project_task_uses_stable_identity_and_must_be_marked_complete(self):
+        requests = []
+        def fake_transport(messages, tools, model):
+            requests.append(len(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "I will inspect the project state.",
+                        "tool_calls": [{
+                            "id": "inspect-1",
+                            "type": "function",
+                            "function": {"name": "inspect_project", "arguments": "{}"},
+                        }],
+                    },
+                }
+            if len(requests) == 2:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "The project task is complete and verified.",
+                        "tool_calls": [{
+                            "id": "complete-1",
+                            "type": "function",
+                            "function": {
+                                "name": "update_project_task",
+                                "arguments": json.dumps({
+                                    "task_id": 41,
+                                    "status": "completed",
+                                    "result": "Implemented and verified the requested feature.",
+                                }),
+                            },
+                        }],
+                    },
+                }
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "complete-1")
+            return {
+                "model": "test/free-agent",
+                "message": {"role": "assistant", "content": "The task is finished."},
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with sqlite3.connect(database_path) as con:
+                con.execute(
+                    "CREATE TABLE project_tasks (id INTEGER PRIMARY KEY, status TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO project_tasks(id,status) VALUES (41,'in_progress')"
+                )
+            journal = TaskJournal(database_path)
+
+            def execute(action, budget=None):
+                if action["type"] == "update_project_task":
+                    with sqlite3.connect(database_path) as con:
+                        con.execute(
+                            "UPDATE project_tasks SET status=? WHERE id=?",
+                            (action["status"], action["task_id"]),
+                        )
+                    return {"success": True, "task_id": action["task_id"]}
+                return {"success": True, "inspection": "project state is healthy"}
+
+            context = {
+                "instruction": "Complete the current project task.",
+                "cycle_number": 99,
+                "active_project_focus": [{
+                    "project_id": 2,
+                    "project_name": "Test Project",
+                    "project_description": "A test project.",
+                    "completion_criteria": "Feature implemented and verified.",
+                    "task": {
+                        "id": 41,
+                        "title": "Implement feature",
+                        "description": "Build and verify the feature.",
+                        "status": "in_progress",
+                    },
+                    "all_tasks_finished": False,
+                }],
+            }
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {
+                    "inspect_project": set(),
+                    "update_project_task": {"task_id", "status", "result"},
+                }),
+                patch.object(kxko, "validate_action"),
+                patch.object(kxko, "execute_action", side_effect=execute),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "100",
+                    "KXKO_V2_MAX_TURNS": "20",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    context,
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+
+            expected_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:project-task:2:41",
+            ))
+            saved = journal.get(expected_id)
+            with sqlite3.connect(database_path) as con:
+                task_status = con.execute(
+                    "SELECT status FROM project_tasks WHERE id=41"
+                ).fetchone()[0]
+
+        self.assertTrue(result)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(saved["goal"], "Test Project: Implement feature — Build and verify the feature.")
+        self.assertEqual(task_status, "completed")
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
