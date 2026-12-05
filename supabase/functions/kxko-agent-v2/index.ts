@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { isStrictlyFree } from "./pricing.ts";
+import { isStrictlyFree, rankModelsForProfile } from "./pricing.ts";
 
 const MAX_MESSAGES = 256;
 const MAX_TOOLS = 160;
@@ -9,6 +9,7 @@ const MODEL_CACHE_MS = 5 * 60 * 1000;
 
 type ModelRecord = {
   id: string;
+  name?: string;
   pricing?: Record<string, string | number | null>;
   supported_parameters?: string[];
   context_length?: number;
@@ -64,6 +65,7 @@ async function freeToolModels(apiKey: string): Promise<ModelRecord[]> {
     )
     .map((model: any) => ({
       id: String(model.id),
+      name: typeof model.name === "string" ? model.name : String(model.id),
       pricing: model.pricing,
       supported_parameters: model.supported_parameters,
       context_length: Number(model.context_length ?? 0),
@@ -72,7 +74,11 @@ async function freeToolModels(apiKey: string): Promise<ModelRecord[]> {
   return models;
 }
 
-async function resolveModels(requested: string | undefined, apiKey: string): Promise<string[]> {
+async function resolveModels(
+  requested: string | undefined,
+  apiKey: string,
+  profile: string,
+): Promise<string[]> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
   const models = await freeToolModels(apiKey);
@@ -84,9 +90,10 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
       (item.context_length ?? 0) >= 32_000
     );
     const preferred = preferredId ? free.find((item) => item.id === preferredId) : undefined;
+    const rankedFree = rankModelsForProfile(free, profile);
     const ordered = [
       ...(preferred ? [preferred] : []),
-      ...free.filter((item) => item.id !== preferred?.id),
+      ...rankedFree.filter((item) => item.id !== preferred?.id),
     ];
     if (!ordered.length) {
       throw new Error("No currently available free model advertises native tool calls and at least 32k context.");
@@ -106,10 +113,13 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
   if (isFree) {
     // When a pinned free model becomes unavailable mid-task, try other live
     // free tool-capable models before returning an error to the Windows host.
-    const fallbacks = models.filter((item) =>
-      item.id !== selected &&
-      isStrictlyFree(item.pricing) &&
-      (item.context_length ?? 0) >= 32_000
+    const fallbacks = rankModelsForProfile(
+      models.filter((item) =>
+        item.id !== selected &&
+        isStrictlyFree(item.pricing) &&
+        (item.context_length ?? 0) >= 32_000
+      ),
+      profile,
     );
     return [selected, ...fallbacks.map((item) => item.id)].slice(0, 3);
   }
@@ -180,7 +190,11 @@ Deno.serve(async (request: Request) => {
 
   let models: string[];
   try {
-    models = await resolveModels(typeof body.model === "string" ? body.model : undefined, apiKey);
+    models = await resolveModels(
+      typeof body.model === "string" ? body.model : undefined,
+      apiKey,
+      typeof body.profile === "string" ? body.profile : "fast",
+    );
   } catch (error) {
     return json(400, { error: safeDetail(error, apiKey) });
   }
