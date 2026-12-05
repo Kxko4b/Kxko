@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
-from roblox_studio_bridge import RobloxStudioBridge
+from roblox_studio_bridge import RobloxStudioBridge, validate_scenery_batch_arguments
 
 
 class RobloxStudioBridgeTests(unittest.TestCase):
@@ -84,6 +84,45 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue(kxko.action_result_failed(failed))
         self.assertFalse(kxko.action_result_failed(succeeded))
 
+    def test_scenery_batch_is_bounded_geometry_only_and_uses_textured_materials(self):
+        action = kxko.roblox_scenery_batch_action()
+        kxko.validate_action(action)
+        arguments = json.loads(action["arguments"])
+        total = validate_scenery_batch_arguments(arguments)
+        self.assertEqual(action["operation"], "scenery_batch")
+        self.assertEqual(arguments["parent_path"], "game.Workspace")
+        self.assertGreater(total, 200)
+        self.assertLessEqual(total, 350)
+        materials = {
+            part["properties"]["Material"]
+            for group in arguments["groups"]
+            for part in group["parts"]
+        }
+        self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
+        self.assertNotIn("Source", json.dumps(arguments))
+
+    def test_scenery_batch_rejects_non_workspace_parent_and_unsafe_material(self):
+        arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
+        invalid_parent = dict(arguments, parent_path="game.ServerScriptService")
+        with self.assertRaisesRegex(ValueError, "restricted to the Kxko_Scenery model"):
+            validate_scenery_batch_arguments(invalid_parent)
+        invalid_material = json.loads(json.dumps(arguments))
+        invalid_material["groups"][0]["parts"][0]["properties"]["Material"] = "Neon"
+        with self.assertRaisesRegex(ValueError, "material is not allowlisted"):
+            validate_scenery_batch_arguments(invalid_material)
+
+    def test_scenery_batch_is_dispatched_through_authenticated_plugin_queue(self):
+        arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
+        def complete(command, timeout=2):
+            self.assertEqual(command["operation"], "scenery_batch")
+            self.assertEqual(command["arguments"]["name"], "Kxko_Scenery")
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "created_groups": 23, "created_parts": 300}
+            pending["event"].set()
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            result = self.bridge.execute("scenery_batch", arguments)
+        self.assertTrue(result["success"])
+        self.assertGreater(result["created_parts"], 200)
     def test_invalid_operation_is_rejected(self):
         with self.assertRaises(ValueError):
             self.bridge.execute("execute_code", {})
