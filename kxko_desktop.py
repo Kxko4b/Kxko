@@ -425,9 +425,35 @@ class App:
             pass
         self.root.after(650, self.tail)
 
+_CONTROL_MUTEX_HANDLE = None
+
+
+def acquire_control_center_instance():
+    """Prevent multiple Control Center windows in the same Windows logon session."""
+    global _CONTROL_MUTEX_HANDLE
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_mutex = kernel32.CreateMutexW
+    create_mutex.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    create_mutex.restype = wintypes.HANDLE
+    handle = create_mutex(None, True, "Local\\KxkoControlCenter")
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:
+        kernel32.CloseHandle(handle)
+        return False
+    _CONTROL_MUTEX_HANDLE = handle
+    return True
+
+
 if __name__ == "__main__":
     if os.name != "nt":
         raise SystemExit("Windows only")
+    if not acquire_control_center_instance():
+        messagebox.showinfo("Kxko Control Center", "The Control Center is already running.")
+        raise SystemExit(0)
     window = tk.Tk()
     App(window)
     window.mainloop()
