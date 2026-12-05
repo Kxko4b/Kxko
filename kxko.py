@@ -2109,7 +2109,7 @@ def roblox_scenery_focus_from_message(messages, goals=None):
     if not roblox_scope:
         return None
     disable_vision = bool(re.search(
-        r"\\b(?:do not|don't|dont|should not|shouldn't|without|no)\\b.{0,50}\\b(?:vision|visual qa|screenshot|image model|vision model)s?\\b",
+        r"\b(?:do not|don't|dont|should not|shouldn't|without|no)\b.{0,50}\b(?:vision|visual qa|screenshot|image model|vision model)s?\b",
         text,
     ))
     return {
