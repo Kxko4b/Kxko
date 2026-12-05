@@ -146,6 +146,34 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.status, "paused")
         self.assertEqual(result.reason, "model_finish_reason_content_filter")
 
+
+    def test_missing_native_tool_call_id_is_escalated_and_never_dispatched(self):
+        escalations = []
+        calls = 0
+        def transport(messages, tools, model):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {
+                    "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "tool_calls": [{
+                        "function": {"name": "read", "arguments": "{}"},
+                    }]},
+                }
+            self.assertIn("NVIDIA diagnosis", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "Recovered."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda *args: self.fail("A tool call without an ID must never execute."),
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return a valid tool-call ID."},
+        )
+        result = agent.run(system_prompt="s", task="read")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(calls, 2)
+
     def test_same_conversation_continues_until_final_answer(self):
         requests = []
         executed = []
