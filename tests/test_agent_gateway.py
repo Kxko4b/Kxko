@@ -32,6 +32,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                 url="https://example.invalid/agent",
                 agent_secret="test-secret",
                 model="openrouter/free",
+                profile="engineering",
             )
             result = client(
                 [{"role": "user", "content": "build"}],
@@ -46,6 +47,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(sent["tools"][0]["function"]["name"], "build")
         self.assertEqual(sent["model"], "qwen/model:free")
         self.assertTrue(sent["parallel_tool_calls"])
+        self.assertEqual(sent["profile"], "engineering")
 
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
