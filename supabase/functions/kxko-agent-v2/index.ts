@@ -1,0 +1,231 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+const MAX_MESSAGES = 240;
+const MAX_TOOLS = 160;
+const MAX_BODY_BYTES = 3_000_000;
+const REQUEST_TIMEOUT_MS = 150_000;
+const MODEL_CACHE_MS = 5 * 60 * 1000;
+
+type ModelRecord = {
+  id: string;
+  pricing?: { prompt?: string; completion?: string };
+  supported_parameters?: string[];
+  context_length?: number;
+};
+
+let modelCache: { expiresAt: number; models: ModelRecord[] } | null = null;
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function safeDetail(value: unknown, secret: string): string {
+  let detail = value instanceof Error ? value.message : String(value ?? "Unknown error");
+  if (secret) detail = detail.split(secret).join("[redacted]");
+  return detail.slice(0, 4000);
+}
+
+async function freeToolModels(apiKey: string): Promise<ModelRecord[]> {
+  if (modelCache && modelCache.expiresAt > Date.now()) return modelCache.models;
+  const response = await fetch(
+    "https://openrouter.ai/api/v1/models?supported_parameters=tools&sort=throughput-high-to-low",
+    {
+      headers: { Authorization: "Bearer " + apiKey },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok) {
+    throw new Error("OpenRouter tool-model catalogue returned HTTP " + response.status);
+  }
+  const payload = await response.json();
+  const models = (payload?.data ?? [])
+    .filter((model: any) =>
+      typeof model?.id === "string" &&
+      Array.isArray(model?.supported_parameters) &&
+      model.supported_parameters.includes("tools") &&
+      Array.isArray(model?.architecture?.output_modalities) &&
+      model.architecture.output_modalities.includes("text") &&
+      model?.pricing?.prompt !== undefined &&
+      model?.pricing?.completion !== undefined
+    )
+    .map((model: any) => ({
+      id: String(model.id),
+      pricing: model.pricing,
+      supported_parameters: model.supported_parameters,
+      context_length: Number(model.context_length ?? 0),
+    })) as ModelRecord[];
+  modelCache = { expiresAt: Date.now() + MODEL_CACHE_MS, models };
+  return models;
+}
+
+function numericPrice(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : Number.POSITIVE_INFINITY;
+}
+
+async function resolveModel(requested: string | undefined, apiKey: string): Promise<string> {
+  const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
+  const selected = (requested || configured || "openrouter/free").trim();
+  if (selected === "openrouter/free") return selected;
+
+  const models = await freeToolModels(apiKey);
+  const record = models.find((item) => item.id === selected);
+  if (!record) throw new Error("Requested model is not listed as supporting native tool calls.");
+  const paidAllowed = (Deno.env.get("KXKO_AGENT_ALLOW_PAID") ?? "false").trim() === "true";
+  if (
+    !paidAllowed &&
+    (numericPrice(record.pricing?.prompt) > 0 || numericPrice(record.pricing?.completion) > 0)
+  ) {
+    throw new Error("Paid models are disabled unless KXKO_AGENT_ALLOW_PAID is explicitly enabled.");
+  }
+  return selected;
+}
+
+function validMessages(value: unknown): value is Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_MESSAGES) return false;
+  return value.every((item) =>
+    item !== null &&
+    typeof item === "object" &&
+    !Array.isArray(item) &&
+    typeof item.role === "string" &&
+    ["system", "user", "assistant", "tool"].includes(item.role)
+  );
+}
+
+function validTools(value: unknown): value is Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length > MAX_TOOLS) return false;
+  return value.every((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const fn = (item as any).function;
+    return item.type === "function" &&
+      fn && typeof fn === "object" &&
+      typeof fn.name === "string" &&
+      fn.parameters && typeof fn.parameters === "object";
+  });
+}
+
+Deno.serve(async (request: Request) => {
+  if (request.method !== "POST") return json(405, { error: "POST only" });
+
+  const agentSecret = Deno.env.get("KXKO_AGENT_SECRET") ?? "";
+  const supplied = request.headers.get("x-kxko-agent-key") ?? "";
+  if (!agentSecret || !constantTimeEqual(supplied, agentSecret)) {
+    return json(401, { error: "unauthorized" });
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > MAX_BODY_BYTES) return json(413, { error: "request body too large" });
+
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return json(400, { error: "invalid JSON body" });
+  }
+
+  if (!validMessages(body?.messages)) {
+    return json(400, { error: "messages must be a non-empty supported chat transcript" });
+  }
+  if (!validTools(body?.tools)) {
+    return json(400, { error: "tools must be a list of function tool definitions" });
+  }
+
+  const serializedLength = new TextEncoder().encode(JSON.stringify(body)).length;
+  if (serializedLength > MAX_BODY_BYTES) {
+    return json(413, { error: "request body too large", bytes: serializedLength });
+  }
+
+  const apiKey = Deno.env.get("OPENROUTER_API_KEY") ?? "";
+  if (!apiKey) return json(503, { error: "OpenRouter API credential is not configured" });
+
+  let model: string;
+  try {
+    model = await resolveModel(typeof body.model === "string" ? body.model : undefined, apiKey);
+  } catch (error) {
+    return json(400, { error: safeDetail(error, apiKey) });
+  }
+
+  const payload: Record<string, unknown> = {
+    model,
+    messages: body.messages,
+    stream: false,
+    temperature: 0.2,
+    max_tokens: Math.max(256, Math.min(32_000, Number(Deno.env.get("KXKO_AGENT_MAX_TOKENS") ?? 12000))),
+  };
+  if (body.tools.length > 0) {
+    payload.tools = body.tools;
+    payload.tool_choice = "auto";
+    payload.parallel_tool_calls = body.parallel_tool_calls !== false;
+  }
+
+  try {
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + apiKey,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://kxko4b.github.io",
+        "X-Title": "Kxko V2",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    const raw = await response.text();
+    let result: any;
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      return json(502, {
+        error: "OpenRouter returned invalid JSON",
+        status: response.status,
+        detail: raw.slice(0, 1000),
+      });
+    }
+
+    if (!response.ok) {
+      return json(response.status, {
+        error: result?.error?.message ?? result?.message ?? "OpenRouter request failed",
+        status: response.status,
+        provider: "openrouter",
+        model,
+      });
+    }
+
+    const choice = result?.choices?.[0];
+    const message = choice?.message;
+    if (!message || typeof message !== "object") {
+      return json(502, {
+        error: "OpenRouter returned no assistant message",
+        model: result?.model ?? model,
+      });
+    }
+
+    return json(200, {
+      message,
+      model: result.model ?? model,
+      finish_reason: choice.finish_reason ?? null,
+      usage: result.usage ?? null,
+      provider: "openrouter",
+    });
+  } catch (error) {
+    return json(502, {
+      error: "OpenRouter transport failed: " + safeDetail(error, apiKey),
+      provider: "openrouter",
+      model,
+    });
+  }
+});
