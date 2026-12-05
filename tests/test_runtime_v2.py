@@ -64,6 +64,13 @@ class ResourcePolicyTests(unittest.TestCase):
         self.assertEqual(plan.max_parallel_tasks, 1)
         self.assertFalse(plan.allow_large_local_model)
 
+
+    def test_missing_resource_telemetry_defaults_to_serial_execution(self):
+        plan = ResourcePolicy().plan(ResourceSnapshot())
+        self.assertEqual(plan.max_parallel_tasks, 1)
+        self.assertFalse(plan.allow_large_local_model)
+        self.assertIn("telemetry unavailable", plan.reason)
+
     def test_available_resources_allow_bounded_parallelism(self):
         plan = ResourcePolicy(max_parallel_tasks=4).plan(ResourceSnapshot(cpu_percent=25, memory_percent=40, available_memory_mb=12000))
         self.assertEqual(plan.max_parallel_tasks, 4)
