@@ -23,14 +23,17 @@ result. A diagnosis is never counted as a fix by itself. A failed repair is
 escalated again.
 
 The session engine is intentionally transport- and executor-agnostic. The
-Windows host integration is wired behind `KXKO_V2_AGENT_ENABLED=true` and
-binds the session engine to the existing action registry and its preflight
-checks. The deployed Supabase Edge Function `kxko-agent-v2` is active at
-version 5; it uses the existing server-side `KXKO_AGENT_SECRET` and
+Windows host integration runs by default when `KXKO_AGENT_SECRET` is present;
+setting `KXKO_V2_AGENT_ENABLED=false` is the emergency rollback switch. It
+binds the session engine to the existing action registry and its host
+preflight/approval checks. The deployed Supabase Edge Function
+`kxko-agent-v2` uses the existing server-side `KXKO_AGENT_SECRET` and
 `OPENROUTER_API_KEY` configuration. Capability profiles rank live free
 tool-capable models differently for fast, engineering and research tasks.
-The Windows feature flag remains off until the authenticated live host and
-approval flow have been validated.
+Task routing uses the persistent goal and current owner instruction together,
+not only scheduler boilerplate. Legacy saved NVIDIA task-model pins are
+migrated to the current hosted tool-capable route; NVIDIA remains available
+through its dedicated incident-recovery path.
 
 ## Restart and approval recovery
 
@@ -53,11 +56,38 @@ was checkpointed.
 
 The existing action registry is exposed as native function tools. In addition
 to application, browser, filesystem, Blender and Roblox integrations, the
-Windows host now has a `run_shell` action for PowerShell, CMD and Python.
+Windows host has a `run_shell` action for PowerShell, CMD and Python.
 It returns exit code, stdout, stderr, working directory, duration and timeout
 state so the model can respond to real process results. Commands run under the
 current Windows account; administrator-only operations require a future
 scoped elevation broker.
+
+## Extensible capability catalogue
+
+The continuous agent has a host-owned `CapabilityRegistry`, rather than a
+fixed 33-tool catalogue. Existing validated action tools are registered in
+that catalogue, and trusted integrations can register additional namespaced
+capabilities with their own JSON argument schemas and handlers.
+
+The model receives two meta-tools:
+- `discover_capabilities` searches the full registry by query and category,
+  returning exact names, descriptions and parameter schemas.
+- `invoke_capability` invokes a discovered capability by exact name. The
+  registry validates arguments before the host handler runs.
+
+The direct tool list remains available for common operations. The dynamic
+catalogue currently also exposes desktop foreground-app inspection, focusing
+an already-running app, Roblox Studio bridge health, and phone-connection
+status. Desktop screenshot sharing is exposed as a direct private-artifact
+action and retains its sensitive-window and stop-flag checks.
+
+This is extensibility, not unrestricted reflection: capability names map only
+to handlers explicitly registered by trusted host code. The model cannot
+import arbitrary Python modules or call arbitrary functions. Registered
+action capabilities continue through the existing action validation,
+workspace boundaries, and owner-approval checks. The Edge Function's
+160-entry direct-tool validation limit is not a 33-capability ceiling; the
+on-demand registry is invoked through the two meta-tools.
 
 ## Staging status
 
