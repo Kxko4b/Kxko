@@ -5938,7 +5938,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     parallel_safe = {
         "read_file", "list_files", "list_external_files", "list_applications",
         "get_active_window", "observe_desktop", "browser_search",
-        "list_blender_projects", "inspect_blender_file",
+        "list_blender_projects",
     }
     approval_state = {}
 
@@ -6120,7 +6120,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         result_char_limit=16000,
         max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
         max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
-        max_elapsed_seconds=max(60, min(28800, budget.check_time())),
+        max_elapsed_seconds=max(1, min(28800, budget.check_time())),
     )
 
     saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
