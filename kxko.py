@@ -6330,7 +6330,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         )
 
     agent = ContinuousToolAgent(
-        transport=SupabaseToolTransport(model=selected_model),
+        transport=SupabaseToolTransport(model=selected_model, profile=profile),
         tools=adapter.tools,
         execute_tool=adapter.execute,
         escalate_problem=lambda problem: AI.escalate_problem(problem),
