@@ -466,13 +466,14 @@ class ContinuousToolAgent:
                 if resource_state is False or (
                     isinstance(resource_state, Mapping) and resource_state.get("allow_work") is False
                 ):
-                    reason = (
-                        resource_state.get("reason", "resource_guard")
-                        if isinstance(resource_state, Mapping) else "resource_guard"
+                    detail = (
+                        resource_state.get("reason", "resource pressure; task will resume when resources recover")
+                        if isinstance(resource_state, Mapping) else "resource pressure"
                     )
+                    reason = "resource_guard: " + str(detail)[:500]
                     self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
-                                     tool_calls=tool_calls_total, status="paused", reason=str(reason))
-                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, str(reason))
+                                     tool_calls=tool_calls_total, status="paused", reason=reason)
+                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 if isinstance(resource_state, Mapping):
                     try:
                         dynamic_parallel_limit = max(
