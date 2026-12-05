@@ -44,7 +44,7 @@ class AIDecisionBudgetTests(unittest.TestCase):
         self.assertEqual(request_json.call_count, 1)
         payload = request_json.call_args.args[1]
         timeout = request_json.call_args.args[3]
-        self.assertEqual(payload["options"]["num_predict"], 256)
+        self.assertEqual(payload["options"]["num_predict"], 1024)
         self.assertEqual(payload["options"]["num_ctx"], 8192)
         self.assertFalse(payload["think"])
         self.assertLessEqual(timeout, 60)

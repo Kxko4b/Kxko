@@ -54,7 +54,10 @@ def provider_order_for(
     if profile == "evaluation":
         preferred = local_decision
     elif profile == "engineering":
-        preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering
+        # Keep a compact decision model after the coder specialist. Under
+        # critical RAM pressure the resource policy removes ollama_coder,
+        # leaving this small model as the final local decision fallback.
+        preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering + ["ollama_decision"]
     elif profile == "research":
         preferred = reasoning_hosted + ["openrouter_assist"] + local_decision
     elif profile == "owner_decision":

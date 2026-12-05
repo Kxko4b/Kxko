@@ -174,6 +174,67 @@ class RobloxActionPipelineTests(unittest.TestCase):
         self.assertTrue(kxko.is_read_only_action({"type": "read_file", "path": "notes.txt"}))
 
 
+    def test_write_script_requires_complete_source_before_bridge_dispatch(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "write_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.SignalController"}),
+        }
+        with self.assertRaisesRegex(ValueError, "write_script requires arguments.source"):
+            kxko.validate_action(action)
+
+    def test_malformed_write_is_recovered_to_next_untried_existing_script(self):
+        messages = [("owner", "conversation", "message", "Continue Roblox game development in existing Place1.")]
+        goals = [(1, "Roblox game development in existing Place1", "active")]
+        tree = {
+            "success": True,
+            "tree": {
+                "path": "game",
+                "class_name": "DataModel",
+                "children": [{
+                    "path": "game.ServerScriptService",
+                    "class_name": "Folder",
+                    "children": [
+                        {"path": "game.ServerScriptService.SignalA", "class_name": "Script", "children": []},
+                        {"path": "game.ServerScriptService.SignalB", "class_name": "Script", "children": []},
+                        {"path": "game.ServerScriptService.SignalC", "class_name": "Script", "children": []},
+                    ],
+                }],
+            },
+        }
+        action_a = {
+            "type": "roblox_studio", "operation": "read_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.SignalA"}, separators=(",", ":")),
+        }
+        action_b = {
+            "type": "roblox_studio", "operation": "read_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.SignalB"}, separators=(",", ":")),
+        }
+        context = {
+            "previous_roblox_explorer": {"result": json.dumps(tree)},
+            "recent_actions": [json.dumps(action_a, sort_keys=True, ensure_ascii=False)],
+            "recently_failed_actions": [kxko.action_failure_signature(action_b)],
+        }
+        malformed = {"type": "roblox_studio", "operation": "write_script"}
+        recovered = kxko.recover_invalid_roblox_game_action(malformed, messages, goals, context)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered["operation"], "read_script")
+        self.assertEqual(
+            json.loads(recovered["arguments"])["path"],
+            "game.ServerScriptService.SignalC",
+        )
+        self.assertTrue(kxko.is_forced_roblox_recovery_action(recovered, True))
+
+    def test_forced_roblox_recovery_is_read_only_only(self):
+        mutation = {
+            "type": "roblox_studio",
+            "operation": "write_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.Signal", "source": "return"}),
+        }
+        self.assertFalse(kxko.is_forced_roblox_recovery_action(mutation, True))
+        self.assertFalse(kxko.is_forced_roblox_recovery_action({
+            "type": "roblox_studio", "operation": "explorer", "arguments": "{}"
+        }, False))
     def test_actual_bridge_failure_remains_a_failure(self):
         action = {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"}
         result = json.dumps({

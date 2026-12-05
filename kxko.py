@@ -327,9 +327,6 @@ def browser_settings(config=None):
 CONFIG = load_config()
 PHONE = PhoneBridge()
 STOP_EVENT = threading.Event()
-# Set by successful NVIDIA incident diagnosis. The scheduler uses it to resume
-# the affected owner task immediately instead of entering generic cooldown.
-NVIDIA_RECOVERY_AVAILABLE = False
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
 LAST_KXKO_APP_NAME = None
 CURRENT_WORK_APP_NAME = None
@@ -2180,11 +2177,10 @@ def roblox_game_development_action(messages, goals=None, context=None):
 
 
 def recover_invalid_roblox_game_action(action, messages, goals=None, context=None):
-    """Replace a malformed Roblox model call with a safe live-place inspection.
+    """Replace a malformed Roblox model call with an untried, read-only Studio inspection.
 
-    This is only for the active Place1 game-development goal. The recovery path
-    never attempts to repair or execute the malformed request; it selects an
-    untried read-only Explorer or script inspection from the existing fallback.
+    This is only for the active Place1 game-development goal. The malformed model
+    request is discarded; recovery never executes its requested mutation.
     """
     if not isinstance(action, dict) or action.get("type") != "roblox_studio":
         return None
@@ -2203,6 +2199,16 @@ def recover_invalid_roblox_game_action(action, messages, goals=None, context=Non
     except (ValueError, TypeError):
         return None
     return fallback
+
+
+def is_forced_roblox_recovery_action(action, recovered_from_malformed_model_output):
+    """Allow only the deterministic read-only replacement past duplicate guards."""
+    return bool(
+        recovered_from_malformed_model_output
+        and isinstance(action, dict)
+        and action.get("type") == "roblox_studio"
+        and action.get("operation") in {"explorer", "read_script"}
+    )
 
 
 def action_failure_signature(action):
@@ -2470,6 +2476,9 @@ class AIProvider:
         # One failed gateway request can represent several exhausted upstream
         # credentials. Avoid hammering the same gateway on every cycle.
         self.gateway_cooldown_until = 0.0
+        # Avoid requesting the same NVIDIA provider-exhaustion diagnosis on
+        # every fast scheduler retry while upstream credentials remain capped.
+        self.provider_exhaustion_escalation_cooldown_until = 0.0
         self.complex_task_provider_order = fallback.get(
             "complex_task_provider_order", ["openrouter_assist", "ollama"]
         )
@@ -2480,6 +2489,11 @@ class AIProvider:
             if field == "action":
                 properties[field] = {
                     "type": "object",
+                    "description": (
+                        "Return a complete supported action with every required field. "
+                        "For roblox_studio include operation and arguments. For write_script, "
+                        "arguments must contain the exact game-relative path and complete source text."
+                    ),
                     "properties": {"type": {"type": "string"}},
                     "required": ["type"],
                     "additionalProperties": True
@@ -2546,6 +2560,12 @@ class AIProvider:
             action = parsed["action"]
             if not isinstance(action, dict) or not action or not isinstance(action.get("type"), str):
                 raise ValueError("Action must be a non-empty object with a string type.")
+            # Reject incomplete tool requests at the provider boundary. A
+            # malformed action is a model-output failure, not a tool failure;
+            # generate_json can then try the next provider before execution.
+            action = coerce_model_action(action)
+            validate_action(action)
+            parsed["action"] = action
         if "usefulness" in required_fields and parsed["usefulness"] not in ("low", "medium", "high"):
             raise ValueError("Invalid evaluation usefulness.")
         return parsed
@@ -2647,10 +2667,14 @@ class AIProvider:
             set(required_fields) >= {"goal", "summary", "action"}
             or set(required_fields) >= {"assessment", "usefulness", "next_direction"}
         )
-        # Structured decision calls get one inference only. Retrying the same
-        # multi-second prompt locally caused 30-120 second stalls and repeated actions.
+        # One bounded inference per structured decision avoids repeated slow
+        # local attempts. Tool decisions need more than 256 tokens to express
+        # a complete action, particularly a script edit with source text.
         attempt_limit = 1 if structured_decision else 2
-        output_limit = min(self.max_tokens, 256 if structured_decision else self.max_tokens)
+        output_limit = min(
+            self.max_tokens,
+            1024 if "action" in required_fields else 384
+        )
         for attempt in range(attempt_limit):
             timeout = self._timeout(budget, "ollama")
             payload = {
@@ -2865,15 +2889,13 @@ class AIProvider:
             "Do not change the owner's task, claim to have executed a repair, or "
             "suggest bypassing host permission checks."
         )
-        diagnosis = self._call_openrouter_assist(
+        return self._call_openrouter_assist(
             system,
             failure,
             budget,
             ("root_cause", "diagnosis", "repair", "verification"),
             task="problem_escalation",
         )
-        globals()["NVIDIA_RECOVERY_AVAILABLE"] = True
-        return diagnosis
 
     def generate_json(self, system, user, budget=None, required_fields=()):
         handlers = {
@@ -2966,6 +2988,7 @@ class AIProvider:
             started = time.monotonic()
             try:
                 parsed = handler(system, user, budget, required_fields)
+                self.provider_exhaustion_escalation_cooldown_until = 0.0
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 record_ai_api_activity(stage, provider, selected_model, "succeeded", {
                     "elapsed_ms": elapsed_ms
@@ -3080,27 +3103,42 @@ class AIProvider:
                 print("AI PROVIDER FAILED:", provider, safe_error)
         message = "All configured AI providers failed. " + " | ".join(failures)
         remember("model_error", message)
-        # Model-provider exhaustion is itself an incident. Ask NVIDIA for a
-        # diagnosis through the dedicated API#6 route, never as ordinary planning.
-        try:
-            diagnosis = self.escalate_problem({
+        # Provider exhaustion is an incident, but repeating the same diagnosis
+        # every scheduler cycle does not repair it. Diagnose once, then let the
+        # scheduler back off while ordinary provider fallbacks remain available.
+        escalation_now = time.monotonic()
+        if escalation_now < self.provider_exhaustion_escalation_cooldown_until:
+            remaining = max(1, int(self.provider_exhaustion_escalation_cooldown_until - escalation_now))
+            note = "NVIDIA repeat diagnosis suppressed for " + str(remaining) + "s"
+            print("NVIDIA ESCALATION COOLDOWN:", note)
+            remember("nvidia_recovery_skipped", {
                 "kind": "ai_provider_exhaustion",
-                "requested_profile": profile,
-                "required_fields": list(required_fields),
-                "provider_failures": failures,
-                "task_excerpt": redact_sensitive(user)[:5000],
-            })
-            remember("nvidia_recovery", {
-                "kind": "ai_provider_exhaustion",
-                "diagnosis": diagnosis,
+                "remaining_seconds": remaining,
                 "created_at": now(),
             })
-            print("NVIDIA RECOVERY DIAGNOSIS:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
-            message += " | NVIDIA diagnosis: " + redact_sensitive(diagnosis)[:3000]
-        except Exception as nvidia_error:
-            safe_nvidia_error = redact_sensitive(str(nvidia_error))[:500]
-            remember("nvidia_recovery_failed", safe_nvidia_error)
-            print("NVIDIA ESCALATION FAILED:", safe_nvidia_error)
+            message += " | " + note
+        else:
+            try:
+                diagnosis = self.escalate_problem({
+                    "kind": "ai_provider_exhaustion",
+                    "requested_profile": profile,
+                    "required_fields": list(required_fields),
+                    "provider_failures": failures,
+                    "task_excerpt": redact_sensitive(user)[:5000],
+                })
+                self.provider_exhaustion_escalation_cooldown_until = time.monotonic() + 600
+                remember("nvidia_recovery", {
+                    "kind": "ai_provider_exhaustion",
+                    "diagnosis": diagnosis,
+                    "created_at": now(),
+                })
+                print("NVIDIA RECOVERY DIAGNOSIS:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
+                message += " | NVIDIA diagnosis: " + redact_sensitive(diagnosis)[:3000]
+            except Exception as nvidia_error:
+                self.provider_exhaustion_escalation_cooldown_until = time.monotonic() + 120
+                safe_nvidia_error = redact_sensitive(str(nvidia_error))[:500]
+                remember("nvidia_recovery_failed", safe_nvidia_error)
+                print("NVIDIA ESCALATION FAILED:", safe_nvidia_error)
         raise ValueError(message)
 
 AI = AIProvider(CONFIG)
@@ -4612,7 +4650,8 @@ def validate_action(action):
                 raise ValueError("Roblox Studio arguments must contain valid JSON.") from error
             if not isinstance(decoded_arguments, dict):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
-            if action.get("operation") == "create_instance":
+            operation = action.get("operation")
+            if operation == "create_instance":
                 properties = decoded_arguments.get("properties")
                 if isinstance(properties, dict) and "Source" in properties:
                     source = properties.pop("Source")
@@ -4620,6 +4659,33 @@ def validate_action(action):
                         raise ValueError("Conflicting script source values were supplied.")
                     decoded_arguments["source"] = source
                     action[field] = json.dumps(decoded_arguments, ensure_ascii=False)
+
+            if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
+                target_path = decoded_arguments.get("path")
+                if not isinstance(target_path, str) or not target_path.strip():
+                    raise ValueError(
+                        operation + " requires arguments.path as an exact game-relative Explorer path."
+                    )
+
+            if operation == "write_script":
+                source = decoded_arguments.get("source")
+                if not isinstance(source, str):
+                    properties = decoded_arguments.get("properties")
+                    if isinstance(properties, dict) and isinstance(properties.get("Source"), str):
+                        source = properties["Source"]
+                    elif isinstance(decoded_arguments.get("Source"), str):
+                        source = decoded_arguments["Source"]
+                if not isinstance(source, str) or not source.strip():
+                    raise ValueError(
+                        "write_script requires arguments.source to contain the complete script text as a string."
+                    )
+                if len(source.encode("utf-8")) > 50000:
+                    raise ValueError("Script source must be no larger than 50 KB.")
+
+            if operation == "update_instance":
+                properties = decoded_arguments.get("properties", {})
+                if not isinstance(properties, dict) or not properties:
+                    raise ValueError("update_instance requires a non-empty arguments.properties object.")
             continue
         if not isinstance(value, str):
             raise ValueError("Field '" + field + "' must be a string.")
@@ -6078,7 +6144,6 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
 
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
-    global NVIDIA_RECOVERY_AVAILABLE
     if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() not in {"1", "true", "yes", "on"}:
         return None
 
@@ -6564,10 +6629,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "completed" if result.status == "completed" else "paused",
         result.reason,
     )
-    # A diagnosis consumed inside this session must not leak into a later,
-    # unrelated autonomous cycle and mask its failure.
-    if result.status in {"completed", "approval_required", "cancelled"}:
-        NVIDIA_RECOVERY_AVAILABLE = False
     if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
         with database_connection() as con:
             con.execute(
@@ -6696,7 +6757,6 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
                     "task_id": task_id,
                     "recent_messages": messages[-8:],
                 })
-                globals()["NVIDIA_RECOVERY_AVAILABLE"] = True
                 remember("nvidia_recovery", {
                     "kind": "approved_operation_failure",
                     "task_id": task_id,
@@ -6777,7 +6837,6 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
 
 
 def autonomous_cycle(run_deadline=None):
-    global NVIDIA_RECOVERY_AVAILABLE
     budget = ExecutionBudget(execution_limits(), run_deadline)
     cycle_start = time.perf_counter()
     DESKTOP_BUDGET["used"] = 0
@@ -7501,7 +7560,6 @@ def autonomous_cycle(run_deadline=None):
                     "created_at": now(),
                 })
                 print("NVIDIA V2 HOST RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
-                NVIDIA_RECOVERY_AVAILABLE = True
             except Exception as nvidia_error:
                 print("NVIDIA V2 HOST ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
             return False
@@ -7540,6 +7598,7 @@ def autonomous_cycle(run_deadline=None):
         action_attempt_limit = min(action_attempt_limit, 2)
         print("ROBLOX DECISION ATTEMPT LIMIT:", action_attempt_limit)
     for attempt in range(action_attempt_limit):
+        recovered_malformed_roblox_action = False
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
@@ -7571,6 +7630,12 @@ def autonomous_cycle(run_deadline=None):
             deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals, context)
             if deterministic_fallback is not None:
                 decision = deterministic_fallback
+                # A deterministic Roblox Explorer/script read is an intentional
+                # one-shot recovery. Preserve that fact so the failed-action
+                # guard cannot block the fallback chosen for this exact incident.
+                recovered_malformed_roblox_action = is_forced_roblox_recovery_action(
+                    decision.get("action"), True
+                )
                 print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision.get("summary", "Continue the active owner task using the deterministic fallback."))
             else:
                 if phone_messages:
@@ -7642,6 +7707,7 @@ def autonomous_cycle(run_deadline=None):
             )
             if recovery_action is not None:
                 action = recovery_action
+                recovered_malformed_roblox_action = True
                 decision["action"] = recovery_action
                 decision["summary"] = (
                     "Recovered from an invalid Roblox Studio request by inspecting the existing Place1 "
@@ -7696,7 +7762,9 @@ def autonomous_cycle(run_deadline=None):
         # unverified script request with the required live Explorer recovery.
         # That recovery must be allowed through duplicate-action filtering
         # when an earlier Explorer result was not recoverable from event history.
-        roblox_explorer_recovery_forced = False
+        roblox_explorer_recovery_forced = is_forced_roblox_recovery_action(
+            action, recovered_malformed_roblox_action
+        )
         script_recovery_required = (
             roblox_game_scope
             and any(marker in latest_eval_text for marker in (
@@ -8947,7 +9015,6 @@ def continue_active_task_batch(run_deadline=None, max_steps=3):
 # ---------------- MAIN ----------------
 
 def main():
-    global NVIDIA_RECOVERY_AVAILABLE
     parser = argparse.ArgumentParser()
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--cycles", type=int, default=0)
@@ -9081,11 +9148,6 @@ def main():
                     print("NVIDIA CYCLE RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
                 except Exception as nvidia_error:
                     print("NVIDIA CYCLE ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
-
-            if not succeeded and NVIDIA_RECOVERY_AVAILABLE and not STOP_EVENT.is_set():
-                NVIDIA_RECOVERY_AVAILABLE = False
-                succeeded = True
-                print("NVIDIA RECOVERY: returning the same owner task to the primary agent immediately.")
 
             if STOP_EVENT.is_set():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
