@@ -6031,6 +6031,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "completed" if result.status == "completed" else "paused",
         result.reason,
     )
+    if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
+        with database_connection() as con:
+            con.execute(
+                "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
+                (now(), active_goal[0]),
+            )
     remember("v2_agent_session", {
         "task_id": runtime_task_id,
         "status": result.status,
@@ -6091,7 +6097,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     pass
         if result.content and phone_enabled():
             conversation_id = str(owner_task_messages[-1][1]) if len(owner_task_messages[-1]) > 1 else str(uuid.uuid4())
-            message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-reply:" + runtime_task_id))
+            message_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-v2-reply:" + runtime_task_id + ":" + result.status + ":" + str(result.turns) + ":" + str(time.time_ns()),
+            ))
             queue_phone_command(
                 "message",
                 {
