@@ -135,25 +135,40 @@ class ContinuousToolAgent:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _extract_message(response: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
+    def _extract_message(response: Mapping[str, Any]) -> tuple[dict[str, Any], str | None, str | None]:
         if not isinstance(response, Mapping):
             raise TypeError("Model transport must return an object.")
 
         model = response.get("model")
         message = response.get("message")
         if isinstance(message, Mapping):
-            return dict(message), str(model) if model else None
+            finish_reason = response.get("finish_reason")
+            return (
+                dict(message),
+                str(model) if model else None,
+                str(finish_reason) if finish_reason is not None else None,
+            )
 
         choices = response.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
             choice = choices[0]
             message = choice.get("message")
             if isinstance(message, Mapping):
-                return dict(message), str(model) if model else None
+                finish_reason = choice.get("finish_reason")
+                return (
+                    dict(message),
+                    str(model) if model else None,
+                    str(finish_reason) if finish_reason is not None else None,
+                )
 
         # A compact adapter may return the assistant message directly.
         if response.get("role") == "assistant":
-            return dict(response), str(model) if model else None
+            finish_reason = response.get("finish_reason")
+            return (
+                dict(response),
+                str(model) if model else None,
+                str(finish_reason) if finish_reason is not None else None,
+            )
         raise ValueError("Model response did not contain an assistant message.")
 
     @staticmethod
@@ -431,7 +446,7 @@ class ContinuousToolAgent:
             try:
                 messages = self._compact_messages(messages)
                 response = self.transport(messages, tools, model)
-                assistant, returned_model = self._extract_message(response)
+                assistant, returned_model, finish_reason = self._extract_message(response)
                 model = returned_model or model
             except Exception as error:
                 failure = {
@@ -460,7 +475,7 @@ class ContinuousToolAgent:
                     # Give the configured transport one further chance with the diagnostic.
                     try:
                         response = self.transport(messages, tools, model)
-                        assistant, returned_model = self._extract_message(response)
+                        assistant, returned_model, finish_reason = self._extract_message(response)
                         model = returned_model or model
                     except Exception as retry_error:
                         reason = "model_transport_failed_after_nvidia_escalation: " + str(retry_error)[:500]
@@ -477,6 +492,10 @@ class ContinuousToolAgent:
             last_content = str(assistant.get("content") or "")
             try:
                 calls = self._tool_calls(assistant)
+                if finish_reason == "tool_calls" and not calls:
+                    raise ValueError("The provider declared tool_calls but returned no native tool calls.")
+                if finish_reason == "function_call" and not calls:
+                    raise ValueError("The provider returned a legacy function_call instead of the native tools schema.")
             except Exception as error:
                 # A malformed native function call is a model-output failure,
                 # not a reason to crash the Windows host. Preserve the assistant
@@ -537,6 +556,32 @@ class ContinuousToolAgent:
 
             messages.append(assistant)
             if not calls:
+                if finish_reason == "length":
+                    reason = "model_output_truncated"
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "Your previous response reached the model output-token limit before the turn ended. "
+                            "Continue from the partial response, use tools to carry out any remaining work, "
+                            "and do not report the task complete until the full outcome is verified."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="active", reason=reason,
+                    )
+                    continue
+
+                if finish_reason in {"content_filter", "error"}:
+                    reason = "model_finish_reason_" + str(finish_reason)
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="paused", reason=reason,
+                    )
+                    return AgentResult(
+                        "paused", last_content, model, turns, tool_calls_total, messages, reason
+                    )
+
                 if self.verify_completion is not None:
                     try:
                         verification = self.verify_completion(messages, last_content)
