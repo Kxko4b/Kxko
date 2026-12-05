@@ -3002,20 +3002,14 @@ def roblox_game_mode_active():
         return True
 
 
-def safe_path(relative, approved_path=None):
-    if not isinstance(relative, str) or not relative.strip():
-        raise ValueError("A non-empty workspace-relative path is required.")
-
-    expanded = os.path.expandvars(relative)
-    candidate = normalize_workspace_path(expanded)
+def reject_retired_v2_path(raw_path):
+    """Permanently deny every operation targeting the retired workspace repo."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return
+    candidate = normalize_workspace_path(os.path.expandvars(raw_path))
     workspace = WORKSPACE.resolve()
     lexical_target = candidate if candidate.is_absolute() else workspace / candidate
     target = lexical_target.resolve()
-
-    # V2 is a retired project. This is a permanent code-level deny rule, not
-    # a prompt preference: block reads, writes, edits and listings even when
-    # Roblox task mode is inactive. Check both the lexical and resolved path
-    # so a symlink cannot be used to bypass the restriction.
     for checked_path in (lexical_target, target):
         try:
             relative = checked_path.relative_to(workspace)
@@ -3027,6 +3021,18 @@ def safe_path(relative, approved_path=None):
                 "Access to the retired repos/V2 project is permanently blocked. "
                 "Do not inspect, create, edit, list, restore, or recreate it."
             )
+
+
+def safe_path(relative, approved_path=None):
+    if not isinstance(relative, str) or not relative.strip():
+        raise ValueError("A non-empty workspace-relative path is required.")
+
+    expanded = os.path.expandvars(relative)
+    candidate = normalize_workspace_path(expanded)
+    workspace = WORKSPACE.resolve()
+    lexical_target = candidate if candidate.is_absolute() else workspace / candidate
+    reject_retired_v2_path(str(lexical_target))
+    target = lexical_target.resolve()
 
     # During active Roblox game development, repository checkouts remain out
     # of scope; development must use the existing Place1 Studio bridge.
@@ -4302,6 +4308,12 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             raise ValueError("Malformed internal screenshot request.")
     else:
         validate_action(action)
+
+    # Enforce the retired-project boundary before dispatching any tool, not
+    # only ordinary read/write actions. Blender and future path-based tools
+    # must not be able to bypass safe_path().
+    if isinstance(action, dict) and isinstance(action.get("path"), str):
+        reject_retired_v2_path(action["path"])
 
     if kind == "roblox_studio":
         try:
