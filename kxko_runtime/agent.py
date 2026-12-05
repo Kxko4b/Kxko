@@ -65,9 +65,9 @@ class ContinuousToolAgent:
         is_tool_failure: Callable[[Any], bool] | None = None,
         before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
         max_parallel_tools: int = 4,
-        max_tool_calls: int = 5000,
-        max_turns: int = 2048,
-        max_elapsed_seconds: float = 8 * 60 * 60,
+        max_tool_calls: int | None = None,
+        max_turns: int | None = None,
+        max_elapsed_seconds: float | None = None,
         repeat_failure_limit: int = 3,
         result_char_limit: int = 30000,
         max_conversation_messages: int = 180,
@@ -85,9 +85,9 @@ class ContinuousToolAgent:
         self.is_tool_failure = is_tool_failure or self._is_failure
         self.before_tool_execute = before_tool_execute
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
-        self.max_tool_calls = max(1, int(max_tool_calls))
-        self.max_turns = max(1, int(max_turns))
-        self.max_elapsed_seconds = max(1.0, float(max_elapsed_seconds))
+        self.max_tool_calls = None if max_tool_calls is None else max(1, int(max_tool_calls))
+        self.max_turns = None if max_turns is None else max(1, int(max_turns))
+        self.max_elapsed_seconds = None if max_elapsed_seconds is None else max(1.0, float(max_elapsed_seconds))
         self.repeat_failure_limit = max(1, int(repeat_failure_limit))
         self.result_char_limit = max(1000, int(result_char_limit))
         self.max_conversation_messages = max(20, int(max_conversation_messages))
@@ -607,7 +607,7 @@ class ContinuousToolAgent:
                                  tool_calls=tool_calls_total, status="cancelled", reason=reason)
                 return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
 
-            if time.monotonic() - started >= self.max_elapsed_seconds:
+            if self.max_elapsed_seconds is not None and time.monotonic() - started >= self.max_elapsed_seconds:
                 reason = "emergency_elapsed_time_limit"
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="paused", reason=reason)
@@ -635,7 +635,7 @@ class ContinuousToolAgent:
                     except (TypeError, ValueError):
                         dynamic_parallel_limit = self.max_parallel_tools
 
-            if turns >= self.max_turns:
+            if self.max_turns is not None and turns >= self.max_turns:
                 reason = "emergency_model_turn_limit"
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="paused", reason=reason)
@@ -806,7 +806,7 @@ class ContinuousToolAgent:
                                  tool_calls=tool_calls_total, status="completed")
                 return AgentResult("completed", last_content, model, turns, tool_calls_total, messages)
 
-            if tool_calls_total + len(calls) > self.max_tool_calls:
+            if self.max_tool_calls is not None and tool_calls_total + len(calls) > self.max_tool_calls:
                 reason = "emergency_tool_call_limit"
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="paused", reason=reason)
