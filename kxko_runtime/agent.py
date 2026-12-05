@@ -71,6 +71,7 @@ class ContinuousToolAgent:
         result_char_limit: int = 30000,
         max_conversation_messages: int = 180,
         keep_recent_messages: int = 120,
+        max_conversation_chars: int = 160000,
     ):
         self.transport = transport
         self.tool_specs = {tool.name: tool for tool in tools}
@@ -89,6 +90,7 @@ class ContinuousToolAgent:
         self.result_char_limit = max(1000, int(result_char_limit))
         self.max_conversation_messages = max(20, int(max_conversation_messages))
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
+        self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -211,15 +213,34 @@ class ContinuousToolAgent:
         })
 
     def _compact_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keep the original instruction and recent tool turns, summarising older work."""
-        if len(messages) <= self.max_conversation_messages:
+        """Keep the original instruction and complete recent tool turns within a size budget."""
+        def encoded_size(items: list[dict[str, Any]]) -> int:
+            return sum(len(json.dumps(item, ensure_ascii=False, default=str)) + 1 for item in items)
+
+        if (
+            len(messages) <= self.max_conversation_messages
+            and encoded_size(messages) <= self.max_conversation_chars
+        ):
             return messages
 
         initial = messages[:2]
         cutoff = max(2, len(messages) - self.keep_recent_messages)
-        # Never leave an orphaned tool result at the start of the retained tail.
+        # Retained history must start at a turn boundary, never with an orphaned tool result.
         while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
             cutoff += 1
+
+        # Prefer discarding complete older turns over sending a prompt that is
+        # likely to overflow the selected model's context window.
+        size_probe = initial + [{"role": "system", "content": ""}] + messages[cutoff:]
+        while cutoff < len(messages) - 1 and (
+            len(size_probe) > self.max_conversation_messages
+            or encoded_size(size_probe) > self.max_conversation_chars
+        ):
+            cutoff += 1
+            while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
+                cutoff += 1
+            size_probe = initial + [{"role": "system", "content": ""}] + messages[cutoff:]
+
         discarded = messages[2:cutoff]
         tool_results = {
             str(item.get("tool_call_id")): str(item.get("content", ""))
@@ -230,8 +251,7 @@ class ContinuousToolAgent:
         for item in discarded:
             if item.get("role") != "assistant":
                 continue
-            calls = item.get("tool_calls") or []
-            for call in calls:
+            for call in item.get("tool_calls") or []:
                 if not isinstance(call, Mapping):
                     continue
                 function = call.get("function")
@@ -260,6 +280,33 @@ class ContinuousToolAgent:
             {"role": "system", "content": summary[:24000]},
             initial[1],
         ] + messages[cutoff:]
+
+        # A single large observation can exceed the remaining context budget.
+        # Trim only its display payload; never mutate tool-call argument JSON.
+        while encoded_size(compacted) > self.max_conversation_chars and len(compacted) > 4:
+            removed = False
+            for index in range(3, len(compacted) - 1):
+                item = compacted[index]
+                if item.get("role") == "tool":
+                    content = str(item.get("content", ""))
+                    if len(content) > 5000:
+                        compacted[index] = {
+                            **item,
+                            "content": content[:2500] + "\\n[older tool output truncated]\n" + content[-2000:],
+                        }
+                        removed = True
+                        break
+                elif item.get("role") == "assistant" and isinstance(item.get("content"), str):
+                    content = item["content"]
+                    if len(content) > 3000:
+                        compacted[index] = {
+                            **item,
+                            "content": content[:1500] + "\\n[older assistant text truncated]\n" + content[-1000:],
+                        }
+                        removed = True
+                        break
+            if not removed:
+                break
         return compacted
 
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
