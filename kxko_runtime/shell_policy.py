@@ -19,9 +19,12 @@ def _expand_environment(value: str) -> str:
 
 
 def references_retired_v2_path(command: str) -> bool:
-    """Detect any explicit shell reference to the permanently retired repos/V2 path."""
+    """Detect an exact path segment naming the permanently retired repos/V2 project."""
     normalized = str(command or "").replace("\\", "/").casefold()
-    return "repos/v2" in normalized
+    return re.search(
+        r"(?:^|/)repos/v2(?=$|[/\\s\\\"'=:])",
+        normalized,
+    ) is not None
 
 
 def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -> str | None:
