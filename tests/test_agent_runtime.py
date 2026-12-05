@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from kxko_runtime.agent import ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
+from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
 
 
 def tool(name, *, parallel_safe=False):
@@ -181,6 +181,71 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.model, "provider/model-z")
         self.assertEqual(checkpoints[-1]["status"], "completed")
         self.assertEqual(checkpoints[-1]["task_id"], "task-1")
+
+
+    def test_completion_must_pass_host_verification(self):
+        turn = 0
+        verified = []
+        def transport(messages, tools, model):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {"message": {"role": "assistant", "content": "The project is complete."}}
+            self.assertIn("did not verify", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "I corrected the missing component."}}
+        def verify(messages, content):
+            verified.append(content)
+            return {"verified": len(verified) > 1, "reason": "The first check found a missing component."}
+        agent = ContinuousToolAgent(
+            transport=transport, tools=[], execute_tool=lambda name, args: None,
+            verify_completion=verify,
+        )
+        result = agent.run(system_prompt="s", task="make it complete")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(len(verified), 2)
+
+    def test_action_adapter_runs_host_preflight_before_dispatch(self):
+        order = []
+        adapter = ActionToolAdapter(
+            action_fields={"read_file": {"path"}},
+            validate_action=lambda action: order.append(("validate", action["type"])),
+            execute_action=lambda action: order.append(("execute", action["path"])) or "contents",
+            preflight=lambda action: order.append(("preflight", action["path"])) or {"proceed": True},
+        )
+        result = adapter.execute("read_file", {"path": "notes.txt"})
+        self.assertEqual(result, "contents")
+        self.assertEqual(order, [
+            ("preflight", "notes.txt"),
+            ("validate", "read_file"),
+            ("execute", "notes.txt"),
+        ])
+
+    def test_action_adapter_honours_owner_approval_pause(self):
+        executed = []
+        adapter = ActionToolAdapter(
+            action_fields={"install": {"name"}},
+            validate_action=lambda action: None,
+            execute_action=lambda action: executed.append(action),
+            preflight=lambda action: {"status": "approval_required", "approval_id": "approval-1"},
+        )
+        result = adapter.execute("install", {"name": "Example"})
+        self.assertEqual(result["status"], "approval_required")
+        self.assertEqual(executed, [])
+
+    def test_unknown_tool_failure_is_also_escalated(self):
+        escalations = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "unknown", "function": {"name": "not_registered", "arguments": "{}"},
+            }]}},
+            tools=[], execute_tool=lambda name, args: self.fail("unknown tool must not dispatch"),
+            escalate_problem=lambda problem: escalations.append(problem) or {"diagnosis": "Tool missing"},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="try unknown")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["tool"], "not_registered")
 
     def test_action_field_schema_builder_preserves_required_arguments(self):
         specs = tool_specs_from_action_fields(
