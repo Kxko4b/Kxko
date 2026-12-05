@@ -71,6 +71,38 @@ class RobloxActionPipelineTests(unittest.TestCase):
         self.assertEqual(paths[0], "game.Workspace.CustomRailLayout.TrackController")
         self.assertIn("game.ServerScriptService.GenericController", paths)
 
+    def test_roblox_colour_names_and_rgb_strings_are_normalized(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "create_instance",
+            "arguments": json.dumps({
+                "class_name": "Part",
+                "name": "SignalHousing",
+                "parent_path": "game.Workspace",
+                "properties": {
+                    "Color": "red",
+                    "BackgroundColor3": "rgb(12, 34, 56)",
+                },
+            }),
+        }
+        coerced = kxko.coerce_model_action(action)
+        args = json.loads(coerced["arguments"])
+        self.assertEqual(args["properties"]["Color"], "#FF0000")
+        self.assertEqual(args["properties"]["BackgroundColor3"], "#0C2238")
+
+    def test_roblox_rgb_255_arrays_are_scaled_to_unit_channels(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "update_instance",
+            "arguments": json.dumps({
+                "path": "game.Workspace.Signal",
+                "properties": {"Color": [255, 128, 0]},
+            }),
+        }
+        coerced = kxko.coerce_model_action(action)
+        args = json.loads(coerced["arguments"])
+        self.assertEqual(args["properties"]["Color"], [1.0, 128 / 255, 0.0])
+
     def test_explorer_index_rejects_failed_or_malformed_snapshots(self):
         self.assertEqual(kxko.roblox_explorer_instance_index(None), {})
         self.assertEqual(
