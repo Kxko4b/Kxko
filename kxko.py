@@ -4650,7 +4650,8 @@ def validate_action(action):
                 raise ValueError("Roblox Studio arguments must contain valid JSON.") from error
             if not isinstance(decoded_arguments, dict):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
-            if action.get("operation") == "create_instance":
+            operation = action.get("operation")
+            if operation == "create_instance":
                 properties = decoded_arguments.get("properties")
                 if isinstance(properties, dict) and "Source" in properties:
                     source = properties.pop("Source")
@@ -4658,6 +4659,33 @@ def validate_action(action):
                         raise ValueError("Conflicting script source values were supplied.")
                     decoded_arguments["source"] = source
                     action[field] = json.dumps(decoded_arguments, ensure_ascii=False)
+
+            if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
+                target_path = decoded_arguments.get("path")
+                if not isinstance(target_path, str) or not target_path.strip():
+                    raise ValueError(
+                        operation + " requires arguments.path as an exact game-relative Explorer path."
+                    )
+
+            if operation == "write_script":
+                source = decoded_arguments.get("source")
+                if not isinstance(source, str):
+                    properties = decoded_arguments.get("properties")
+                    if isinstance(properties, dict) and isinstance(properties.get("Source"), str):
+                        source = properties["Source"]
+                    elif isinstance(decoded_arguments.get("Source"), str):
+                        source = decoded_arguments["Source"]
+                if not isinstance(source, str) or not source.strip():
+                    raise ValueError(
+                        "write_script requires arguments.source to contain the complete script text as a string."
+                    )
+                if len(source.encode("utf-8")) > 50000:
+                    raise ValueError("Script source must be no larger than 50 KB.")
+
+            if operation == "update_instance":
+                properties = decoded_arguments.get("properties", {})
+                if not isinstance(properties, dict) or not properties:
+                    raise ValueError("update_instance requires a non-empty arguments.properties object.")
             continue
         if not isinstance(value, str):
             raise ValueError("Field '" + field + "' must be a string.")
@@ -6116,7 +6144,6 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
 
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
-    global NVIDIA_RECOVERY_AVAILABLE
     if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() not in {"1", "true", "yes", "on"}:
         return None
 
@@ -6605,7 +6632,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # A diagnosis consumed inside this session must not leak into a later,
     # unrelated autonomous cycle and mask its failure.
     if result.status in {"completed", "approval_required", "cancelled"}:
-        NVIDIA_RECOVERY_AVAILABLE = False
     if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
         with database_connection() as con:
             con.execute(
@@ -6734,7 +6760,6 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
                     "task_id": task_id,
                     "recent_messages": messages[-8:],
                 })
-                globals()["NVIDIA_RECOVERY_AVAILABLE"] = True
                 remember("nvidia_recovery", {
                     "kind": "approved_operation_failure",
                     "task_id": task_id,
@@ -6815,7 +6840,6 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
 
 
 def autonomous_cycle(run_deadline=None):
-    global NVIDIA_RECOVERY_AVAILABLE
     budget = ExecutionBudget(execution_limits(), run_deadline)
     cycle_start = time.perf_counter()
     DESKTOP_BUDGET["used"] = 0
@@ -7539,7 +7563,6 @@ def autonomous_cycle(run_deadline=None):
                     "created_at": now(),
                 })
                 print("NVIDIA V2 HOST RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
-                NVIDIA_RECOVERY_AVAILABLE = True
             except Exception as nvidia_error:
                 print("NVIDIA V2 HOST ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
             return False
@@ -8989,7 +9012,6 @@ def continue_active_task_batch(run_deadline=None, max_steps=3):
 # ---------------- MAIN ----------------
 
 def main():
-    global NVIDIA_RECOVERY_AVAILABLE
     parser = argparse.ArgumentParser()
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--cycles", type=int, default=0)
@@ -9123,11 +9145,6 @@ def main():
                     print("NVIDIA CYCLE RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
                 except Exception as nvidia_error:
                     print("NVIDIA CYCLE ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
-
-            if not succeeded and NVIDIA_RECOVERY_AVAILABLE and not STOP_EVENT.is_set():
-                NVIDIA_RECOVERY_AVAILABLE = False
-                succeeded = True
-                print("NVIDIA RECOVERY: returning the same owner task to the primary agent immediately.")
 
             if STOP_EVENT.is_set():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
