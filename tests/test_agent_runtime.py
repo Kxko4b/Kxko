@@ -477,6 +477,138 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
         self.assertEqual(second_result.tool_calls, 2)
 
+
+    def test_interrupted_tool_call_is_not_replayed_and_nvidia_diagnoses_it(self):
+        escalations = []
+        executed = []
+        saved_messages = [
+            {"role": "system", "content": "permanent rules"},
+            {"role": "user", "content": "Create the requested file exactly once."},
+            {"role": "assistant", "content": "I will create it.", "tool_calls": [{
+                "id": "write-1",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": "{\"path\":\"result.txt\",\"content\":\"hello\"}",
+                },
+            }]},
+        ]
+
+        def transport(messages, tools, model):
+            tool_result = next(
+                json.loads(item["content"])
+                for item in messages
+                if item.get("role") == "tool" and item.get("tool_call_id") == "write-1"
+            )
+            self.assertEqual(tool_result["status"], "uncertain")
+            self.assertIn("nvidia_diagnosis", tool_result)
+            self.assertTrue(any(
+                item.get("role") == "system" and "RECOVERY AFTER HOST RESTART" in item.get("content", "")
+                for item in messages
+            ))
+            return {"message": {"role": "assistant", "content": "I inspected the state and can safely continue."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("write_file")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+            escalate_problem=lambda problem: escalations.append(problem) or {
+                "root_cause": "The host restarted during tool execution.",
+                "repair": "Inspect the destination before retrying.",
+                "verification": "Check the file contents and timestamps.",
+            },
+            max_turns=10,
+        )
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved_messages,
+            resume_turns=1,
+            resume_tool_calls=1,
+            resume_in_flight_calls=[{
+                "id": "write-1",
+                "name": "write_file",
+                "arguments": {"path": "result.txt", "content": "hello"},
+                "started_at": 123.0,
+            }],
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, [])
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["kind"], "interrupted_tool_execution")
+
+    def test_tool_call_that_had_not_started_is_reported_without_nvidia_or_replay(self):
+        executed = []
+        saved_messages = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "Run the inspection."},
+            {"role": "assistant", "content": "Inspecting.", "tool_calls": [{
+                "id": "inspect-1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
+            }]},
+        ]
+
+        def transport(messages, tools, model):
+            value = json.loads(next(
+                item["content"] for item in messages
+                if item.get("role") == "tool" and item.get("tool_call_id") == "inspect-1"
+            ))
+            self.assertEqual(value["status"], "not_started")
+            self.assertEqual(value["error_type"], "tool_not_started")
+            return {"message": {"role": "assistant", "content": "I will continue from the known state."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read_file")],
+            execute_tool=lambda name, args: executed.append((name, args)),
+            escalate_problem=lambda problem: self.fail("A not-started call is not a failure."),
+        )
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved_messages,
+            resume_turns=1,
+            resume_tool_calls=1,
+            resume_in_flight_calls=[],
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, [])
+
+    def test_checkpoint_records_pending_call_before_side_effect_begins(self):
+        checkpoints = []
+        execution_order = []
+
+        def execute(name, args):
+            execution_order.append("execute")
+            return {"success": True}
+
+        def checkpoint(snapshot):
+            checkpoints.append(snapshot)
+            if snapshot["status"] == "executing_tool":
+                execution_order.append("checkpoint")
+                self.assertEqual(snapshot["in_flight_calls"][0]["id"], "write-1")
+
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "write-1",
+                    "function": {"name": "write_file", "arguments": "{}"},
+                }],
+            }} if not any(item.get("role") == "tool" for item in messages) else {
+                "message": {"role": "assistant", "content": "Done."}
+            },
+            tools=[tool("write_file")],
+            execute_tool=execute,
+            checkpoint=checkpoint,
+        )
+        result = agent.run(system_prompt="s", task="write")
+        self.assertEqual(result.status, "completed")
+        self.assertLess(execution_order.index("checkpoint"), execution_order.index("execute"))
+        self.assertTrue(any(item["status"] == "tool_calls_ready" for item in checkpoints))
+        self.assertEqual(checkpoints[-1]["in_flight_calls"], [])
+
     def test_long_task_compacts_history_without_losing_initial_instruction(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {},
