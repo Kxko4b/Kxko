@@ -16,8 +16,8 @@ jobs:
           python-version: '3.12'
       - name: Compile-check runtime
         run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
-      - name: Test runtime v2 primitives
-        run: python -m unittest discover -s tests -p 'test_runtime_v2.py' -v
+      - name: Run complete regression suite
+        run: python -m unittest discover -s tests -v
   build:
     runs-on: windows-latest
     needs: test
