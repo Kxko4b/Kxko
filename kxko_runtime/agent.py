@@ -460,7 +460,7 @@ def tool_specs_from_action_fields(
                 properties[field] = {"type": "integer"}
             elif field in {"objects", "tasks"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
-            elif field in {"scene", "action"}:
+            elif field in {"scene", "action", "arguments"}:
                 properties[field] = {"type": "object"}
             else:
                 properties[field] = {"type": "string"}
@@ -521,6 +521,10 @@ class ActionToolAdapter:
         if not isinstance(arguments, dict):
             return {"success": False, "error": "Tool arguments must be an object."}
         action = {"type": name, **arguments}
+        # Native tool schemas expose nested objects as JSON objects. The legacy
+        # Roblox bridge contract stores its argument object as a JSON string.
+        if name == "roblox_studio" and isinstance(action.get("arguments"), dict):
+            action["arguments"] = json.dumps(action["arguments"], ensure_ascii=False)
         if self.preflight is not None:
             decision = self.preflight(action)
             if isinstance(decision, Mapping):
