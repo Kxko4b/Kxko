@@ -16,6 +16,39 @@ class RobloxActionPipelineTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         self.assertFalse(kxko.action_result_failed(result))
 
+    def test_explorer_index_uses_exact_paths_and_instance_classes(self):
+        snapshot = {
+            "result": json.dumps({
+                "success": True,
+                "tree": {
+                    "path": "Workspace",
+                    "class_name": "Workspace",
+                    "children": [{
+                        "path": "Workspace.ServerScriptService",
+                        "class_name": "Folder",
+                        "children": [{
+                            "path": "Workspace.ServerScriptService.PointController",
+                            "class_name": "Script",
+                            "children": [],
+                        }],
+                    }],
+                },
+            }),
+        }
+        index = kxko.roblox_explorer_instance_index(snapshot)
+        self.assertEqual(index["game.Workspace.ServerScriptService.PointController"], "Script")
+        self.assertNotIn("game.Workspace.ServerScriptService.Point", index)
+        self.assertEqual(index["game.Workspace.ServerScriptService"], "Folder")
+
+    def test_explorer_index_rejects_failed_or_malformed_snapshots(self):
+        self.assertEqual(kxko.roblox_explorer_instance_index(None), {})
+        self.assertEqual(
+            kxko.roblox_explorer_instance_index({
+                "result": json.dumps({"success": False, "error": "offline"})
+            }),
+            {},
+        )
+
     def test_successful_explorer_is_not_evaluated_as_a_bridge_failure(self):
         action = {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"}
         result = json.dumps({
