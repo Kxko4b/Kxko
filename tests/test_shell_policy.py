@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from kxko_runtime.shell_policy import shell_approval_reason
+from kxko_runtime.shell_policy import references_retired_v2_path, shell_approval_reason
 
 
 class ShellPolicyTests(unittest.TestCase):
@@ -128,6 +128,20 @@ class ShellPolicyTests(unittest.TestCase):
                     allowed_root=self.root,
                 )
                 self.assertIn("path outside", reason)
+
+
+    def test_retired_v2_path_is_permanently_blocked_in_shell_commands(self):
+        for command in (
+            r"Get-ChildItem workspace\repos\V2",
+            r"type C:\Users\Kxko\workspace\repos\V2\secret.txt",
+            "python -c \"print('workspace/repos/V2')\"",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(references_retired_v2_path(command))
+
+    def test_similarly_named_non_retired_paths_are_not_blocked(self):
+        self.assertFalse(references_retired_v2_path(r"Get-ChildItem workspace\repos\V2-like"))
+        self.assertFalse(references_retired_v2_path(r"Get-ChildItem workspace\repos\V20"))
 
     def test_unknown_command_requires_approval(self):
         reason = shell_approval_reason(
