@@ -258,9 +258,11 @@ class ContinuousToolAgent:
         )
         if already_compacted:
             initial = [messages[0], messages[2]]
+            previous_summary = str(messages[1].get("content", ""))
             history_start = 3
         else:
             initial = messages[:2]
+            previous_summary = ""
             history_start = 2
 
         cutoff = max(history_start, len(messages) - self.keep_recent_messages)
@@ -287,6 +289,10 @@ class ContinuousToolAgent:
             if item.get("role") == "tool"
         }
         summary_lines = []
+        if previous_summary:
+            earlier = previous_summary.removeprefix("COMPACTED TASK HISTORY:").strip()
+            if earlier:
+                summary_lines.append("- Earlier compacted history: " + earlier[:8000])
         for item in discarded:
             if item.get("role") != "assistant":
                 continue
