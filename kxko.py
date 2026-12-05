@@ -6857,16 +6857,51 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             max_parallel_tasks=4,
             memory_reserve_mb=1800,
         ).plan(snapshot)
-        if snapshot.memory_percent >= 98 or (
-            snapshot.available_memory_mb and snapshot.available_memory_mb < 500
-        ):
-            return {
-                "allow_work": False,
-                "reason": (
-                    "Windows is under critical resource pressure; preserve memory and "
-                    "resume the task after the pressure clears."
-                ),
-            }
+
+        def critically_low_resources(current):
+            return current.memory_percent >= 98 or (
+                current.available_memory_mb > 0 and current.available_memory_mb < 500
+            )
+
+        if critically_low_resources(snapshot):
+            print(
+                "KXKO RESOURCE GUARD: pausing tool/model activity until Windows memory recovers.",
+                "| memory=" + str(snapshot.memory_percent) + "%",
+                "| available_mb=" + str(snapshot.available_memory_mb),
+            )
+            # Keep the same continuous model conversation alive. Do not return
+            # to the outer 1-second scheduler and repeatedly reload the same
+            # checkpoint while the machine is still under pressure.
+            healthy_samples = 0
+            while not STOP_EVENT.is_set():
+                time.sleep(15)
+                snapshot = ResourceSnapshot.capture()
+                if critically_low_resources(snapshot):
+                    healthy_samples = 0
+                    print(
+                        "KXKO RESOURCE GUARD: still waiting for memory recovery.",
+                        "| memory=" + str(snapshot.memory_percent) + "%",
+                        "| available_mb=" + str(snapshot.available_memory_mb),
+                    )
+                    continue
+                healthy_samples += 1
+                if healthy_samples >= 2:
+                    print(
+                        "KXKO RESOURCE GUARD: resources recovered; continuing the same task session.",
+                        "| memory=" + str(snapshot.memory_percent) + "%",
+                        "| available_mb=" + str(snapshot.available_memory_mb),
+                    )
+                    plan = ResourcePolicy(
+                        max_parallel_tasks=4,
+                        memory_reserve_mb=1800,
+                    ).plan(snapshot)
+                    break
+            if STOP_EVENT.is_set():
+                return {
+                    "allow_work": False,
+                    "reason": "owner_stop_requested_while_waiting_for_resource_recovery",
+                }
+
         return {
             "allow_work": True,
             "max_parallel_tools": plan.max_parallel_tasks,
@@ -9559,7 +9594,7 @@ def main():
                 break
             if succeeded and not STOP_EVENT.is_set():
                 if continuous_agent_enabled():
-                    print("KXKO V2: completed the task inside one continuous model/tool session; legacy cycle batch skipped.")
+                    print("KXKO V2: continuous agent handled this cycle; legacy cycle batch skipped.")
                 else:
                     continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
 
