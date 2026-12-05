@@ -53,7 +53,7 @@ class JournalAndOrchestratorTests(unittest.TestCase):
             def step(state):
                 calls.append(1)
                 count = int(state.get('done', 0)) + 1
-                return StepResult(value=count, complete=count == 3, verified=count == 3, state={'done': count})
+                return StepResult(value=count, complete=count == 3, verified=count == 3, retryable=count < 3, state={'done': count})
             result = ExecutionOrchestrator(journal, max_steps=5).run(task_id, step)
             self.assertEqual(result['status'], 'completed')
             self.assertEqual(result['steps'], 3)
