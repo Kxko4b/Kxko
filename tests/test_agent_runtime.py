@@ -588,7 +588,7 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(second[1]["content"].startswith("COMPACTED TASK HISTORY:"))
         self.assertNotIn("COMPACTED TASK HISTORY:", second[2]["content"])
 
-    def test_last_tool_observation_is_trimmed_when_it_exceeds_context_budget(self):
+    def test_latest_large_tool_observation_is_summarized_when_over_context(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {},
             tools=[],
@@ -617,9 +617,10 @@ class ContinuousAgentTests(unittest.TestCase):
         compacted = agent._compact_messages(messages)
         size = sum(len(json.dumps(item, ensure_ascii=False)) + 1 for item in compacted)
         self.assertLessEqual(size, 20000)
-        last_tool = next(item for item in reversed(compacted) if item.get("role") == "tool")
-        self.assertIn("tool output truncated to fit context", last_tool["content"])
-        self.assertIn("NEWEST OBSERVATION", last_tool["content"])
+        compacted_history = compacted[1]["content"]
+        self.assertIn("COMPACTED TASK HISTORY", compacted_history)
+        self.assertIn("NEWEST OBSERVATION", compacted_history)
+        self.assertLess(len(compacted_history), 24000)
 
     def test_completion_must_pass_host_verification(self):
         turn = 0
