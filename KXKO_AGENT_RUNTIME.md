@@ -6,21 +6,17 @@ result to the same conversation, and asks the same model to continue. It stops
 when the model returns a final answer, a permission is pending, the owner
 cancels, or an emergency guard fires.
 
-NVIDIA is a dedicated recovery specialist. The runtime calls its escalation
-callback when a tool or model transport fails, attaches the diagnosis to the
-failure observation, and gives the primary task model the next turn. NVIDIA's
-diagnosis is never treated as proof that a repair succeeded.
+The runtime supports an optional incident-escalation callback, but the
+Windows continuous-agent binding does not automatically invoke NVIDIA for
+ordinary task failures. NVIDIA use is reserved for explicit owner-authorized
+development, testing, fixing or debugging requests through the configured
+recovery route. A diagnosis is never treated as proof that a repair succeeded.
 
 The runtime does not make its own task plan and does not call a local model to
 choose each action. Local code performs deterministic dispatch, validation,
-resource checks, journaling and result delivery.
-
-NVIDIA is the dedicated incident-recovery specialist. Tool failures, model
-transport failures, provider exhaustion and runtime exceptions are escalated
-with their real error evidence. NVIDIA supplies the diagnosis and repair path;
-the primary task agent then applies the fix using tools and verifies the actual
-result. A diagnosis is never counted as a fix by itself. A failed repair is
-escalated again.
+resource checks, journaling and result delivery. Interrupted operations remain
+uncertain until the primary task agent inspects the actual application or file
+state; they are never blindly replayed.
 
 The session engine is intentionally transport- and executor-agnostic. The
 Windows host integration runs by default when `KXKO_AGENT_SECRET` is present;
@@ -40,9 +36,9 @@ through its dedicated incident-recovery path.
 Every native tool call is journaled before its side effect begins and after its
 result is recorded. If Kxko restarts, calls that had not started are reported as
 not started; calls that were in flight are marked uncertain and are never
-blindly replayed. NVIDIA is asked to diagnose uncertain side effects, and the
-primary agent must inspect the real application/file/project state before
-deciding whether to retry.
+blindly replayed. The primary agent must inspect the real
+application/file/project state before deciding whether to retry. NVIDIA is
+not invoked automatically for an ordinary interrupted action.
 
 A one-time owner approval is bound to the exact native tool-call ID before the
 permission request is sent to Kxko-brief. If the Windows process restarts while
