@@ -6193,7 +6193,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "turns": int(snapshot.get("turns", 0)),
             "tool_calls": int(snapshot.get("tool_calls", 0)),
             "failure_counts": dict(snapshot.get("failure_counts") or {}),
-            "in_flight_calls": list(snapshot.get("in_flight_calls") or []),
+            "in_flight_calls": _v2_redact_value(list(snapshot.get("in_flight_calls") or [])),
             "status": snapshot.get("status"),
             "reason": snapshot.get("reason"),
             "updated_at": snapshot.get("updated_at"),
