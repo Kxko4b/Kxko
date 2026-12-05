@@ -74,7 +74,7 @@ DEFAULT_BROWSER_SETTINGS = {
 }
 
 DEFAULT_EXECUTION_LIMITS = {
-    "max_runtime_seconds": 28800,
+    "max_runtime_seconds": 604800,
     "max_cycles_per_run": 100,
     "max_cycle_seconds": 1800,
     "max_model_calls_per_cycle": 20,
@@ -6685,10 +6685,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # one-cycle action/model budgets. Keep a generous task-wide deadline and
     # preserve the overall process run deadline as the outer emergency guard.
     try:
-        v2_task_timeout = int(os.environ.get("KXKO_V2_TASK_TIMEOUT_SECONDS", "28800"))
+        v2_task_timeout = int(os.environ.get("KXKO_V2_TASK_TIMEOUT_SECONDS", "604800"))
     except (TypeError, ValueError):
-        v2_task_timeout = 28800
-    v2_task_timeout = max(60, min(86400, v2_task_timeout))
+        v2_task_timeout = 604800
+    v2_task_timeout = max(60, min(604800, v2_task_timeout))
     v2_limits = dict(budget.limits)
     v2_limits["max_cycle_seconds"] = v2_task_timeout
     v2_limits["max_action_attempts_per_cycle"] = max(
