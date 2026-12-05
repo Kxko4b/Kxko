@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { isStrictlyFree } from "./pricing.ts";
 
 const MAX_MESSAGES = 256;
 const MAX_TOOLS = 160;
@@ -71,24 +72,6 @@ async function freeToolModels(apiKey: string): Promise<ModelRecord[]> {
   return models;
 }
 
-function numericPrice(value: unknown): number {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : Number.POSITIVE_INFINITY;
-}
-
-function isStrictlyFree(model: ModelRecord): boolean {
-  const pricing = model.pricing;
-  if (!pricing || numericPrice(pricing.prompt) !== 0 || numericPrice(pricing.completion) !== 0) {
-    return false;
-  }
-  // Also reject request-based and modality/cache fees. This gateway sends text
-  // only, but requiring every advertised price dimension to be zero prevents
-  // an unexpected non-token charge if request payloads evolve later.
-  return Object.values(pricing).every((value) =>
-    value === null || value === undefined || numericPrice(value) === 0
-  );
-}
-
 async function resolveModels(requested: string | undefined, apiKey: string): Promise<string[]> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
@@ -97,7 +80,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
   if (selected === "openrouter/free") {
     const preferredId = (Deno.env.get("KXKO_AGENT_FREE_MODEL") ?? "").trim();
     const free = models.filter((item) =>
-      isStrictlyFree(item) &&
+      isStrictlyFree(item.pricing) &&
       (item.context_length ?? 0) >= 32_000
     );
     const preferred = preferredId ? free.find((item) => item.id === preferredId) : undefined;
@@ -117,7 +100,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
   const record = models.find((item) => item.id === selected);
   if (!record) throw new Error("Requested model is not listed as supporting native tool calls.");
   const isFree = (
-    isStrictlyFree(record) &&
+    isStrictlyFree(record.pricing) &&
     (record.context_length ?? 0) >= 32_000
   );
   if (isFree) {
