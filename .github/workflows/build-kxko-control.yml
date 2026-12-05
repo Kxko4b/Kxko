@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'architecture/**']
-    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
+    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
 jobs:
