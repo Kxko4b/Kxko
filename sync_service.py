@@ -717,7 +717,7 @@ def write_desktop_status(agent, mode, paused, sync_label, last_action):
         "pid": agent.pid if running else None,
         "mode": mode,
         "cpu_cap": getattr(agent, "_kxko_cpu_policy", "pending") if running else ("25% hard cap (next start)" if mode == "efficient" else "unlimited"),
-        "memory_cap": ("2GB job limit" if running and mode == "efficient" else "unlimited") if running else ("2GB job limit (next start)" if mode == "efficient" else "unlimited"),
+        "memory_cap": (("2GB job limit" if "2GB RAM job cap" in getattr(agent, "_kxko_cpu_policy", "") else "unavailable") if mode == "efficient" else "unlimited") if running else ("2GB job limit (next start)" if mode == "efficient" else "unlimited"),
         "project": str(ROOT),
         "sync": sync_label,
         "last_action": last_action,
