@@ -6769,6 +6769,12 @@ def autonomous_cycle(run_deadline=None):
                     signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
                     roblox_explorer_recovery_forced = True
                     print("ROBLOX DETERMINISTIC RECOVERY:", action.get("operation"), action.get("arguments"))
+                    # Game-development recovery is already a concrete, read-only
+                    # operation. Do not let the plugin-repair fallback below replace
+                    # it with another passive status/Explorer check.
+                    if not roblox_plugin_repair_requested(owner_task_messages, goals):
+                        failure_signature = action_failure_signature(action)
+                        break
 
                 # Plugin-repair tasks may use passive checks while diagnosing a real,
                 # explicitly requested Rail Builder issue. This restriction does not
