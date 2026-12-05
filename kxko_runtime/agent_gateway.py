@@ -21,6 +21,7 @@ class SupabaseToolTransport:
         url: str | None = None,
         agent_secret: str | None = None,
         model: str | None = None,
+        profile: str = "fast",
         timeout_seconds: int = 180,
     ):
         self.url = (
@@ -38,6 +39,7 @@ class SupabaseToolTransport:
             model if model is not None
             else os.environ.get("KXKO_AGENT_MODEL", "openrouter/free")
         ).strip() or "openrouter/free"
+        self.profile = profile if profile in {"fast", "owner_decision", "engineering", "research", "evaluation"} else "fast"
         self.timeout_seconds = max(10, min(900, int(timeout_seconds)))
 
     def __call__(
@@ -56,6 +58,7 @@ class SupabaseToolTransport:
             "tools": tools,
             "model": model or self.model,
             "parallel_tool_calls": True,
+            "profile": self.profile,
         }
         request = urllib.request.Request(
             self.url,
