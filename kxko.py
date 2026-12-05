@@ -4407,7 +4407,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             )
             result["visual_inspection"] = visual
             if visual.get("status") == "analysed":
-                print("ROBLOX VISUAL QA: analysed with", visual.get("model"))
+                print("ROBLOX VISUAL QA: analysed with", visual.get("provider", "unknown"), "/", visual.get("model", "unknown"))
             else:
                 print("ROBLOX VISUAL QA unavailable:", visual.get("reason", "unknown"))
         return json.dumps(result, ensure_ascii=False)
