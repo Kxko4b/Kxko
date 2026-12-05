@@ -6395,6 +6395,41 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "available_memory_mb": snapshot.available_memory_mb,
         }
 
+    saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
+    if isinstance(saved_session, dict) and saved_session.get("status") == "approval_required":
+        approval_hash = None
+        for message in reversed(saved_session.get("messages", [])):
+            if not isinstance(message, dict) or message.get("role") != "tool":
+                continue
+            try:
+                tool_result = json.loads(message.get("content", ""))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(tool_result, dict) and tool_result.get("status") == "approval_required":
+                approval_hash = str(tool_result.get("approval_id") or "")
+                break
+
+        mapping_exists = False
+        if approval_hash:
+            with database_connection() as con:
+                row = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                ).fetchone()
+            mapping_exists = row is not None
+
+        # Do not let the model continue or switch to an alternative tool while
+        # a sensitive operation is waiting for its exact owner decision.
+        # run_approved_phone_action() resumes the same conversation only after
+        # the one-time approval or rejection has been received and claimed.
+        reason = "owner_approval_pending" if mapping_exists else "owner_approval_mapping_missing"
+        runtime_journal.set_status(runtime_task_id, "paused", reason)
+        print(
+            "KXKO V2: task remains paused for its exact owner approval.",
+            "| action_hash=" + (approval_hash or "missing"),
+        )
+        return True
+
     profile = route_profile_for("", task_instruction)
     default_model = os.environ.get("KXKO_AGENT_MODEL", "openrouter/free").strip() or "openrouter/free"
     if profile in {"engineering", "research"}:
@@ -6431,7 +6466,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         max_elapsed_seconds=(max(1.0, min(float(v2_task_timeout), budget.run_deadline - budget.clock())) if budget.run_deadline is not None else float(v2_task_timeout)),
     )
 
-    saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
     resume_messages = (
         saved_session.get("messages")
         if isinstance(saved_session, dict) and isinstance(saved_session.get("messages"), list)
