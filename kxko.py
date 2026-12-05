@@ -6128,10 +6128,33 @@ def resume_v2_approval_session(action_hash, result, *, succeeded):
         state = dict(task.get("checkpoint") or {})
         session = dict(state.get("agent_session") or {})
         messages = list(session.get("messages") or [])
+        nvidia_diagnosis = None
+        if not succeeded:
+            try:
+                nvidia_diagnosis = AI.escalate_problem({
+                    "kind": "approved_operation_failure",
+                    "action_hash": action_hash,
+                    "tool_call_id": tool_call_id,
+                    "result": result,
+                    "task_id": task_id,
+                    "recent_messages": messages[-8:],
+                })
+                globals()["NVIDIA_RECOVERY_AVAILABLE"] = True
+                remember("nvidia_recovery", {
+                    "kind": "approved_operation_failure",
+                    "task_id": task_id,
+                    "diagnosis": nvidia_diagnosis,
+                    "created_at": now(),
+                })
+            except Exception as escalation_error:
+                nvidia_diagnosis = {
+                    "escalation_error": redact_sensitive(str(escalation_error))[:500]
+                }
         replacement = {
             "success": bool(succeeded),
             "approved": True,
             "result": result,
+            "nvidia_diagnosis": nvidia_diagnosis,
         }
         found = False
         for message in messages:
