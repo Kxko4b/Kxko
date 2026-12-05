@@ -67,3 +67,28 @@ export function rankModelsForProfile<T extends ProfiledModel>(
     .sort((left, right) => right.score - left.score || left.index - right.index)
     .map((entry) => entry.model);
 }
+
+
+export type FreeToolModel = ProfiledModel & {
+  pricing?: Record<string, unknown> | null;
+  context_length?: number;
+};
+
+/** Return free, sufficiently large tool models ordered for the current task. */
+export function freeToolModelFallbacks(
+  models: FreeToolModel[],
+  profile: string,
+  excludeId = "",
+  limit = 3,
+): string[] {
+  return rankModelsForProfile(
+    models.filter((item) =>
+      item.id !== excludeId &&
+      isStrictlyFree(item.pricing) &&
+      (item.context_length ?? 0) >= 32_000
+    ),
+    profile,
+  )
+    .slice(0, Math.max(0, Math.min(10, Math.trunc(limit))))
+    .map((item) => item.id);
+}
