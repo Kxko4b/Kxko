@@ -264,6 +264,15 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(len(escalations), 1)
         self.assertEqual(escalations[0]["tool"], "not_registered")
 
+
+    def test_action_field_schema_builder_uses_integer_shell_timeout(self):
+        specs = tool_specs_from_action_fields({
+            "run_shell": {"command", "shell", "cwd", "timeout_seconds"}
+        })
+        shell = specs[0]
+        self.assertEqual(shell.parameters["properties"]["timeout_seconds"]["type"], "integer")
+        self.assertEqual(shell.parameters["properties"]["command"]["type"], "string")
+
     def test_action_field_schema_builder_preserves_required_arguments(self):
         specs = tool_specs_from_action_fields(
             {"read_file": {"path"}, "write_file": {"path", "content"}},
