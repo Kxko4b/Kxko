@@ -6146,8 +6146,9 @@ def autonomous_cycle(run_deadline=None):
         if active_goal else None
     )
     runtime_task = runtime_journal.get(runtime_task_id) if runtime_task_id else None
-    if runtime_task and runtime_task.get('status') == 'active':
+    if runtime_task and runtime_task.get('status') in {'active', 'paused', 'failed'}:
         context['runtime_task_checkpoint'] = {
+            'status': runtime_task['status'],
             'current_step': runtime_task['current_step'],
             'attempts': runtime_task['attempts'],
             'checkpoint': runtime_task['checkpoint'],
