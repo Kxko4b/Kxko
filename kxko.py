@@ -6116,8 +6116,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         max_parallel_tools=4,
         max_conversation_messages=140,
         keep_recent_messages=80,
-        max_conversation_chars=160000,
-        result_char_limit=16000,
+        # The Edge Function accepts models with >=32k context. Keep the
+        # serialized input small enough to leave room for schemas and outputs.
+        max_conversation_chars=64000,
+        result_char_limit=10000,
         max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
         max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
         max_elapsed_seconds=max(1, min(28800, budget.check_time())),
