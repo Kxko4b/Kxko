@@ -2424,8 +2424,43 @@ class AIProvider:
                 message += ": " + detail[:24000]
             raise RuntimeError(message) from error
 
+    def _unload_competing_ollama_models(self, selected_model):
+        """Keep only the model needed for this inference resident in Ollama."""
+        endpoint = self.endpoint.rstrip("/")
+        try:
+            request = urllib.request.Request(
+                endpoint + "/api/ps",
+                headers={"Accept": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=4) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            loaded = payload.get("models", []) if isinstance(payload, dict) else []
+        except Exception as error:
+            print("OLLAMA MODEL INVENTORY UNAVAILABLE:", str(error)[:160])
+            return
+        for item in loaded:
+            name = str(item.get("name") or item.get("model") or "").strip()
+            if not name or name.casefold() == str(selected_model).casefold():
+                continue
+            body = json.dumps({
+                "model": name, "prompt": "", "stream": False, "keep_alive": 0
+            }).encode("utf-8")
+            request = urllib.request.Request(
+                endpoint + "/api/generate",
+                data=body,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=12) as response:
+                    response.read()
+                print("OLLAMA MEMORY POLICY: unloaded competing model", name)
+            except Exception as error:
+                print("OLLAMA MEMORY POLICY: could not unload", name, str(error)[:140])
+
     def _call_ollama(self, system, user, budget, required_fields, model=None):
         selected_model = model or self.model
+        self._unload_competing_ollama_models(selected_model)
         # The local decision model has a smaller context window than the cloud
         # gateway. Feed it the same task-aware compact context instead of the
         # entire raw planner state (which previously overflowed Ollama's context).
@@ -2470,7 +2505,9 @@ class AIProvider:
                 "options": {
                     "temperature": 0.1 if structured_decision else 0.3,
                     "num_predict": output_limit,
-                    "num_ctx": 6144,
+                    # The complete system prompt is larger than the compact
+                    # user context. 8192 avoids Nemotron's 6144-token overflow.
+                    "num_ctx": 8192,
                 },
                 "keep_alive": "10m"
             }
@@ -2483,6 +2520,7 @@ class AIProvider:
                     "AI LOCAL DECISION LIMIT:",
                     "attempts=" + str(attempt_limit),
                     "max_output_tokens=" + str(output_limit),
+                    "context_window=8192",
                 )
             try:
                 result = self._request_json(
@@ -2675,17 +2713,17 @@ class AIProvider:
         elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
             # Evaluations are lightweight and frequent. Keep them local so a
             # throttled gateway cannot generate repeated multi-provider retries.
-            order = ["ollama_decision", "nvidia_escalation", "ollama"]
+            order = ["ollama_decision", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
             # Cloud first, then two local models. If every API fails, a local model
             # still gets the final opportunity to author the owner's actual reply.
-            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
+            order = ["openrouter_assist", "ollama_decision", "ollama"]
         elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
             # NVIDIA diagnoses a failed hosted route before local fallback.
-            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
+            order = ["openrouter_assist", "ollama_decision", "ollama"]
         else:
             # NVIDIA is called only if the primary hosted route fails.
-            order = ["openrouter_assist", "nvidia_escalation", "ollama_decision", "ollama"]
+            order = ["openrouter_assist", "ollama_decision", "ollama"]
         failures = []
         for provider in order:
             if provider in ("openrouter_assist", "openrouter_decision"):
