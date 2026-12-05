@@ -34,7 +34,7 @@ from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT,
 import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
-from roblox_studio_bridge import RobloxStudioBridge
+from roblox_studio_bridge import RobloxStudioBridge, validate_scenery_batch_arguments
 from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
 from pathlib import Path
@@ -4927,6 +4927,8 @@ def validate_action(action):
             if not isinstance(decoded_arguments, dict):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
             operation = action.get("operation")
+            if operation == "scenery_batch":
+                validate_scenery_batch_arguments(decoded_arguments)
             if operation == "create_instance":
                 properties = decoded_arguments.get("properties")
                 if isinstance(properties, dict) and "Source" in properties:
@@ -4996,7 +4998,7 @@ def validate_action(action):
             raise ValueError("Command exceeds the 50000-character limit.")
 
     if kind == "roblox_studio":
-        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
+        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "scenery_batch", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
             raise ValueError("Unsupported Roblox Studio operation.")
         if action["operation"] in {"read_script", "write_script", "update_instance", "delete_instance"}:
             try:
