@@ -1056,12 +1056,17 @@ def activate_replacement_owner_task(messages):
                 )
         else:
             # A genuinely unrelated replacement pauses the previous work.
+            # Clear the persistent Roblox mode as well, otherwise Roblox scope
+            # can keep suppressing workspace inventory after the owner switches tasks.
             con.execute(
                 "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
                 (timestamp,)
             )
             con.execute(
                 "UPDATE projects SET status='paused' WHERE status='active'"
+            )
+            con.execute(
+                "DELETE FROM agent_state WHERE key='roblox_task_mode'"
             )
             con.execute(
                 "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
@@ -2317,6 +2322,17 @@ class AIProvider:
     def _validate_result(self, parsed, required_fields):
         if not isinstance(parsed, dict):
             raise ValueError("Model response must be a JSON object.")
+        # Some otherwise valid decision models omit the descriptive goal label
+        # while returning a complete summary and action. Derive that label from
+        # the model's own summary instead of discarding the usable decision and
+        # cascading through every fallback provider.
+        if (
+            "goal" in required_fields
+            and "goal" not in parsed
+            and isinstance(parsed.get("summary"), str)
+            and parsed["summary"].strip()
+        ):
+            parsed["goal"] = parsed["summary"].strip()[:180]
         for field in required_fields:
             if field not in parsed:
                 raise ValueError("Missing required field: " + field)
@@ -5166,6 +5182,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
                 (now(), goal_id)
             )
+            if cursor.rowcount and goal_context and "roblox game development" in str(goal_context[0] or "").casefold():
+                con.execute(
+                    "DELETE FROM agent_state WHERE key='roblox_task_mode'"
+                )
 
         if cursor.rowcount:
             cleanup = application_manager.close_owned_applications()
@@ -5478,6 +5498,24 @@ def autonomous_cycle(run_deadline=None):
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.
     expire_overdue_goals()
+    # Recover the canonical game-development goal if its persistent mode survived
+    # a restart but the goal row was lost, completed by an older build, or otherwise
+    # left inactive. Do not override a different active owner task.
+    with database_connection() as con:
+        mode_row = con.execute(
+            "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
+        ).fetchone()
+        any_active_goal = con.execute(
+            "SELECT 1 FROM goals WHERE status='active' LIMIT 1"
+        ).fetchone()
+        if mode_row and mode_row[0] == "game_development" and not any_active_goal:
+            timestamp = now()
+            con.execute(
+                "INSERT INTO goals(created, updated, description, status) "
+                "VALUES (?, ?, 'Roblox game development in existing Place1', 'active')",
+                (timestamp, timestamp),
+            )
+            print("ROBLOX GOAL RECOVERY: restored the persisted game-development task.")
     goals = [
         goal for goal in get_goals()
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
