@@ -1748,6 +1748,23 @@ def roblox_explorer_instance_index(explorer_snapshot):
     return index
 
 
+def roblox_verified_script_paths(explorer_snapshot):
+    """List existing scripts from a successful Explorer snapshot, prioritising railway systems."""
+    index = roblox_explorer_instance_index(explorer_snapshot)
+    keywords = ("rail", "track", "train", "switch", "signal", "lever", "point", "bogie", "vehicle")
+    paths = [
+        path for path, class_name in index.items()
+        if class_name in {"Script", "LocalScript", "ModuleScript"}
+    ]
+    return sorted(
+        paths,
+        key=lambda path: (
+            -sum(1 for word in keywords if word in path.casefold()),
+            path.casefold(),
+        ),
+    )
+
+
 def roblox_action_evaluation(action, result):
     """Evaluate the actual Roblox bridge envelope instead of its JSON-string wrapper."""
     payload = action_result_payload(result)
@@ -6208,18 +6225,37 @@ def autonomous_cycle(run_deadline=None):
                     or not target_path.startswith("game.")
                     or target_class not in {"Script", "LocalScript", "ModuleScript"}
                 ):
-                    action = {
-                        "type": "roblox_studio",
-                        "operation": "explorer",
-                        "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
-                    }
-                    decision["action"] = action
-                    decision["summary"] = (
-                        "Preflight blocked an unverified script path; inspect the live Explorer hierarchy first."
+                    verified_scripts = roblox_verified_script_paths(explorer_snapshot)
+                    replacement_path = next(
+                        (path for path in verified_scripts if path != target_path),
+                        None,
                     )
+                    if replacement_path:
+                        action = {
+                            "type": "roblox_studio",
+                            "operation": "read_script",
+                            "arguments": json.dumps({"path": replacement_path}, separators=(",", ":")),
+                        }
+                        summary = (
+                            "Preflight rejected an invented/non-script path and selected an exact existing "
+                            "railway-related script from the Explorer evidence."
+                        )
+                        print("ROBLOX SCRIPT PREFLIGHT: replaced unverified path with an existing Explorer script.")
+                    else:
+                        action = {
+                            "type": "roblox_studio",
+                            "operation": "explorer",
+                            "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+                        }
+                        summary = (
+                            "Preflight blocked an unverified script path; no existing script was proven by "
+                            "the cached Explorer tree, so inspect the live hierarchy."
+                        )
+                        print("ROBLOX SCRIPT PREFLIGHT: no verified script available; forcing Explorer.")
+                    decision["action"] = action
+                    decision["summary"] = summary
                     kind = "roblox_studio"
                     roblox_explorer_recovery_forced = True
-                    print("ROBLOX SCRIPT PREFLIGHT: blocked unverified path; forcing Explorer.")
                 elif studio_operation == "write_script":
                     cached_read = context.get("previous_roblox_script_read")
                     cached_path = None
@@ -6254,6 +6290,41 @@ def autonomous_cycle(run_deadline=None):
                         )
                         kind = "roblox_studio"
                         print("ROBLOX SCRIPT PREFLIGHT: rejected malformed source payload.")
+
+        if roblox_game_scope and kind == "roblox_studio" and action.get("operation") == "create_instance":
+            try:
+                create_args = json.loads(action.get("arguments", "{}"))
+            except (TypeError, ValueError):
+                create_args = {}
+            generic_names = {"part", "obstacle", "platform", "testpart", "newpart", "block", "placeholder"}
+            requested_name = str(create_args.get("name", "")).strip().casefold()
+            if requested_name in generic_names:
+                verified_scripts = roblox_verified_script_paths(context.get("previous_roblox_explorer"))
+                if verified_scripts:
+                    action = {
+                        "type": "roblox_studio",
+                        "operation": "read_script",
+                        "arguments": json.dumps({"path": verified_scripts[0]}, separators=(",", ":")),
+                    }
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "Blocked a generic placeholder object; inspect an existing railway-related script "
+                        "before proposing a purposeful game change."
+                    )
+                    print("ROBLOX PLACEHOLDER GUARD: blocked generic object creation; reading existing script.")
+                else:
+                    action = {
+                        "type": "roblox_studio",
+                        "operation": "explorer",
+                        "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
+                    }
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "Blocked a generic placeholder object; inspect the live game hierarchy before creating anything."
+                    )
+                    print("ROBLOX PLACEHOLDER GUARD: blocked generic object creation; forcing Explorer.")
+                kind = "roblox_studio"
+                roblox_explorer_recovery_forced = True
 
         if roblox_game_scope and kind != "roblox_studio":
             fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
