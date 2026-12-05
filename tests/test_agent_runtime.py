@@ -121,6 +121,23 @@ class ContinuousAgentTests(unittest.TestCase):
         tool_result = json.loads(next(m["content"] for m in result.messages if m.get("role") == "tool"))
         self.assertIn("nvidia_diagnosis", tool_result)
 
+
+    def test_legacy_failure_classifier_triggers_nvidia(self):
+        escalations = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "missing", "function": {"name": "read_file", "arguments": "{\"path\":\"missing.txt\"}"},
+            }]}},
+            tools=[tool("read_file")],
+            execute_tool=lambda name, args: "File does not exist.",
+            is_tool_failure=lambda result: result == "File does not exist.",
+            escalate_problem=lambda problem: escalations.append(problem) or {"diagnosis": "Check path"},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="read")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["tool"], "read_file")
+
     def test_repeated_identical_failure_trips_recovery_guard(self):
         counter = 0
         def transport(messages, tools, model):
