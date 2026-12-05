@@ -5726,21 +5726,34 @@ how it was verified. Do not reveal private chain-of-thought.
 """.strip()
 
 
+def _v2_redact_value(value, max_string_chars=200000):
+    """Redact secrets recursively without corrupting long JSON/tool-call payloads."""
+    if isinstance(value, str):
+        redacted = value
+        for pattern, replacement in _REDACTION_PATTERNS:
+            redacted = pattern.sub(replacement, redacted)
+        return redacted[:max_string_chars]
+    if isinstance(value, dict):
+        return {
+            str(key): _v2_redact_value(item, max_string_chars)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_v2_redact_value(item, max_string_chars) for item in value]
+    if isinstance(value, tuple):
+        return [_v2_redact_value(item, max_string_chars) for item in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _v2_redact_value(str(value), max_string_chars)
+
+
 def _v2_sanitise_messages(messages):
-    """Redact secrets from each transcript field without truncating the whole conversation."""
+    """Redact secrets recursively while preserving native tool-call JSON."""
     safe = []
     for message in list(messages or [])[-220:]:
         if not isinstance(message, dict):
             continue
-        item = {}
-        for key, value in message.items():
-            if isinstance(value, str):
-                item[key] = redact_sensitive(value)[:30000]
-            elif key in {"tool_calls"} and isinstance(value, list):
-                item[key] = json.loads(redact_sensitive(value))
-            else:
-                item[key] = value
-        safe.append(item)
+        safe.append(_v2_redact_value(message))
     return safe
 
 
@@ -5828,7 +5841,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "current_context": context,
         "current_goal": goal_text,
     }
-    task_text = redact_sensitive(json.dumps(task_payload, ensure_ascii=False, default=str))
+    task_text = json.dumps(_v2_redact_value(task_payload), ensure_ascii=False, default=str)
 
     tool_fields = {
         name: fields
