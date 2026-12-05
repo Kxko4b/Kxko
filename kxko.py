@@ -3948,7 +3948,7 @@ def normalize_roblox_color_value(value):
         text = value.strip()
         if text.casefold() in named:
             return named[text.casefold()]
-        rgb = re.fullmatch(
+            r"rgb\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)",
             r"rgb\\s*\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*\\)",
             text,
             flags=re.IGNORECASE,
