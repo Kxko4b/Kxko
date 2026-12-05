@@ -7935,6 +7935,26 @@ def autonomous_cycle(run_deadline=None):
     signature = None
     action_attempt_limit = budget.limits["max_action_attempts_per_cycle"]
 
+    # An explicitly requested scenery batch is an owner-approved implementation
+    # subtask. Run it before consulting a planner model so a provider timeout or
+    # an irrelevant model suggestion cannot turn it back into script-reading.
+    scenery_focus = load_roblox_scenery_focus()
+    scenery_decision = (
+        owner_task_model_failure_fallback(owner_task_messages, goals, context)
+        if isinstance(scenery_focus, dict) and scenery_focus.get("status") == "active"
+        else None
+    )
+    if (
+        isinstance(scenery_decision, dict)
+        and isinstance(scenery_decision.get("action"), dict)
+        and scenery_decision["action"].get("type") == "roblox_studio"
+        and scenery_decision["action"].get("operation") == "scenery_batch"
+    ):
+        action_attempt_limit = 1
+        print("ROBLOX SCENERY OVERRIDE: executing the explicit geometry batch without a planning-model call.")
+    else:
+        scenery_decision = None
+
     # An installed Rail Builder source repair is a deterministic, already
     # diagnosed file task. Do not let a successful-but-irrelevant model answer
     # send the agent back to passive Studio status/Explorer checks.
@@ -7967,7 +7987,11 @@ def autonomous_cycle(run_deadline=None):
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
-            if rail_builder_decision is not None:
+            if scenery_decision is not None:
+                decision = scenery_decision
+                scenery_decision = None
+                print("DETERMINISTIC ROBLOX SCENERY ACTION:", decision.get("action", {}).get("operation"))
+            elif rail_builder_decision is not None:
                 decision = rail_builder_decision
                 rail_builder_decision = None
                 print("DETERMINISTIC RAIL BUILDER ACTION:", decision.get("action", {}).get("type"))
