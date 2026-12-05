@@ -181,5 +181,34 @@ class RobloxGamePriorityTests(unittest.TestCase):
         close_apps.assert_not_called()
 
 
+    def test_malformed_read_model_action_recovers_to_valid_read_only_explorer(self):
+        malformed = {
+            "type": "roblox_studio",
+            "operation": "read_model",
+        }
+        fallback = kxko.recover_invalid_roblox_game_action(
+            malformed,
+            self.owner_message(),
+            [(52, "Roblox game development in existing Place1", "active")],
+            {"recent_actions": [], "recently_failed_actions": []},
+        )
+
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback["type"], "roblox_studio")
+        self.assertEqual(fallback["operation"], "explorer")
+        arguments = json.loads(fallback["arguments"])
+        self.assertIn("root_path", arguments)
+        self.assertEqual(kxko.validate_action(fallback), None)
+
+    def test_malformed_roblox_action_does_not_trigger_fallback_for_other_goals(self):
+        malformed = {"type": "roblox_studio", "operation": "read_model"}
+        fallback = kxko.recover_invalid_roblox_game_action(
+            malformed,
+            [("owner-message", "conversation", "message", "Work on the unrelated website project.")],
+            [(53, "Website development", "active")],
+            {"recent_actions": [], "recently_failed_actions": []},
+        )
+        self.assertIsNone(fallback)
+
 if __name__ == "__main__":
     unittest.main()
