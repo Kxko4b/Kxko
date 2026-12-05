@@ -15,6 +15,69 @@ def tool(name, *, parallel_safe=False):
 
 
 class ContinuousAgentTests(unittest.TestCase):
+
+    def test_malformed_tool_arguments_escalate_to_nvidia_then_recover(self):
+        requests = []
+        escalations = []
+        executed = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {"message": {"role": "assistant", "content": "Inspecting.", "tool_calls": [{
+                    "id": "bad-call",
+                    "function": {"name": "read", "arguments": "{\"path\":"},
+                }]}}
+            if len(requests) == 2:
+                self.assertIn("NVIDIA diagnosis", messages[-1]["content"])
+                return {"message": {"role": "assistant", "tool_calls": [{
+                    "id": "fixed-call",
+                    "function": {"name": "read", "arguments": "{\"path\":\"project.txt\"}"},
+                }]}}
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "fixed-call")
+            return {"message": {"role": "assistant", "content": "Read completed."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return valid JSON arguments."},
+        )
+        result = agent.run(system_prompt="s", task="Read the project file.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(executed, [("read", {"path": "project.txt"})])
+        self.assertNotIn("tool_calls", next(
+            message for message in result.messages
+            if message.get("role") == "assistant" and message.get("content") == "Inspecting."
+        ))
+
+    def test_repeated_identical_malformed_tool_call_pauses_after_nvidia_escalation(self):
+        checkpoints = []
+        escalations = []
+        raw_call = {
+            "id": "bad-call",
+            "function": {"name": "read", "arguments": "{\"path\":"},
+        }
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {
+                "role": "assistant",
+                "content": "Trying to inspect.",
+                "tool_calls": [raw_call],
+            }},
+            tools=[tool("read")],
+            execute_tool=lambda *args: self.fail("malformed call must never execute"),
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Fix JSON"},
+            checkpoint=checkpoints.append,
+            repeat_failure_limit=2,
+        )
+        result = agent.run(system_prompt="s", task="read")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "repeated_identical_invalid_tool_call")
+        self.assertEqual(len(escalations), 2)
+        self.assertEqual(checkpoints[-1]["failure_counts"][escalations[-1]["failure_signature"]], 2)
+
     def test_same_conversation_continues_until_final_answer(self):
         requests = []
         executed = []
