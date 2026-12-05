@@ -56,6 +56,7 @@ async function freeToolModels(apiKey: string): Promise<ModelRecord[]> {
   const models = (payload?.data ?? [])
     .filter((model: any) =>
       typeof model?.id === "string" &&
+      !/^nvidia\//i.test(model.id) &&
       Array.isArray(model?.supported_parameters) &&
       model.supported_parameters.includes("tools") &&
       Array.isArray(model?.architecture?.output_modalities) &&
