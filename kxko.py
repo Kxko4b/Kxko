@@ -6154,10 +6154,24 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
 
     def resource_check():
         snapshot = ResourceSnapshot.capture()
-        if snapshot.available_memory_mb and snapshot.available_memory_mb < 300:
-            return {"allow_work": False, "reason": "Windows has less than 300 MB available memory."}
+        plan = ResourcePolicy(
+            max_parallel_tasks=4,
+            memory_reserve_mb=1800,
+        ).plan(snapshot)
+        if snapshot.memory_percent >= 98 or (
+            snapshot.available_memory_mb and snapshot.available_memory_mb < 500
+        ):
+            return {
+                "allow_work": False,
+                "reason": (
+                    "Windows is under critical resource pressure; preserve memory and "
+                    "resume the task after the pressure clears."
+                ),
+            }
         return {
             "allow_work": True,
+            "max_parallel_tools": plan.max_parallel_tasks,
+            "resource_policy": plan.reason,
             "cpu_percent": snapshot.cpu_percent,
             "memory_percent": snapshot.memory_percent,
             "available_memory_mb": snapshot.available_memory_mb,
