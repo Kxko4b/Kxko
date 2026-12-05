@@ -808,63 +808,145 @@ class ContinuousToolAgent:
                                  tool_calls=tool_calls_total, status="paused", reason=reason)
                 return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
 
-            # Unknown tools are returned as structured errors for the model to fix.
+            # Persist the assistant's tool-call envelope before executing anything.
+            # A host crash after this point can therefore be reconciled without
+            # blindly replaying a write, launch, delete or other side effect.
+            tool_calls_total += len(calls)
+            self._checkpoint(
+                task_id=task_id, messages=messages, model=model, turns=turns,
+                tool_calls=tool_calls_total, status="tool_calls_ready",
+            )
+
             specs = [self.tool_specs.get(call["name"]) for call in calls]
             can_parallelise = (
                 dynamic_parallel_limit > 1
                 and len(calls) > 1
                 and all(spec is not None and spec.parallel_safe for spec in specs)
             )
-            results: dict[str, Any] = {}
+            approval_required = False
+
             if can_parallelise:
+                # Parallel batches are restricted to explicitly read-only tools.
+                # Treat all operations as in-flight until every result is saved.
+                self._in_flight_calls = {
+                    call["id"]: {
+                        "id": call["id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"],
+                        "started_at": time.time(),
+                    }
+                    for call in calls
+                }
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="executing_tools",
+                )
+                results: dict[str, Any] = {}
                 with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
                     futures = {pool.submit(self._execute_one, call): call for call in calls}
                     for future in as_completed(futures):
-                        call, result = future.result()
-                        results[call["id"]] = result
+                        call = futures[future]
+                        try:
+                            executed_call, result = future.result()
+                        except Exception as error:
+                            executed_call = call
+                            result = {
+                                "success": False,
+                                "error_type": "executor_thread_failure",
+                                "error": type(error).__name__ + ": " + str(error),
+                            }
+                            if self.escalate_problem is not None:
+                                try:
+                                    result["nvidia_diagnosis"] = self.escalate_problem({
+                                        "kind": "parallel_tool_executor_failure",
+                                        "tool": call["name"],
+                                        "arguments": call["arguments"],
+                                        "error": result["error"],
+                                    })
+                                except Exception as escalation_error:
+                                    result["nvidia_escalation_error"] = (
+                                        type(escalation_error).__name__ + ": " + str(escalation_error)
+                                    )
+                        results[executed_call["id"]] = result
+
+                for call in calls:
+                    result = results[call["id"]]
+                    if isinstance(result, Mapping) and (
+                        result.get("approval_required") is True
+                        or result.get("status") == "approval_required"
+                    ):
+                        approval_required = True
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "name": call["name"],
+                        "content": self._json_text(result, self.result_char_limit),
+                    })
+                self._in_flight_calls.clear()
+                status = "approval_required" if approval_required else "active"
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status=status,
+                    reason="owner_approval_required" if approval_required else None,
+                )
             else:
-                # Preserve model order for state changes. Once a tool requests
-                # owner approval, do not execute later calls from the same
-                # assistant response until that exact operation is approved.
+                # State-changing operations run in model order and are checkpointed
+                # separately. Only the current call is marked in-flight; later
+                # calls remain safely identifiable as not yet started.
                 approval_encountered = False
                 for call in calls:
                     if approval_encountered:
-                        results[call["id"]] = {
-                            "status": "deferred",
-                            "success": None,
-                            "reason": "A previous operation in this batch is waiting for owner approval.",
-                        }
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "name": call["name"],
+                            "content": self._json_text({
+                                "success": False,
+                                "status": "deferred",
+                                "error_type": "owner_approval_pending",
+                                "reason": "A previous operation in this batch is waiting for owner approval.",
+                            }, self.result_char_limit),
+                        })
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="approval_required",
+                            reason="owner_approval_required",
+                        )
                         continue
+
+                    self._in_flight_calls = {
+                        call["id"]: {
+                            "id": call["id"],
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                            "started_at": time.time(),
+                        }
+                    }
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="executing_tool",
+                    )
                     executed_call, result = self._execute_one(call)
-                    results[executed_call["id"]] = result
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": executed_call["id"],
+                        "name": executed_call["name"],
+                        "content": self._json_text(result, self.result_char_limit),
+                    })
+                    self._in_flight_calls.clear()
                     if isinstance(result, Mapping) and (
                         result.get("approval_required") is True
                         or result.get("status") == "approval_required"
                     ):
                         approval_encountered = True
+                        approval_required = True
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total,
+                        status="approval_required" if approval_encountered else "active",
+                        reason="owner_approval_required" if approval_encountered else None,
+                    )
 
-            tool_calls_total += len(calls)
-            approval_required = False
-            for call in calls:
-                result = results[call["id"]]
-                if isinstance(result, Mapping) and (
-                    result.get("approval_required") is True
-                    or result.get("status") == "approval_required"
-                ):
-                    approval_required = True
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call["id"],
-                    "name": call["name"],
-                    "content": self._json_text(result, self.result_char_limit),
-                })
-
-            status = "approval_required" if approval_required else "active"
-            self._checkpoint(
-                task_id=task_id, messages=messages, model=model, turns=turns,
-                tool_calls=tool_calls_total, status=status,
-                reason="owner_approval_required" if approval_required else None,
-            )
             if approval_required:
                 return AgentResult(
                     "approval_required", last_content, model, turns,
