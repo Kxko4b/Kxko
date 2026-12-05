@@ -8,6 +8,7 @@ staged changes, unsupported file types, secrets/config files, and divergence.
 from __future__ import annotations
 
 import argparse
+import json
 import datetime as dt
 import logging
 import os
