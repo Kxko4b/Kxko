@@ -308,16 +308,26 @@ class ContinuousToolAgent:
             if isinstance(item.get("content"), str) and item["content"].strip():
                 summary_lines.append("- Assistant update: " + item["content"][:500])
 
-        summary = (
+        summary_header = (
             "COMPACTED TASK HISTORY: Older turns were summarised to preserve context length. "
             "These are completed operations and their recorded results; do not assume any "
-            "operation succeeded beyond the result shown. Re-inspect current state when needed.\n"
-            + "\n".join(summary_lines[-80:])
+            "operation succeeded beyond the result shown. Re-inspect current state when needed."
         )
         summary_limit = min(24000, max(1000, self.max_conversation_chars // 4))
+        remaining = max(0, summary_limit - len(summary_header) - 1)
+        # Keep the newest observations first when the summary itself is capped.
+        # Older results are less useful than the most recent state of the task.
+        selected_summary_lines = []
+        for line in reversed(summary_lines):
+            cost = len(line) + (1 if selected_summary_lines else 0)
+            if cost > remaining:
+                continue
+            selected_summary_lines.append(line)
+            remaining -= cost
+        summary = summary_header + "\n" + "\n".join(reversed(selected_summary_lines))
         compacted = [
             initial[0],
-            {"role": "system", "content": summary[:summary_limit]},
+            {"role": "system", "content": summary},
             initial[1],
         ] + messages[cutoff:]
 
