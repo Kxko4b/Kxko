@@ -6455,7 +6455,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         result.status in {"completed", "approval_required", "cancelled"}
         or (
             result.status == "paused"
-            and result.reason == "emergency_elapsed_time_limit"
+            and (
+                result.reason == "emergency_elapsed_time_limit"
+                or str(result.reason or "").startswith("resource_guard:")
+            )
         )
     )
 
