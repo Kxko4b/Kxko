@@ -2160,6 +2160,32 @@ def roblox_game_development_action(messages, goals=None, context=None):
     return None
 
 
+def recover_invalid_roblox_game_action(action, messages, goals=None, context=None):
+    """Replace a malformed Roblox model call with a safe live-place inspection.
+
+    This is only for the active Place1 game-development goal. The recovery path
+    never attempts to repair or execute the malformed request; it selects an
+    untried read-only Explorer or script inspection from the existing fallback.
+    """
+    if not isinstance(action, dict) or action.get("type") != "roblox_studio":
+        return None
+    if not roblox_game_development_requested(messages, goals):
+        return None
+
+    fallback = roblox_game_development_action(messages, goals, context)
+    if not isinstance(fallback, dict):
+        return None
+    if fallback.get("type") != "roblox_studio" or fallback.get("operation") not in {
+        "explorer", "read_script",
+    }:
+        return None
+    try:
+        validate_action(fallback)
+    except (ValueError, TypeError):
+        return None
+    return fallback
+
+
 def action_failure_signature(action):
     canonical = json.dumps(action, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -2180,6 +2206,26 @@ def compact_gateway_user_context(user, task="complex_work"):
             "previous_evaluations": [
                 str(item)[:220] for item in user.get("previous_evaluations", [])[:2]
             ] if isinstance(user.get("previous_evaluations"), list) else [],
+        }
+
+    if task == "problem_escalation":
+        # Incident reports have a different shape from normal owner-task context.
+        # Preserve the evidence that NVIDIA needs instead of compacting it away.
+        raw_failures = user.get("provider_failures", [])
+        if not isinstance(raw_failures, list):
+            raw_failures = [raw_failures] if raw_failures else []
+        raw_fields = user.get("required_fields", [])
+        if not isinstance(raw_fields, list):
+            raw_fields = []
+        task_excerpt = user.get("task_excerpt", "")
+        if not isinstance(task_excerpt, str):
+            task_excerpt = json.dumps(task_excerpt, ensure_ascii=False, default=str)
+        return {
+            "incident_kind": str(user.get("kind", ""))[:120],
+            "requested_profile": str(user.get("requested_profile", ""))[:80],
+            "required_fields": [str(item)[:80] for item in raw_fields[:12]],
+            "provider_failures": [str(item)[:1200] for item in raw_failures[:10]],
+            "task_excerpt": task_excerpt[:6000],
         }
 
     def clipped(value, string_limit=300, list_limit=5, depth=0):
@@ -5698,7 +5744,7 @@ Use read_file to inspect existing source files. Use edit_file to update an exist
 - complete_goal: {"type":"complete_goal","id":1}
 - register_project: {"type":"register_project","name":"...","description":"..."}
 - create_project_plan: {"type":"create_project_plan","name":"...","description":"...","completion_criteria":"...","tasks":[{"title":"...","description":"..."}]}
-For Roblox development, use the live Roblox Studio integration, not desktop clicking or standalone Lua files as a substitute. Action format: {"type":"roblox_studio","operation":"create_instance","arguments":{"class_name":"Part","name":"ExamplePart","parent_path":"game.Workspace","properties":{"Anchored":true}}}. The arguments field may be a JSON object (preferred) or a JSON-encoded object string. Keep operation at the top level. For client-side player scripts placed in StarterPlayerScripts, use LocalScript, not Script. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output, and playtest. Never invent a feature such as jump boosts or movement changes merely to create activity; first infer a concrete need from the actual place hierarchy, existing scripts, and game design. After a script/path failure, the next cycle is deterministically forced to explorer(game, depth 5). A script edit is only permitted after a successful Explorer snapshot contains the exact full path and a successful read_script of that same path; write_script must include the complete updated source as a plain string under 50 KB. Use create_instance to build Parts, MeshParts, Models, folders, UI, effects, sounds, constraints and scripts. Its arguments JSON MUST include "class_name" with an exact supported Roblox class name (for example {"class_name":"Part","name":"NewPart","parent_path":"game.Workspace","properties":{"Anchored":true}}); never omit it or put it under another key. For read_script, write_script, update_instance and delete_instance, arguments MUST contain "path" as a full Explorer path such as "game.Workspace.Part" (not parent_path). If the path starts with a service name such as "Workspace.Part", the bridge can normalize it, but prefer the full "game." prefix. Use parent_path ONLY with create_instance. Use update_instance to change properties; use delete_instance for obsolete descendants (game root and top-level services are protected); use write_script to create a complete replacement for an existing Script, LocalScript or ModuleScript. The active Place1 development goal authorises normal creation, editing and deletion without additional approval prompts. Build in coherent batches, inspect the hierarchy and scripts, and test changes. After successful build/edit operations the bridge automatically captures the Roblox Studio window and returns a critique from an installed model whose Ollama metadata confirms vision capability. Read that critique and make another concrete improvement when useful, then capture and inspect again. Always inspect Output and playtest diagnostics. Do not mark the game complete until actual Studio operations and a playtest have been verified. If the plugin is disconnected, report the exact setup blocker and do not claim Studio work was performed.
+For Roblox development, use the live Roblox Studio integration, not desktop clicking or standalone Lua files as a substitute. Action format: {"type":"roblox_studio","operation":"create_instance","arguments":{"class_name":"Part","name":"ExamplePart","parent_path":"game.Workspace","properties":{"Anchored":true}}}. The arguments field may be a JSON object (preferred) or a JSON-encoded object string. Keep operation at the top level. For client-side player scripts placed in StarterPlayerScripts, use LocalScript, not Script. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output, and playtest. There is NO "read_model" operation: use explorer to inspect instances and Models, and use read_script only for Script, LocalScript, or ModuleScript source. Every roblox_studio action must include both operation and arguments. Never invent a feature such as jump boosts or movement changes merely to create activity; first infer a concrete need from the actual place hierarchy, existing scripts, and game design. After a script/path failure, the next cycle is deterministically forced to explorer(game, depth 5). A script edit is only permitted after a successful Explorer snapshot contains the exact full path and a successful read_script of that same path; write_script must include the complete updated source as a plain string under 50 KB. Use create_instance to build Parts, MeshParts, Models, folders, UI, effects, sounds, constraints and scripts. Its arguments JSON MUST include "class_name" with an exact supported Roblox class name (for example {"class_name":"Part","name":"NewPart","parent_path":"game.Workspace","properties":{"Anchored":true}}); never omit it or put it under another key. For read_script, write_script, update_instance and delete_instance, arguments MUST contain "path" as a full Explorer path such as "game.Workspace.Part" (not parent_path). If the path starts with a service name such as "Workspace.Part", the bridge can normalize it, but prefer the full "game." prefix. Use parent_path ONLY with create_instance. Use update_instance to change properties; use delete_instance for obsolete descendants (game root and top-level services are protected); use write_script to create a complete replacement for an existing Script, LocalScript or ModuleScript. The active Place1 development goal authorises normal creation, editing and deletion without additional approval prompts. Build in coherent batches, inspect the hierarchy and scripts, and test changes. After successful build/edit operations the bridge automatically captures the Roblox Studio window and returns a critique from an installed model whose Ollama metadata confirms vision capability. Read that critique and make another concrete improvement when useful, then capture and inspect again. Always inspect Output and playtest diagnostics. Do not mark the game complete until actual Studio operations and a playtest have been verified. If the plugin is disconnected, report the exact setup blocker and do not claim Studio work was performed.
 - update_project_task: {"type":"update_project_task","task_id":1,"status":"in_progress","result":"..."}
 - update_project: {"type":"update_project","id":1,"status":"completed"}
 - save_blender_project: {"type":"save_blender_project","project_db_id":1,"blender_project_id":"scene_0123456789ab"}
@@ -7560,18 +7606,46 @@ def autonomous_cycle(run_deadline=None):
             validate_action(action)
         except (ValueError, TypeError) as error:
             print("\nINVALID ACTION:", action, "|", str(error)[:200])
-            expected = ""
-            if isinstance(action, dict) and action.get("type") in ACTION_FIELDS:
-                fields = sorted(ACTION_FIELDS[action["type"]] | {"type"})
-                expected = " Expected fields: " + ", ".join(fields) + "."
-            context["instruction"] = (
-                "Previous action invalid ("
-                + str(error)[:200]
-                + ")."
-                + expected
-                + " Choose one work tool with exactly those fields."
+            recoverable_roblox_schema_error = (
+                isinstance(action, dict)
+                and action.get("type") == "roblox_studio"
+                and any(marker in str(error) for marker in (
+                    "Malformed roblox_studio action",
+                    "Unsupported Roblox Studio operation",
+                    "Roblox Studio arguments",
+                ))
             )
-            continue
+            recovery_action = (
+                recover_invalid_roblox_game_action(
+                    action, owner_task_messages, goals, context
+                )
+                if recoverable_roblox_schema_error else None
+            )
+            if recovery_action is not None:
+                action = recovery_action
+                decision["action"] = recovery_action
+                decision["summary"] = (
+                    "Recovered from an invalid Roblox Studio request by inspecting the existing Place1 "
+                    "Explorer hierarchy before attempting any game changes."
+                )
+                print(
+                    "ROBLOX ACTION RECOVERY:",
+                    "replaced malformed model operation with read-only",
+                    recovery_action["operation"],
+                )
+            else:
+                expected = ""
+                if isinstance(action, dict) and action.get("type") in ACTION_FIELDS:
+                    fields = sorted(ACTION_FIELDS[action["type"]] | {"type"})
+                    expected = " Expected fields: " + ", ".join(fields) + "."
+                context["instruction"] = (
+                    "Previous action invalid ("
+                    + str(error)[:200]
+                    + ")."
+                    + expected
+                    + " Choose one work tool with exactly those fields."
+                )
+                continue
 
         kind = action["type"]
 

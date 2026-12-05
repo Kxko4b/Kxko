@@ -75,5 +75,31 @@ class GatewayPromptCompactionTests(unittest.TestCase):
         self.assertEqual(len(compact["previous_evaluations"]), 2)
 
 
+    def test_problem_escalation_keeps_provider_failures_and_task_excerpt(self):
+        user = {
+            "kind": "ai_provider_exhaustion",
+            "requested_profile": "engineering",
+            "required_fields": ["root_cause", "diagnosis", "repair", "verification"],
+            "provider_failures": [
+                "Groq HTTP 429: token/day quota exhausted",
+                "Cohere HTTP 429: trial monthly request limit",
+            ],
+            "task_excerpt": (
+                "ACTIVE OWNER GOAL: Roblox game development in existing Place1. "
+                "Malformed action: read_model had no arguments. "
+                "Recent evidence: last Studio bridge call timed out."
+            ),
+        }
+
+        compact = kxko.compact_gateway_user_context(user, "problem_escalation")
+
+        self.assertEqual(compact["incident_kind"], "ai_provider_exhaustion")
+        self.assertEqual(compact["requested_profile"], "engineering")
+        self.assertIn("Groq HTTP 429", compact["provider_failures"][0])
+        self.assertIn("Cohere HTTP 429", compact["provider_failures"][1])
+        self.assertIn("existing Place1", compact["task_excerpt"])
+        self.assertEqual(compact["required_fields"], user["required_fields"])
+
+
 if __name__ == "__main__":
     unittest.main()
