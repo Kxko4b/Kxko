@@ -85,3 +85,31 @@ Deno.test("research profile prefers reasoning while fast profile preserves throu
     throw new Error("Fast profile should preserve the catalogue throughput order.");
   }
 });
+
+
+import { freeToolModelFallbacks } from "./pricing.ts";
+
+Deno.test("paid model configuration falls back only to strictly free 32k tool models", () => {
+  const models = [
+    { id: "paid/coder-model", pricing: { prompt: "0.1", completion: "0.2" }, context_length: 128_000 },
+    { id: "small/free-reasoner", pricing: { prompt: "0", completion: "0" }, context_length: 8_000 },
+    { id: "fast/free", pricing: { prompt: "0", completion: "0" }, context_length: 64_000 },
+    { id: "reasoning/free", pricing: { prompt: "0", completion: "0" }, context_length: 64_000 },
+    { id: "unknown-price/free", pricing: { prompt: "0", completion: null }, context_length: 64_000 },
+  ];
+  const fallbacks = freeToolModelFallbacks(models, "engineering", "paid/coder-model", 3);
+  if (fallbacks.join(",") !== "fast/free,reasoning/free") {
+    throw new Error("Fallbacks must exclude paid/unknown-price/small-context models.");
+  }
+});
+
+Deno.test("pinned free model is excluded from its own fallback list", () => {
+  const models = [
+    { id: "reasoning/free", pricing: { prompt: "0", completion: "0" }, context_length: 64_000 },
+    { id: "coder/free", pricing: { prompt: "0", completion: "0" }, context_length: 64_000 },
+  ];
+  const fallbacks = freeToolModelFallbacks(models, "engineering", "reasoning/free", 2);
+  if (fallbacks.includes("reasoning/free") || !fallbacks.includes("coder/free")) {
+    throw new Error("The pinned model must not be repeated in the fallback list.");
+  }
+});
