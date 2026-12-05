@@ -1,0 +1,1072 @@
+"""Continuous hosted-model tool-use runtime.
+
+The model owns planning and action selection. This module only transports turns,
+executes registered tools, records observations, and returns those observations
+to the same conversation. It deliberately has no autonomous planning loop.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+import hashlib
+import json
+import time
+from typing import Any, Callable, Iterable, Mapping
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    parallel_safe: bool = False
+    risk: str = "normal"
+
+    def as_api_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    status: str
+    content: str
+    model: str | None
+    turns: int
+    tool_calls: int
+    messages: list[dict[str, Any]]
+    reason: str | None = None
+
+
+class ContinuousToolAgent:
+    """Run one task as one model conversation with as many tool turns as needed.
+
+    There is no small fixed action-cycle count. The large call/turn ceilings and
+    wall clock are emergency runaway guards, not a workflow step budget.
+    """
+
+    def __init__(
+        self,
+        *,
+        transport: Callable[[list[dict[str, Any]], list[dict[str, Any]], str | None], Mapping[str, Any]],
+        tools: Iterable[ToolSpec],
+        execute_tool: Callable[[str, dict[str, Any]], Any],
+        escalate_problem: Callable[[dict[str, Any]], Any] | None = None,
+        checkpoint: Callable[[dict[str, Any]], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        resource_check: Callable[[], Any] | None = None,
+        verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
+        is_tool_failure: Callable[[Any], bool] | None = None,
+        before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
+        max_parallel_tools: int = 4,
+        max_tool_calls: int = 5000,
+        max_turns: int = 2048,
+        max_elapsed_seconds: float = 8 * 60 * 60,
+        repeat_failure_limit: int = 3,
+        result_char_limit: int = 30000,
+        max_conversation_messages: int = 180,
+        keep_recent_messages: int = 120,
+        max_conversation_chars: int = 160000,
+    ):
+        self.transport = transport
+        self.tool_specs = {tool.name: tool for tool in tools}
+        self.execute_tool = execute_tool
+        self.escalate_problem = escalate_problem
+        self.checkpoint = checkpoint
+        self.should_stop = should_stop or (lambda: False)
+        self.resource_check = resource_check
+        self.verify_completion = verify_completion
+        self.is_tool_failure = is_tool_failure or self._is_failure
+        self.before_tool_execute = before_tool_execute
+        self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
+        self.max_tool_calls = max(1, int(max_tool_calls))
+        self.max_turns = max(1, int(max_turns))
+        self.max_elapsed_seconds = max(1.0, float(max_elapsed_seconds))
+        self.repeat_failure_limit = max(1, int(repeat_failure_limit))
+        self.result_char_limit = max(1000, int(result_char_limit))
+        self.max_conversation_messages = max(20, int(max_conversation_messages))
+        self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
+        self.max_conversation_chars = max(20000, int(max_conversation_chars))
+        self._failure_counts: dict[str, int] = {}
+        self._in_flight_calls: dict[str, dict[str, Any]] = {}
+        self._failure_lock = __import__("threading").Lock()
+        self._total_tool_calls = 0
+
+    @staticmethod
+    def _json_text(value: Any, limit: int) -> str:
+        try:
+            rendered = json.dumps(value, ensure_ascii=False, default=str)
+        except Exception:
+            rendered = json.dumps({"result": str(value)}, ensure_ascii=False)
+        return rendered[:limit]
+
+    @staticmethod
+    def _is_failure(result: Any) -> bool:
+        if isinstance(result, BaseException):
+            return True
+        if isinstance(result, Mapping):
+            if result.get("approval_required") is True or result.get("status") == "approval_required":
+                return False
+            if result.get("success") is False or result.get("ok") is False:
+                return True
+            if result.get("error"):
+                return True
+            if str(result.get("status", "")).casefold() in {"error", "failed", "failure"}:
+                return True
+        if isinstance(result, str):
+            text = result.lstrip().casefold()
+            return text.startswith((
+                "action failed:", "action rejected:", "rejected:",
+                "error:", "exception:", "failed:",
+            ))
+        return False
+
+    @staticmethod
+    def _failure_signature(name: str, arguments: Mapping[str, Any], result: Any) -> str:
+        payload = {
+            "tool": name,
+            "arguments": arguments,
+            "error": str(result)[:2000],
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _extract_message(response: Mapping[str, Any]) -> tuple[dict[str, Any], str | None, str | None]:
+        if not isinstance(response, Mapping):
+            raise TypeError("Model transport must return an object.")
+
+        model = response.get("model")
+        message = response.get("message")
+        if isinstance(message, Mapping):
+            finish_reason = response.get("finish_reason")
+            return (
+                dict(message),
+                str(model) if model else None,
+                str(finish_reason) if finish_reason is not None else None,
+            )
+
+        choices = response.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+            choice = choices[0]
+            message = choice.get("message")
+            if isinstance(message, Mapping):
+                finish_reason = choice.get("finish_reason")
+                return (
+                    dict(message),
+                    str(model) if model else None,
+                    str(finish_reason) if finish_reason is not None else None,
+                )
+
+        # A compact adapter may return the assistant message directly.
+        if response.get("role") == "assistant":
+            finish_reason = response.get("finish_reason")
+            return (
+                dict(response),
+                str(model) if model else None,
+                str(finish_reason) if finish_reason is not None else None,
+            )
+        raise ValueError("Model response did not contain an assistant message.")
+
+    @staticmethod
+    def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+        raw_calls = message.get("tool_calls", [])
+        if raw_calls is None:
+            return []
+        if not isinstance(raw_calls, list):
+            raise ValueError("Assistant tool_calls must be a list.")
+        calls = []
+        seen_ids: set[str] = set()
+        for index, raw in enumerate(raw_calls):
+            if not isinstance(raw, Mapping):
+                raise ValueError("A tool call must be an object.")
+            function = raw.get("function")
+            if not isinstance(function, Mapping):
+                raise ValueError("A tool call is missing its function object.")
+            name = function.get("name")
+            arguments = function.get("arguments", "{}")
+            if not isinstance(name, str) or not name:
+                raise ValueError("A tool call has no function name.")
+            if isinstance(arguments, str):
+                try:
+                    parsed = json.loads(arguments)
+                except ValueError as error:
+                    raise ValueError("Tool arguments for " + name + " are not valid JSON.") from error
+            else:
+                parsed = arguments
+            if not isinstance(parsed, dict):
+                raise ValueError("Tool arguments for " + name + " must be an object.")
+            call_id = raw.get("id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                raise ValueError("A native tool call must include a non-empty ID.")
+            call_id = call_id.strip()
+            if call_id in seen_ids:
+                raise ValueError("The assistant returned duplicate tool-call IDs.")
+            seen_ids.add(call_id)
+            calls.append({"id": call_id, "name": name, "arguments": parsed})
+        return calls
+
+    def _checkpoint(
+        self,
+        *,
+        task_id: str | None,
+        messages: list[dict[str, Any]],
+        model: str | None,
+        turns: int,
+        tool_calls: int,
+        status: str,
+        reason: str | None = None,
+    ) -> None:
+        if self.checkpoint is None:
+            return
+        self.checkpoint({
+            "task_id": task_id,
+            "messages": messages,
+            "model": model,
+            "turns": turns,
+            "tool_calls": tool_calls,
+            "status": status,
+            "reason": reason,
+            "failure_counts": dict(self._failure_counts),
+            "in_flight_calls": [dict(item) for item in self._in_flight_calls.values()],
+            "updated_at": time.time(),
+        })
+
+    def _compact_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the original instruction and complete recent tool turns within a size budget."""
+        def encoded_size(items: list[dict[str, Any]]) -> int:
+            return sum(len(json.dumps(item, ensure_ascii=False, default=str)) + 1 for item in items)
+
+        if (
+            len(messages) <= self.max_conversation_messages
+            and encoded_size(messages) <= self.max_conversation_chars
+        ):
+            return messages
+
+        # A previous compaction inserts a summary system message between the
+        # original system prompt and original user task. Preserve that task
+        # verbatim on every later compaction; never let an earlier summary
+        # replace the instruction that started the conversation.
+        already_compacted = (
+            len(messages) >= 3
+            and messages[0].get("role") == "system"
+            and messages[1].get("role") == "system"
+            and str(messages[1].get("content", "")).startswith("COMPACTED TASK HISTORY:")
+            and messages[2].get("role") == "user"
+        )
+        if already_compacted:
+            initial = [messages[0], messages[2]]
+            previous_summary = str(messages[1].get("content", ""))
+            history_start = 3
+        else:
+            initial = messages[:2]
+            previous_summary = ""
+            history_start = 2
+
+        cutoff = max(history_start, len(messages) - self.keep_recent_messages)
+        # Retained history must start at a turn boundary, never with an orphaned tool result.
+        while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
+            cutoff += 1
+
+        # Prefer discarding complete older turns over sending a prompt that is
+        # likely to overflow the selected model's context window.
+        size_probe = [initial[0], {"role": "system", "content": ""}, initial[1]] + messages[cutoff:]
+        while cutoff < len(messages) and (
+            len(size_probe) > self.max_conversation_messages
+            or encoded_size(size_probe) > self.max_conversation_chars
+        ):
+            cutoff += 1
+            while cutoff < len(messages) and messages[cutoff].get("role") == "tool":
+                cutoff += 1
+            size_probe = [initial[0], {"role": "system", "content": ""}, initial[1]] + messages[cutoff:]
+
+        discarded = messages[history_start:cutoff]
+        tool_results = {
+            str(item.get("tool_call_id")): str(item.get("content", ""))
+            for item in discarded
+            if item.get("role") == "tool"
+        }
+        summary_lines = []
+        if previous_summary:
+            earlier = previous_summary.removeprefix("COMPACTED TASK HISTORY:").strip()
+            if earlier:
+                summary_lines.append("- Earlier compacted history: " + earlier[:8000])
+        for item in discarded:
+            if item.get("role") != "assistant":
+                continue
+            for call in item.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                call_id = str(call.get("id") or "")
+                name = str(function.get("name") or "unknown_tool")
+                arguments = function.get("arguments", "{}")
+                if not isinstance(arguments, str):
+                    arguments = self._json_text(arguments, 600)
+                result = tool_results.get(call_id, "result not retained")
+                summary_lines.append(
+                    "- " + name + "(" + arguments[:600] + ") => " + result[:900]
+                )
+            if isinstance(item.get("content"), str) and item["content"].strip():
+                summary_lines.append("- Assistant update: " + item["content"][:500])
+
+        summary_header = (
+            "COMPACTED TASK HISTORY: Older turns were summarised to preserve context length. "
+            "These are completed operations and their recorded results; do not assume any "
+            "operation succeeded beyond the result shown. Re-inspect current state when needed."
+        )
+        summary_limit = min(24000, max(1000, self.max_conversation_chars // 4))
+        remaining = max(0, summary_limit - len(summary_header) - 1)
+        # Keep the newest observations first when the summary itself is capped.
+        # Older results are less useful than the most recent state of the task.
+        selected_summary_lines = []
+        for line in reversed(summary_lines):
+            cost = len(line) + (1 if selected_summary_lines else 0)
+            if cost > remaining:
+                continue
+            selected_summary_lines.append(line)
+            remaining -= cost
+        summary = summary_header + "\n" + "\n".join(reversed(selected_summary_lines))
+        compacted = [
+            initial[0],
+            {"role": "system", "content": summary},
+            initial[1],
+        ] + messages[cutoff:]
+
+        # A single large observation, including the newest one, can exceed the
+        # remaining context budget. Trim only display payloads, never tool-call
+        # argument JSON, IDs, or the user's original instruction.
+        while encoded_size(compacted) > self.max_conversation_chars and len(compacted) > 3:
+            removed = False
+            for index in range(3, len(compacted)):
+                item = compacted[index]
+                if item.get("role") == "tool":
+                    content = str(item.get("content", ""))
+                    if len(content) > 1000:
+                        compacted[index] = {
+                            **item,
+                            "content": content[:1500] + "\n[tool output truncated to fit context]\n" + content[-1000:],
+                        }
+                        removed = True
+                        break
+                elif item.get("role") == "assistant" and isinstance(item.get("content"), str):
+                    content = item["content"]
+                    if len(content) > 1500:
+                        compacted[index] = {
+                            **item,
+                            "content": content[:1000] + "\n[assistant text truncated to fit context]\n" + content[-500:],
+                        }
+                        removed = True
+                        break
+            if not removed:
+                break
+        return compacted
+
+    def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+        spec = self.tool_specs.get(call["name"])
+        if spec is None:
+            result = {
+                "success": False,
+                "error": "Unknown tool: " + call["name"],
+                "error_type": "unknown_tool",
+            }
+        else:
+            try:
+                if self.before_tool_execute is not None:
+                    self.before_tool_execute(call)
+                result = self.execute_tool(call["name"], call["arguments"])
+            except Exception as error:
+                result = {
+                    "success": False,
+                    "error": type(error).__name__ + ": " + str(error),
+                    "error_type": "tool_exception",
+                }
+
+        try:
+            failed = bool(self.is_tool_failure(result))
+        except Exception:
+            failed = self._is_failure(result)
+        if failed and self.escalate_problem is not None:
+            signature = self._failure_signature(call["name"], call["arguments"], result)
+            with self._failure_lock:
+                self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+                occurrence = self._failure_counts[signature]
+            try:
+                diagnosis = self.escalate_problem({
+                    "kind": "tool_failure",
+                    "tool": call["name"],
+                    "arguments": call["arguments"],
+                    "result": result,
+                    "failure_signature": signature,
+                    "occurrence": occurrence,
+                })
+                if isinstance(result, Mapping):
+                    result = dict(result)
+                    result["nvidia_diagnosis"] = diagnosis
+                else:
+                    result = {
+                        "success": False,
+                        "result": result,
+                        "nvidia_diagnosis": diagnosis,
+                    }
+            except Exception as error:
+                if isinstance(result, Mapping):
+                    result = dict(result)
+                    result["nvidia_escalation_error"] = type(error).__name__ + ": " + str(error)
+        return call, result
+
+    def _recover_interrupted_tool_calls(
+        self,
+        *,
+        task_id: str | None,
+        messages: list[dict[str, Any]],
+        model: str | None,
+        turns: int,
+        tool_calls: int,
+    ) -> list[dict[str, Any]]:
+        """Never blindly replay a tool call whose process died before recording its result."""
+        existing_results = {
+            str(message.get("tool_call_id"))
+            for message in messages
+            if message.get("role") == "tool" and message.get("tool_call_id")
+        }
+        pending_calls: list[dict[str, Any]] = []
+        for message in reversed(messages):
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                continue
+            try:
+                calls = self._tool_calls(message)
+            except Exception:
+                return messages
+            pending_calls = [call for call in calls if call["id"] not in existing_results]
+            if pending_calls:
+                break
+
+        if not pending_calls:
+            self._in_flight_calls.clear()
+            return messages
+
+        uncertain = [
+            call for call in pending_calls
+            if call["id"] in self._in_flight_calls
+        ]
+        diagnosis = None
+        if uncertain and self.escalate_problem is not None:
+            try:
+                diagnosis = self.escalate_problem({
+                    "kind": "interrupted_tool_execution",
+                    "task_id": task_id,
+                    "model": model,
+                    "interrupted_calls": [
+                        self._in_flight_calls.get(call["id"], {
+                            "id": call["id"],
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        })
+                        for call in uncertain
+                    ],
+                    "recent_messages": messages[-12:],
+                    "instruction": (
+                        "The host restarted while these tool calls were in flight. "
+                        "Their side effects may or may not have occurred. Diagnose how "
+                        "the primary agent should inspect and safely recover without "
+                        "blindly repeating a potentially non-idempotent operation."
+                    ),
+                })
+            except Exception as error:
+                diagnosis = {
+                    "escalation_error": type(error).__name__ + ": " + str(error)[:1000]
+                }
+
+        pending_ids = {call["id"] for call in pending_calls}
+        for call in pending_calls:
+            was_in_flight = call["id"] in self._in_flight_calls
+            if was_in_flight:
+                result = {
+                    "success": False,
+                    "status": "uncertain",
+                    "error_type": "execution_interrupted",
+                    "error": (
+                        "Kxko restarted while this tool call was in flight. Its side effect "
+                        "may have occurred, so the operation was NOT automatically replayed. "
+                        "Inspect the current application/file/project state before deciding "
+                        "whether to retry."
+                    ),
+                    "nvidia_diagnosis": diagnosis,
+                }
+            else:
+                result = {
+                    "success": False,
+                    "status": "not_started",
+                    "error_type": "tool_not_started",
+                    "error": (
+                        "The host restarted before this queued tool call began. It was not "
+                        "executed. Re-evaluate the current state and issue it again if needed."
+                    ),
+                }
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "name": call["name"],
+                "content": self._json_text(result, self.result_char_limit),
+            })
+
+        self._in_flight_calls.clear()
+        if uncertain:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "RECOVERY AFTER HOST RESTART: one or more tool calls have uncertain "
+                    "outcomes and were not replayed. NVIDIA's diagnosis is attached to the "
+                    "tool results. Inspect the real state first, then continue the original "
+                    "owner task. Do not claim completion based on an uncertain operation."
+                ),
+            })
+        else:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "RECOVERY AFTER HOST RESTART: the queued tool calls had not started. "
+                    "Their results say not_started. Continue the original task from the "
+                    "current state and issue any still-needed calls."
+                ),
+            })
+        self._checkpoint(
+            task_id=task_id,
+            messages=messages,
+            model=model,
+            turns=turns,
+            tool_calls=tool_calls,
+            status="active",
+            reason="interrupted_tool_calls_reconciled",
+        )
+        return messages
+
+    def run(
+        self,
+        *,
+        system_prompt: str,
+        task: str,
+        task_id: str | None = None,
+        resume_messages: list[dict[str, Any]] | None = None,
+        model: str | None = None,
+        resume_turns: int = 0,
+        resume_tool_calls: int = 0,
+        resume_failure_counts: Mapping[str, int] | None = None,
+        resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
+    ) -> AgentResult:
+        started = time.monotonic()
+        messages = list(resume_messages or [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": task},
+        ])
+        if not messages:
+            raise ValueError("An agent session needs an initial conversation.")
+        turns = max(0, int(resume_turns))
+        tool_calls_total = max(0, int(resume_tool_calls))
+        self._failure_counts = {
+            str(signature): max(0, int(count))
+            for signature, count in (resume_failure_counts or {}).items()
+            if isinstance(signature, str) and isinstance(count, int) and not isinstance(count, bool)
+        }
+        last_content = next(
+            (
+                str(message.get("content") or "")
+                for message in reversed(messages)
+                if message.get("role") == "assistant"
+            ),
+            "",
+        )
+        self._in_flight_calls = {
+            str(item.get("id")): dict(item)
+            for item in (resume_in_flight_calls or [])
+            if isinstance(item, Mapping) and item.get("id")
+        }
+        tools = [spec.as_api_tool() for spec in self.tool_specs.values()]
+        messages = self._recover_interrupted_tool_calls(
+            task_id=task_id,
+            messages=messages,
+            model=model,
+            turns=turns,
+            tool_calls=tool_calls_total,
+        )
+
+        while True:
+            dynamic_parallel_limit = self.max_parallel_tools
+            if self.should_stop():
+                reason = "cancelled_by_owner"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="cancelled", reason=reason)
+                return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
+
+            if time.monotonic() - started >= self.max_elapsed_seconds:
+                reason = "emergency_elapsed_time_limit"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="paused", reason=reason)
+                return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+            if self.resource_check is not None:
+                resource_state = self.resource_check()
+                if resource_state is False or (
+                    isinstance(resource_state, Mapping) and resource_state.get("allow_work") is False
+                ):
+                    detail = (
+                        resource_state.get("reason", "resource pressure; task will resume when resources recover")
+                        if isinstance(resource_state, Mapping) else "resource pressure"
+                    )
+                    reason = "resource_guard: " + str(detail)[:500]
+                    self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                     tool_calls=tool_calls_total, status="paused", reason=reason)
+                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+                if isinstance(resource_state, Mapping):
+                    try:
+                        dynamic_parallel_limit = max(
+                            1,
+                            min(self.max_parallel_tools, int(resource_state.get("max_parallel_tools", self.max_parallel_tools))),
+                        )
+                    except (TypeError, ValueError):
+                        dynamic_parallel_limit = self.max_parallel_tools
+
+            if turns >= self.max_turns:
+                reason = "emergency_model_turn_limit"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="paused", reason=reason)
+                return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+            try:
+                messages = self._compact_messages(messages)
+                response = self.transport(messages, tools, model)
+                assistant, returned_model, finish_reason = self._extract_message(response)
+                model = returned_model or model
+            except Exception as error:
+                failure = {
+                    "kind": "model_transport_failure",
+                    "error": type(error).__name__ + ": " + str(error),
+                    "task_id": task_id,
+                    "model": model,
+                    "recent_messages": messages[-8:],
+                }
+                diagnosis = None
+                if self.escalate_problem is not None:
+                    try:
+                        diagnosis = self.escalate_problem(failure)
+                    except Exception as escalation_error:
+                        diagnosis = {
+                            "error": type(escalation_error).__name__ + ": " + str(escalation_error)
+                        }
+                if diagnosis is not None:
+                    messages.append({
+                        "role": "system",
+                        "content": "The model transport failed. NVIDIA diagnosis follows; use it to recover the API route without changing the owner's task: "
+                                   + self._json_text(diagnosis, self.result_char_limit),
+                    })
+                    self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                     tool_calls=tool_calls_total, status="active", reason="nvidia_transport_diagnosis")
+                    # Give the configured transport one further chance with the diagnostic.
+                    try:
+                        response = self.transport(messages, tools, model)
+                        assistant, returned_model, finish_reason = self._extract_message(response)
+                        model = returned_model or model
+                    except Exception as retry_error:
+                        reason = "model_transport_failed_after_nvidia_escalation: " + str(retry_error)[:500]
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="paused", reason=reason)
+                        return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+                else:
+                    reason = "model_transport_failed: " + str(error)[:500]
+                    self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                     tool_calls=tool_calls_total, status="paused", reason=reason)
+                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+            turns += 1
+            last_content = str(assistant.get("content") or "")
+            try:
+                calls = self._tool_calls(assistant)
+                if finish_reason == "tool_calls" and not calls:
+                    raise ValueError("The provider declared tool_calls but returned no native tool calls.")
+                if finish_reason == "function_call" and not calls:
+                    raise ValueError("The provider returned a legacy function_call instead of the native tools schema.")
+            except Exception as error:
+                # A malformed native function call is a model-output failure,
+                # not a reason to crash the Windows host. Preserve the assistant
+                # text, remove the invalid call envelope, escalate the actual
+                # parse failure to NVIDIA, and let the primary model repair it.
+                assistant_without_calls = dict(assistant)
+                assistant_without_calls.pop("tool_calls", None)
+                messages.append(assistant_without_calls)
+                raw_calls = assistant.get("tool_calls")
+                signature = self._failure_signature(
+                    "<assistant_tool_calls>",
+                    {"tool_calls": raw_calls},
+                    type(error).__name__ + ": " + str(error),
+                )
+                with self._failure_lock:
+                    self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+                    occurrence = self._failure_counts[signature]
+
+                diagnosis: Any = {
+                    "error": "NVIDIA escalation is not configured for this agent session."
+                }
+                if self.escalate_problem is not None:
+                    try:
+                        diagnosis = self.escalate_problem({
+                            "kind": "invalid_model_tool_call",
+                            "model": model,
+                            "error": type(error).__name__ + ": " + str(error),
+                            "raw_tool_calls": raw_calls,
+                            "failure_signature": signature,
+                            "occurrence": occurrence,
+                        })
+                    except Exception as escalation_error:
+                        diagnosis = {
+                            "error": type(escalation_error).__name__ + ": " + str(escalation_error)
+                        }
+
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "The previous assistant response contained an invalid native tool call. "
+                        "No tool was executed. Repair the tool call using the available schemas. "
+                        "NVIDIA diagnosis: " + self._json_text(diagnosis, self.result_char_limit)
+                    ),
+                })
+                repeated = occurrence >= self.repeat_failure_limit
+                reason = "repeated_identical_invalid_tool_call" if repeated else "invalid_tool_call_repair_requested"
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="paused" if repeated else "active",
+                    reason=reason,
+                )
+                if repeated:
+                    return AgentResult(
+                        "paused", last_content, model, turns, tool_calls_total,
+                        messages, reason
+                    )
+                continue
+
+            messages.append(assistant)
+            if not calls:
+                if finish_reason == "length":
+                    reason = "model_output_truncated"
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "Your previous response reached the model output-token limit before the turn ended. "
+                            "Continue from the partial response, use tools to carry out any remaining work, "
+                            "and do not report the task complete until the full outcome is verified."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="active", reason=reason,
+                    )
+                    continue
+
+                if finish_reason in {"content_filter", "error"}:
+                    reason = "model_finish_reason_" + str(finish_reason)
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="paused", reason=reason,
+                    )
+                    return AgentResult(
+                        "paused", last_content, model, turns, tool_calls_total, messages, reason
+                    )
+
+                if self.verify_completion is not None:
+                    try:
+                        verification = self.verify_completion(messages, last_content)
+                    except Exception as error:
+                        verification = {
+                            "verified": False,
+                            "reason": type(error).__name__ + ": " + str(error),
+                        }
+                    verified = verification is True or (
+                        isinstance(verification, Mapping) and verification.get("verified") is True
+                    )
+                    if not verified:
+                        messages.append({
+                            "role": "system",
+                            "content": "The host-side completion check did not verify the requested outcome. "
+                                       "Inspect this evidence and continue the task with tools. Verification: "
+                                       + self._json_text(verification, self.result_char_limit),
+                        })
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="active",
+                                         reason="completion_not_verified")
+                        continue
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="completed")
+                return AgentResult("completed", last_content, model, turns, tool_calls_total, messages)
+
+            if tool_calls_total + len(calls) > self.max_tool_calls:
+                reason = "emergency_tool_call_limit"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="paused", reason=reason)
+                return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+            # Persist the assistant's tool-call envelope before executing anything.
+            # A host crash after this point can therefore be reconciled without
+            # blindly replaying a write, launch, delete or other side effect.
+            tool_calls_total += len(calls)
+            self._checkpoint(
+                task_id=task_id, messages=messages, model=model, turns=turns,
+                tool_calls=tool_calls_total, status="tool_calls_ready",
+            )
+
+            specs = [self.tool_specs.get(call["name"]) for call in calls]
+            can_parallelise = (
+                dynamic_parallel_limit > 1
+                and len(calls) > 1
+                and all(spec is not None and spec.parallel_safe for spec in specs)
+            )
+            approval_required = False
+
+            if can_parallelise:
+                # Parallel batches are restricted to explicitly read-only tools.
+                # Treat all operations as in-flight until every result is saved.
+                self._in_flight_calls = {
+                    call["id"]: {
+                        "id": call["id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"],
+                        "started_at": time.time(),
+                    }
+                    for call in calls
+                }
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="executing_tools",
+                )
+                results: dict[str, Any] = {}
+                with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
+                    futures = {pool.submit(self._execute_one, call): call for call in calls}
+                    for future in as_completed(futures):
+                        call = futures[future]
+                        try:
+                            executed_call, result = future.result()
+                        except Exception as error:
+                            executed_call = call
+                            result = {
+                                "success": False,
+                                "error_type": "executor_thread_failure",
+                                "error": type(error).__name__ + ": " + str(error),
+                            }
+                            if self.escalate_problem is not None:
+                                try:
+                                    result["nvidia_diagnosis"] = self.escalate_problem({
+                                        "kind": "parallel_tool_executor_failure",
+                                        "tool": call["name"],
+                                        "arguments": call["arguments"],
+                                        "error": result["error"],
+                                    })
+                                except Exception as escalation_error:
+                                    result["nvidia_escalation_error"] = (
+                                        type(escalation_error).__name__ + ": " + str(escalation_error)
+                                    )
+                        results[executed_call["id"]] = result
+
+                for call in calls:
+                    result = results[call["id"]]
+                    if isinstance(result, Mapping) and (
+                        result.get("approval_required") is True
+                        or result.get("status") == "approval_required"
+                    ):
+                        approval_required = True
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "name": call["name"],
+                        "content": self._json_text(result, self.result_char_limit),
+                    })
+                self._in_flight_calls.clear()
+                status = "approval_required" if approval_required else "active"
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status=status,
+                    reason="owner_approval_required" if approval_required else None,
+                )
+            else:
+                # State-changing operations run in model order and are checkpointed
+                # separately. Only the current call is marked in-flight; later
+                # calls remain safely identifiable as not yet started.
+                approval_encountered = False
+                for call in calls:
+                    if approval_encountered:
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "name": call["name"],
+                            "content": self._json_text({
+                                "success": False,
+                                "status": "deferred",
+                                "error_type": "owner_approval_pending",
+                                "reason": "A previous operation in this batch is waiting for owner approval.",
+                            }, self.result_char_limit),
+                        })
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="approval_required",
+                            reason="owner_approval_required",
+                        )
+                        continue
+
+                    self._in_flight_calls = {
+                        call["id"]: {
+                            "id": call["id"],
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                            "started_at": time.time(),
+                        }
+                    }
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="executing_tool",
+                    )
+                    executed_call, result = self._execute_one(call)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": executed_call["id"],
+                        "name": executed_call["name"],
+                        "content": self._json_text(result, self.result_char_limit),
+                    })
+                    self._in_flight_calls.clear()
+                    if isinstance(result, Mapping) and (
+                        result.get("approval_required") is True
+                        or result.get("status") == "approval_required"
+                    ):
+                        approval_encountered = True
+                        approval_required = True
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total,
+                        status="approval_required" if approval_encountered else "active",
+                        reason="owner_approval_required" if approval_encountered else None,
+                    )
+
+            if approval_required:
+                return AgentResult(
+                    "approval_required", last_content, model, turns,
+                    tool_calls_total, messages, "owner_approval_required"
+                )
+
+            # Stop a model that keeps issuing the exact same failed tool call.
+            with self._failure_lock:
+                repeated = [
+                    (signature, count)
+                    for signature, count in self._failure_counts.items()
+                    if count >= self.repeat_failure_limit
+                ]
+            if repeated:
+                reason = "repeated_identical_tool_failure"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="paused", reason=reason)
+                return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+
+def tool_specs_from_action_fields(
+    action_fields: Mapping[str, Iterable[str]],
+    *,
+    descriptions: Mapping[str, str] | None = None,
+    parallel_safe: Iterable[str] = (),
+) -> list[ToolSpec]:
+    """Build native function schemas from Kxko's existing action contracts."""
+    descriptions = descriptions or {}
+    safe_names = set(parallel_safe)
+    specs = []
+    for name, raw_fields in action_fields.items():
+        fields = sorted(set(raw_fields))
+        properties: dict[str, Any] = {}
+        for field in fields:
+            if field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
+                properties[field] = {"type": "integer"}
+            elif field in {"objects", "tasks"}:
+                properties[field] = {"type": "array", "items": {"type": "object"}}
+            elif field in {"scene", "action", "arguments"}:
+                properties[field] = {"type": "object"}
+            else:
+                properties[field] = {"type": "string"}
+        schema = {
+            "type": "object",
+            "properties": properties,
+            "required": fields,
+            "additionalProperties": False,
+        }
+        specs.append(ToolSpec(
+            name=name,
+            description=descriptions.get(name, "Perform the " + name.replace("_", " ") + " operation."),
+            parameters=schema,
+            parallel_safe=name in safe_names,
+            risk="sensitive" if name in {"delete_instance", "external_interaction", "request_permission"} else "normal",
+        ))
+    return specs
+
+
+
+class ActionToolAdapter:
+    """Expose legacy Kxko action handlers as native tools behind host preflight.
+
+    A production binding should pass a preflight callback that applies the
+    current task's owner-approval, Roblox/Blender scope and path policies before
+    dispatch. This adapter does not invent or bypass those policies.
+    """
+
+    DEFAULT_PARALLEL_SAFE = {
+        "list_files", "browser_search",
+        "browser_open", "list_applications", "get_active_window",
+        "observe_desktop", "list_blender_projects",
+    }
+
+    def __init__(
+        self,
+        *,
+        action_fields: Mapping[str, Iterable[str]],
+        validate_action: Callable[[dict[str, Any]], None],
+        execute_action: Callable[[dict[str, Any]], Any],
+        preflight: Callable[[dict[str, Any]], Any] | None = None,
+        descriptions: Mapping[str, str] | None = None,
+        parallel_safe: Iterable[str] | None = None,
+    ):
+        self.validate_action = validate_action
+        self.execute_action = execute_action
+        self.preflight = preflight
+        safe = self.DEFAULT_PARALLEL_SAFE if parallel_safe is None else set(parallel_safe)
+        self.tools = tool_specs_from_action_fields(
+            action_fields,
+            descriptions=descriptions,
+            parallel_safe=safe,
+        )
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name not in {tool.name for tool in self.tools}:
+            return {"success": False, "error": "Unknown tool: " + str(name)}
+        if not isinstance(arguments, dict):
+            return {"success": False, "error": "Tool arguments must be an object."}
+        action = {"type": name, **arguments}
+        # Native tool schemas expose nested objects as JSON objects. The legacy
+        # Roblox bridge contract stores its argument object as a JSON string.
+        if name == "roblox_studio" and isinstance(action.get("arguments"), dict):
+            action["arguments"] = json.dumps(action["arguments"], ensure_ascii=False)
+        if self.preflight is not None:
+            decision = self.preflight(action)
+            if isinstance(decision, Mapping):
+                if decision.get("approval_required") is True or decision.get("status") == "approval_required":
+                    return dict(decision)
+                if decision.get("proceed") is False:
+                    return {
+                        "success": False,
+                        "error": str(decision.get("reason") or "Host preflight could not authorize this operation."),
+                        "error_type": "host_preflight",
+                    }
+                replacement = decision.get("action")
+                if isinstance(replacement, dict):
+                    action = replacement
+        self.validate_action(action)
+        return self.execute_action(action)

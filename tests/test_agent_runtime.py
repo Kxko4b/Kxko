@@ -1,0 +1,856 @@
+import copy
+import json
+import threading
+import time
+import unittest
+
+from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
+
+
+def tool(name, *, parallel_safe=False):
+    return ToolSpec(
+        name=name,
+        description="Test " + name,
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        parallel_safe=parallel_safe,
+    )
+
+
+class ContinuousAgentTests(unittest.TestCase):
+
+    def test_malformed_tool_arguments_escalate_to_nvidia_then_recover(self):
+        requests = []
+        escalations = []
+        executed = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {"message": {"role": "assistant", "content": "Inspecting.", "tool_calls": [{
+                    "id": "bad-call",
+                    "function": {"name": "read", "arguments": "{\"path\":"},
+                }]}}
+            if len(requests) == 2:
+                self.assertIn("NVIDIA diagnosis", messages[-1]["content"])
+                return {"message": {"role": "assistant", "tool_calls": [{
+                    "id": "fixed-call",
+                    "function": {"name": "read", "arguments": "{\"path\":\"project.txt\"}"},
+                }]}}
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "fixed-call")
+            return {"message": {"role": "assistant", "content": "Read completed."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return valid JSON arguments."},
+        )
+        result = agent.run(system_prompt="s", task="Read the project file.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(executed, [("read", {"path": "project.txt"})])
+        self.assertNotIn("tool_calls", next(
+            message for message in result.messages
+            if message.get("role") == "assistant" and message.get("content") == "Inspecting."
+        ))
+
+    def test_repeated_identical_malformed_tool_call_pauses_after_nvidia_escalation(self):
+        checkpoints = []
+        escalations = []
+        raw_call = {
+            "id": "bad-call",
+            "function": {"name": "read", "arguments": "{\"path\":"},
+        }
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {
+                "role": "assistant",
+                "content": "Trying to inspect.",
+                "tool_calls": [raw_call],
+            }},
+            tools=[tool("read")],
+            execute_tool=lambda *args: self.fail("malformed call must never execute"),
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Fix JSON"},
+            checkpoint=checkpoints.append,
+            repeat_failure_limit=2,
+        )
+        result = agent.run(system_prompt="s", task="read")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "repeated_identical_invalid_tool_call")
+        self.assertEqual(len(escalations), 2)
+        self.assertEqual(checkpoints[-1]["failure_counts"][escalations[-1]["failure_signature"]], 2)
+
+
+    def test_output_token_limit_continues_same_task_conversation(self):
+        requests = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "finish_reason": "length",
+                    "message": {"role": "assistant", "content": "The answer is incomplete"},
+                }
+            self.assertIn("output-token limit", requests[-1][-1]["content"])
+            return {
+                "model": "provider/model-a",
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "The completed result is ready."},
+            }
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+        )
+        result = agent.run(system_prompt="s", task="Complete a long task.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(result.content, "The completed result is ready.")
+
+    def test_provider_claiming_tool_calls_without_calls_escalates_to_nvidia(self):
+        requests = []
+        escalations = []
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "content": "I will call a tool."},
+                }
+            self.assertIn("NVIDIA diagnosis", requests[-1][-1]["content"])
+            return {"message": {"role": "assistant", "content": "I can now continue safely."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return native tool calls."},
+        )
+        result = agent.run(system_prompt="s", task="Do work.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(len(requests), 2)
+
+    def test_content_filter_finish_reason_pauses_instead_of_claiming_success(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {
+                "model": "provider/model-a",
+                "finish_reason": "content_filter",
+                "message": {"role": "assistant", "content": ""},
+            },
+            tools=[],
+            execute_tool=lambda *args: None,
+        )
+        result = agent.run(system_prompt="s", task="Do work.")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "model_finish_reason_content_filter")
+
+
+    def test_missing_native_tool_call_id_is_escalated_and_never_dispatched(self):
+        escalations = []
+        calls = 0
+        def transport(messages, tools, model):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {
+                    "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "tool_calls": [{
+                        "function": {"name": "read", "arguments": "{}"},
+                    }]},
+                }
+            self.assertIn("NVIDIA diagnosis", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "Recovered."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda *args: self.fail("A tool call without an ID must never execute."),
+            escalate_problem=lambda problem: escalations.append(problem) or {"repair": "Return a valid tool-call ID."},
+        )
+        result = agent.run(system_prompt="s", task="read")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
+        self.assertEqual(calls, 2)
+
+
+    def test_resource_pressure_serializes_parallel_safe_tools(self):
+        active = 0
+        maximum_active = 0
+        lock = threading.Lock()
+        def execute(name, args):
+            nonlocal active, maximum_active
+            with lock:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            time.sleep(0.02)
+            with lock:
+                active -= 1
+            return {"success": True, "tool": name}
+
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "read-a", "function": {"name": "read_a", "arguments": "{}"}},
+                    {"id": "read-b", "function": {"name": "read_b", "arguments": "{}"}},
+                ],
+            }} if not args[0][-1].get("role") == "tool" else {
+                "message": {"role": "assistant", "content": "Done."}
+            },
+            tools=[tool("read_a", parallel_safe=True), tool("read_b", parallel_safe=True)],
+            execute_tool=execute,
+            resource_check=lambda: {
+                "allow_work": True,
+                "max_parallel_tools": 1,
+                "reason": "high memory pressure",
+            },
+            max_parallel_tools=4,
+        )
+        result = agent.run(system_prompt="s", task="read two files")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(maximum_active, 1)
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_same_conversation_continues_until_final_answer(self):
+        requests = []
+        executed = []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "I will inspect, then edit.",
+                            "tool_calls": [{
+                                "id": "call-1",
+                                "type": "function",
+                                "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"},
+                            }],
+                        }
+                    }],
+                }
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "call-1")
+            return {"model": "provider/model-a", "message": {"role": "assistant", "content": "Done."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True, "text": "contents"},
+        )
+        result = agent.run(system_prompt="Be useful.", task="Read a file.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.content, "Done.")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(executed[0][0], "read")
+        self.assertEqual(requests[1][-1]["role"], "tool")
+
+    def test_multiple_independent_safe_tools_execute_concurrently(self):
+        executed = []
+        def transport(messages, tools, model):
+            return {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "a", "function": {"name": "read_a", "arguments": "{}"}},
+                    {"id": "b", "function": {"name": "read_b", "arguments": "{}"}},
+                ],
+            }}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read_a", parallel_safe=True), tool("read_b", parallel_safe=True)],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            max_turns=1,
+        )
+        # The second transport-free turn limit is an emergency guard. Both tools
+        # must have completed before the session reaches it.
+        result = agent.run(system_prompt="s", task="read both")
+        self.assertEqual(set(executed), {"read_a", "read_b"})
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_state_changing_tools_preserve_model_order(self):
+        executed = []
+        def transport(messages, tools, model):
+            return {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "first", "function": {"name": "write_a", "arguments": "{}"}},
+                    {"id": "second", "function": {"name": "write_b", "arguments": "{}"}},
+                ],
+            }}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("write_a"), tool("write_b")],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="write both")
+        self.assertEqual(executed, ["write_a", "write_b"])
+
+    def test_failed_tool_is_sent_to_nvidia_and_primary_model_continues(self):
+        calls = []
+        turns = 0
+        def transport(messages, tools, model):
+            nonlocal turns
+            turns += 1
+            if turns == 1:
+                return {"message": {"role": "assistant", "tool_calls": [{
+                    "id": "fail-1",
+                    "function": {"name": "build", "arguments": "{}"},
+                }]}}
+            self.assertIn("nvidia_diagnosis", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "Recovered and verified."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("build")],
+            execute_tool=lambda name, args: {"success": False, "error": "build failed"},
+            escalate_problem=lambda problem: calls.append(problem) or {"repair": "Fix missing dependency"},
+        )
+        result = agent.run(system_prompt="s", task="build it")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(calls), 1)
+        tool_result = json.loads(next(m["content"] for m in result.messages if m.get("role") == "tool"))
+        self.assertIn("nvidia_diagnosis", tool_result)
+
+
+    def test_legacy_failure_classifier_triggers_nvidia(self):
+        escalations = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "missing", "function": {"name": "read_file", "arguments": "{\"path\":\"missing.txt\"}"},
+            }]}},
+            tools=[tool("read_file")],
+            execute_tool=lambda name, args: "File does not exist.",
+            is_tool_failure=lambda result: result == "File does not exist.",
+            escalate_problem=lambda problem: escalations.append(problem) or {"diagnosis": "Check path"},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="read")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["tool"], "read_file")
+
+    def test_repeated_identical_failure_trips_recovery_guard(self):
+        counter = 0
+        def transport(messages, tools, model):
+            nonlocal counter
+            counter += 1
+            return {"message": {"role": "assistant", "tool_calls": [{
+                "id": "same-" + str(counter),
+                "function": {"name": "broken", "arguments": "{}"},
+            }]}}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("broken")],
+            execute_tool=lambda name, args: {"success": False, "error": "same error"},
+            escalate_problem=lambda problem: {"diagnosis": "known"},
+            repeat_failure_limit=2,
+        )
+        result = agent.run(system_prompt="s", task="try")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_approval_request_pauses_session(self):
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "approval",
+                "function": {"name": "install", "arguments": "{}"},
+            }]}},
+            tools=[tool("install")],
+            execute_tool=lambda name, args: {"status": "approval_required", "approval_id": "p1"},
+        )
+        result = agent.run(system_prompt="s", task="install")
+        self.assertEqual(result.status, "approval_required")
+        self.assertEqual(result.reason, "owner_approval_required")
+
+    def test_cancellation_prevents_model_or_tool_work(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: self.fail("transport must not run"),
+            tools=[tool("x")],
+            execute_tool=lambda *args: executed.append(args),
+            should_stop=lambda: True,
+        )
+        result = agent.run(system_prompt="s", task="t")
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(executed, [])
+
+    def test_checkpoint_keeps_tool_transcript_and_pinned_model(self):
+        checkpoints = []
+        def transport(messages, tools, model):
+            if model is None:
+                return {"model": "provider/model-z", "message": {"role": "assistant", "content": "done"}}
+            return {"model": model, "message": {"role": "assistant", "content": "done"}}
+        agent = ContinuousToolAgent(
+            transport=transport, tools=[], execute_tool=lambda name, args: None,
+            checkpoint=checkpoints.append,
+        )
+        result = agent.run(system_prompt="s", task="t", task_id="task-1")
+        self.assertEqual(result.model, "provider/model-z")
+        self.assertEqual(checkpoints[-1]["status"], "completed")
+        self.assertEqual(checkpoints[-1]["task_id"], "task-1")
+
+
+
+
+    def test_resume_preserves_cumulative_turns_tools_and_failure_counts(self):
+        checkpoints = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {
+                "message": {"role": "assistant", "content": "Continuing from the saved transcript."}
+            },
+            tools=[],
+            execute_tool=lambda name, args: None,
+            checkpoint=checkpoints.append,
+        )
+        saved = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "continue task"},
+            {"role": "assistant", "content": "prior action", "tool_calls": [{
+                "id": "prior-call",
+                "function": {"name": "work", "arguments": "{}"},
+            }]},
+            {"role": "tool", "tool_call_id": "prior-call", "name": "work", "content": "{\"success\":true}"},
+        ]
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved,
+            resume_turns=7,
+            resume_tool_calls=15,
+            resume_failure_counts={"failure-hash": 2},
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 8)
+        self.assertEqual(result.tool_calls, 15)
+        self.assertEqual(checkpoints[-1]["failure_counts"], {"failure-hash": 2})
+
+    def test_identical_tool_failure_guard_survives_task_resume(self):
+        checkpoints = []
+        def fail_transport(messages, tools, model):
+            return {"message": {"role": "assistant", "tool_calls": [{
+                "id": "repeat",
+                "function": {"name": "compile", "arguments": "{\"project\":\"train\"}"},
+            }]}}
+        first = ContinuousToolAgent(
+            transport=fail_transport,
+            tools=[tool("compile")],
+            execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},
+            escalate_problem=lambda problem: {"repair": "check compiler"},
+            checkpoint=checkpoints.append,
+            max_turns=1,
+            repeat_failure_limit=2,
+        )
+        first_result = first.run(system_prompt="s", task="compile")
+        self.assertEqual(first_result.status, "paused")
+        saved = checkpoints[-1]
+
+        resumed_checkpoints = []
+        second = ContinuousToolAgent(
+            transport=fail_transport,
+            tools=[tool("compile")],
+            execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},
+            escalate_problem=lambda problem: {"repair": "try alternate compiler"},
+            checkpoint=resumed_checkpoints.append,
+            max_turns=4,
+            repeat_failure_limit=2,
+        )
+        second_result = second.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved["messages"],
+            resume_turns=saved["turns"],
+            resume_tool_calls=saved["tool_calls"],
+            resume_failure_counts=saved["failure_counts"],
+        )
+        self.assertEqual(second_result.status, "paused")
+        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(second_result.tool_calls, 2)
+
+
+    def test_interrupted_tool_call_is_not_replayed_and_nvidia_diagnoses_it(self):
+        escalations = []
+        executed = []
+        saved_messages = [
+            {"role": "system", "content": "permanent rules"},
+            {"role": "user", "content": "Create the requested file exactly once."},
+            {"role": "assistant", "content": "I will create it.", "tool_calls": [{
+                "id": "write-1",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": "{\"path\":\"result.txt\",\"content\":\"hello\"}",
+                },
+            }]},
+        ]
+
+        def transport(messages, tools, model):
+            tool_result = next(
+                json.loads(item["content"])
+                for item in messages
+                if item.get("role") == "tool" and item.get("tool_call_id") == "write-1"
+            )
+            self.assertEqual(tool_result["status"], "uncertain")
+            self.assertIn("nvidia_diagnosis", tool_result)
+            self.assertTrue(any(
+                item.get("role") == "system" and "RECOVERY AFTER HOST RESTART" in item.get("content", "")
+                for item in messages
+            ))
+            return {"message": {"role": "assistant", "content": "I inspected the state and can safely continue."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("write_file")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+            escalate_problem=lambda problem: escalations.append(problem) or {
+                "root_cause": "The host restarted during tool execution.",
+                "repair": "Inspect the destination before retrying.",
+                "verification": "Check the file contents and timestamps.",
+            },
+            max_turns=10,
+        )
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved_messages,
+            resume_turns=1,
+            resume_tool_calls=1,
+            resume_in_flight_calls=[{
+                "id": "write-1",
+                "name": "write_file",
+                "arguments": {"path": "result.txt", "content": "hello"},
+                "started_at": 123.0,
+            }],
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, [])
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["kind"], "interrupted_tool_execution")
+
+    def test_tool_call_that_had_not_started_is_reported_without_nvidia_or_replay(self):
+        executed = []
+        saved_messages = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "Run the inspection."},
+            {"role": "assistant", "content": "Inspecting.", "tool_calls": [{
+                "id": "inspect-1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
+            }]},
+        ]
+
+        def transport(messages, tools, model):
+            value = json.loads(next(
+                item["content"] for item in messages
+                if item.get("role") == "tool" and item.get("tool_call_id") == "inspect-1"
+            ))
+            self.assertEqual(value["status"], "not_started")
+            self.assertEqual(value["error_type"], "tool_not_started")
+            return {"message": {"role": "assistant", "content": "I will continue from the known state."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read_file")],
+            execute_tool=lambda name, args: executed.append((name, args)),
+            escalate_problem=lambda problem: self.fail("A not-started call is not a failure."),
+        )
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved_messages,
+            resume_turns=1,
+            resume_tool_calls=1,
+            resume_in_flight_calls=[],
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, [])
+
+    def test_checkpoint_records_pending_call_before_side_effect_begins(self):
+        checkpoints = []
+        execution_order = []
+
+        def execute(name, args):
+            execution_order.append("execute")
+            return {"success": True}
+
+        def checkpoint(snapshot):
+            checkpoints.append(snapshot)
+            if snapshot["status"] == "executing_tool":
+                execution_order.append("checkpoint")
+                self.assertEqual(snapshot["in_flight_calls"][0]["id"], "write-1")
+
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "write-1",
+                    "function": {"name": "write_file", "arguments": "{}"},
+                }],
+            }} if not any(item.get("role") == "tool" for item in messages) else {
+                "message": {"role": "assistant", "content": "Done."}
+            },
+            tools=[tool("write_file")],
+            execute_tool=execute,
+            checkpoint=checkpoint,
+        )
+        result = agent.run(system_prompt="s", task="write")
+        self.assertEqual(result.status, "completed")
+        self.assertLess(execution_order.index("checkpoint"), execution_order.index("execute"))
+        self.assertTrue(any(item["status"] == "tool_calls_ready" for item in checkpoints))
+        self.assertEqual(checkpoints[-1]["in_flight_calls"], [])
+
+    def test_long_task_compacts_history_without_losing_initial_instruction(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=10,
+        )
+        messages = [
+            {"role": "system", "content": "system rules"},
+            {"role": "user", "content": "Build the complete train."},
+        ]
+        for index in range(15):
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call-" + str(index),
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": "call-" + str(index),
+                "content": json.dumps({"success": True, "part": index}),
+            })
+        compacted = agent._compact_messages(messages)
+        self.assertLessEqual(len(compacted), 20)
+        self.assertEqual(compacted[0]["role"], "system")
+        self.assertIn("Build the complete train", compacted[2]["content"])
+        self.assertIn("build_part", compacted[1]["content"])
+        self.assertNotEqual(compacted[3]["role"], "tool")
+
+
+    def test_compaction_respects_actual_character_budget(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=80,
+            keep_recent_messages=60,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "system rules " * 20},
+            {"role": "user", "content": "Complete the project " * 20},
+        ]
+        for index in range(25):
+            call_id = "large-" + str(index)
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "inspect", "arguments": json.dumps({"index": index})},
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": "inspect",
+                "content": "result " * 1200,
+            })
+        compacted = agent._compact_messages(messages)
+        size = sum(len(json.dumps(item, ensure_ascii=False)) + 1 for item in compacted)
+        self.assertLessEqual(size, 20000)
+        self.assertEqual(compacted[0]["role"], "system")
+        self.assertIn("Complete the project", compacted[2]["content"])
+        self.assertIn("COMPACTED TASK HISTORY", compacted[1]["content"])
+
+
+    def test_repeated_compaction_preserves_the_original_user_instruction(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=10,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "Permanent system rules."},
+            {"role": "user", "content": "Build the complete railway and verify the result."},
+        ]
+        for index in range(18):
+            call_id = "first-" + str(index)
+            result = (
+                "ORIGINAL_INSPECTION_RESULT: discovered the exact existing railcar cab and preserved its dimensions."
+                if index == 0 else
+                json.dumps({"success": True})
+            )
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }]},
+                {"role": "tool", "tool_call_id": call_id, "content": result},
+            ])
+        first = agent._compact_messages(messages)
+        self.assertIn("Build the complete railway", first[2]["content"])
+        self.assertTrue(first[1]["content"].startswith("COMPACTED TASK HISTORY:"))
+
+        for index in range(18, 38):
+            call_id = "second-" + str(index)
+            first.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "build_part", "arguments": json.dumps({"part": index})},
+                }]},
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True})},
+            ])
+
+        second = agent._compact_messages(first)
+        self.assertIn("Build the complete railway", second[2]["content"])
+        self.assertEqual(second[0]["content"], "Permanent system rules.")
+        self.assertTrue(second[1]["content"].startswith("COMPACTED TASK HISTORY:"))
+        self.assertIn("ORIGINAL_INSPECTION_RESULT", second[1]["content"])
+        self.assertNotIn("COMPACTED TASK HISTORY:", second[2]["content"])
+
+    def test_latest_large_tool_observation_is_summarized_when_over_context(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=16,
+            max_conversation_chars=20000,
+        )
+        messages = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "Inspect the large file and explain the result."},
+        ]
+        for index in range(10):
+            call_id = "last-large-" + str(index)
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "read_file", "arguments": json.dumps({"path": str(index)})},
+                }]},
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": ("old result " * 1000) if index < 9 else ("NEWEST OBSERVATION " * 3000),
+                },
+            ])
+        compacted = agent._compact_messages(messages)
+        size = sum(len(json.dumps(item, ensure_ascii=False)) + 1 for item in compacted)
+        self.assertLessEqual(size, 20000)
+        compacted_history = compacted[1]["content"]
+        self.assertIn("COMPACTED TASK HISTORY", compacted_history)
+        self.assertIn("NEWEST OBSERVATION", compacted_history)
+        self.assertLess(len(compacted_history), 24000)
+
+    def test_completion_must_pass_host_verification(self):
+        turn = 0
+        verified = []
+        def transport(messages, tools, model):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {"message": {"role": "assistant", "content": "The project is complete."}}
+            self.assertIn("did not verify", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "I corrected the missing component."}}
+        def verify(messages, content):
+            verified.append(content)
+            return {"verified": len(verified) > 1, "reason": "The first check found a missing component."}
+        agent = ContinuousToolAgent(
+            transport=transport, tools=[], execute_tool=lambda name, args: None,
+            verify_completion=verify,
+        )
+        result = agent.run(system_prompt="s", task="make it complete")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(len(verified), 2)
+
+    def test_action_adapter_runs_host_preflight_before_dispatch(self):
+        order = []
+        adapter = ActionToolAdapter(
+            action_fields={"read_file": {"path"}},
+            validate_action=lambda action: order.append(("validate", action["type"])),
+            execute_action=lambda action: order.append(("execute", action["path"])) or "contents",
+            preflight=lambda action: order.append(("preflight", action["path"])) or {"proceed": True},
+        )
+        result = adapter.execute("read_file", {"path": "notes.txt"})
+        self.assertEqual(result, "contents")
+        self.assertEqual(order, [
+            ("preflight", "notes.txt"),
+            ("validate", "read_file"),
+            ("execute", "notes.txt"),
+        ])
+
+    def test_action_adapter_honours_owner_approval_pause(self):
+        executed = []
+        adapter = ActionToolAdapter(
+            action_fields={"install": {"name"}},
+            validate_action=lambda action: None,
+            execute_action=lambda action: executed.append(action),
+            preflight=lambda action: {"status": "approval_required", "approval_id": "approval-1"},
+        )
+        result = adapter.execute("install", {"name": "Example"})
+        self.assertEqual(result["status"], "approval_required")
+        self.assertEqual(executed, [])
+
+    def test_unknown_tool_failure_is_also_escalated(self):
+        escalations = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "unknown", "function": {"name": "not_registered", "arguments": "{}"},
+            }]}},
+            tools=[], execute_tool=lambda name, args: self.fail("unknown tool must not dispatch"),
+            escalate_problem=lambda problem: escalations.append(problem) or {"diagnosis": "Tool missing"},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="try unknown")
+        self.assertEqual(len(escalations), 1)
+        self.assertEqual(escalations[0]["tool"], "not_registered")
+
+
+
+    def test_default_parallel_registry_excludes_permission_gated_file_reads(self):
+        self.assertNotIn("read_file", ActionToolAdapter.DEFAULT_PARALLEL_SAFE)
+        self.assertIn("list_files", ActionToolAdapter.DEFAULT_PARALLEL_SAFE)
+
+    def test_action_field_schema_builder_uses_integer_shell_timeout(self):
+        specs = tool_specs_from_action_fields({
+            "run_shell": {"command", "shell", "cwd", "timeout_seconds"}
+        })
+        shell = specs[0]
+        self.assertEqual(shell.parameters["properties"]["timeout_seconds"]["type"], "integer")
+        self.assertEqual(shell.parameters["properties"]["command"]["type"], "string")
+
+    def test_action_field_schema_builder_preserves_required_arguments(self):
+        specs = tool_specs_from_action_fields(
+            {"read_file": {"path"}, "write_file": {"path", "content"}},
+            descriptions={"read_file": "Read a local file."},
+            parallel_safe={"read_file"},
+        )
+        read = next(item for item in specs if item.name == "read_file")
+        write = next(item for item in specs if item.name == "write_file")
+        self.assertTrue(read.parallel_safe)
+        self.assertEqual(read.parameters["required"], ["path"])
+        self.assertEqual(write.parameters["required"], ["content", "path"])
+        self.assertEqual(read.description, "Read a local file.")
+
+
+if __name__ == "__main__":
+    unittest.main()

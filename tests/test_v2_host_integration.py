@@ -1,0 +1,623 @@
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+import kxko
+from kxko_runtime.journal import TaskJournal
+
+
+class FakeBudget:
+    limits = {
+        "max_runtime_seconds": 28800,
+        "max_cycles_per_run": 100,
+        "max_cycle_seconds": 1800,
+        "max_model_calls_per_cycle": 20,
+        "max_action_attempts_per_cycle": 5,
+        "model_call_timeout_seconds": 600,
+        "max_consecutive_failures": 3,
+    }
+    run_deadline = None
+
+    def check_time(self):
+        return 600
+
+    def begin_selected_action(self):
+        return None
+
+
+class FakePhone:
+    def __init__(self, claimed):
+        self.claimed = claimed
+
+    def claim_permission(self, request_id):
+        return self.claimed
+
+
+class V2HostIntegrationTests(unittest.TestCase):
+    def test_owner_task_uses_one_native_tool_conversation_and_persists_completion(self):
+        calls = []
+
+        def fake_transport(messages, tools, model):
+            calls.append(messages)
+            if len(calls) == 1:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "I will create the file.",
+                        "tool_calls": [{
+                            "id": "tool-1",
+                            "type": "function",
+                            "function": {
+                                "name": "create_test_file",
+                                "arguments": "{\"name\":\"result.txt\"}",
+                            },
+                        }],
+                    },
+                }
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "tool-1")
+            return {
+                "model": "test/free-agent",
+                "message": {
+                    "role": "assistant",
+                    "content": "The requested file operation completed and returned success.",
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {"create_test_file": {"name"}}),
+                patch.object(kxko, "validate_action"),
+                patch.object(kxko, "execute_action", return_value={"success": True, "path": "result.txt"}),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "100",
+                    "KXKO_V2_MAX_TURNS": "20",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Create result.txt", "cycle_number": 1},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+
+            with sqlite3.connect(database_path) as con:
+                row = con.execute(
+                    "SELECT task_id, status, checkpoint_json FROM runtime_tasks"
+                ).fetchone()
+
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(row[1], "completed")
+        checkpoint = json.loads(row[2])
+        self.assertEqual(checkpoint["agent_session"]["status"], "completed")
+        self.assertEqual(checkpoint["agent_session"]["model"], "test/free-agent")
+        self.assertEqual(checkpoint["agent_session"]["tool_calls"], 1)
+
+
+    def test_owner_task_cannot_finish_without_any_real_tool_operation(self):
+        calls = []
+        def fake_transport(messages, tools, model):
+            calls.append(messages)
+            return {
+                "model": "test/free-agent",
+                "message": {"role": "assistant", "content": "Done."},
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {}),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "20",
+                    "KXKO_V2_MAX_TURNS": "2",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Build the requested project", "cycle_number": 2},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:cycle:2"))
+            task = journal.get(task_id)
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(task)
+        self.assertEqual(task["status"], "paused")
+        self.assertEqual(task["checkpoint"]["agent_session"]["turns"], 2)
+
+    def test_exact_owner_approval_can_resume_a_paused_shell_tool_call(self):
+        action = {
+            "type": "run_shell",
+            "command": "pip install approved-package",
+            "shell": "powershell",
+            "cwd": ".",
+            "timeout_seconds": 30,
+        }
+        action_hash = kxko.action_failure_signature(action)
+        phone = FakePhone({
+            "claimed": True,
+            "action": action,
+            "action_hash": action_hash,
+        })
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko, "PHONE", phone),
+            patch.object(kxko, "validate_action"),
+            patch.object(kxko, "external_path_target", return_value=None),
+            patch.object(kxko, "_v2_has_pending_approval", return_value=True),
+            patch.object(kxko, "execute_action", return_value={"success": True, "exit_code": 0}) as execute_mock,
+            patch.object(kxko, "resume_v2_approval_session", return_value=True) as resume,
+            patch.object(kxko, "record_phone_activity"),
+            patch.object(kxko, "remember"),
+            patch.object(kxko, "sync_phone_outbox"),
+        ):
+            result = kxko.run_approved_phone_action(
+                [{"id": "permission-1", "status": "approved"}],
+                FakeBudget(),
+            )
+
+        self.assertTrue(result)
+        execute_mock.assert_called_once()
+        resume.assert_called_once()
+        self.assertEqual(resume.call_args.args[0], action_hash)
+
+
+    def test_project_task_uses_stable_identity_and_must_be_marked_complete(self):
+        requests = []
+        def fake_transport(messages, tools, model):
+            requests.append(len(messages))
+            if len(requests) == 1:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "I will inspect the project state.",
+                        "tool_calls": [{
+                            "id": "inspect-1",
+                            "type": "function",
+                            "function": {"name": "inspect_project", "arguments": "{}"},
+                        }],
+                    },
+                }
+            if len(requests) == 2:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "The project task is complete and verified.",
+                        "tool_calls": [{
+                            "id": "complete-1",
+                            "type": "function",
+                            "function": {
+                                "name": "update_project_task",
+                                "arguments": json.dumps({
+                                    "task_id": 41,
+                                    "status": "completed",
+                                    "result": "Implemented and verified the requested feature.",
+                                }),
+                            },
+                        }],
+                    },
+                }
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "complete-1")
+            return {
+                "model": "test/free-agent",
+                "message": {"role": "assistant", "content": "The task is finished."},
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with sqlite3.connect(database_path) as con:
+                con.execute(
+                    "CREATE TABLE project_tasks (id INTEGER PRIMARY KEY, status TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO project_tasks(id,status) VALUES (41,'in_progress')"
+                )
+            journal = TaskJournal(database_path)
+
+            def execute(action, budget=None):
+                if action["type"] == "update_project_task":
+                    with sqlite3.connect(database_path) as con:
+                        con.execute(
+                            "UPDATE project_tasks SET status=? WHERE id=?",
+                            (action["status"], action["task_id"]),
+                        )
+                    return {"success": True, "task_id": action["task_id"]}
+                return {"success": True, "inspection": "project state is healthy"}
+
+            context = {
+                "instruction": "Complete the current project task.",
+                "cycle_number": 99,
+                "active_project_focus": [{
+                    "project_id": 2,
+                    "project_name": "Test Project",
+                    "project_description": "A test project.",
+                    "completion_criteria": "Feature implemented and verified.",
+                    "task": {
+                        "id": 41,
+                        "title": "Implement feature",
+                        "description": "Build and verify the feature.",
+                        "status": "in_progress",
+                    },
+                    "all_tasks_finished": False,
+                }],
+            }
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {
+                    "inspect_project": set(),
+                    "update_project_task": {"task_id", "status", "result"},
+                }),
+                patch.object(kxko, "validate_action"),
+                patch.object(kxko, "execute_action", side_effect=execute),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "100",
+                    "KXKO_V2_MAX_TURNS": "20",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    context,
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+
+            expected_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:project-task:2:41",
+            ))
+            saved = journal.get(expected_id)
+            with sqlite3.connect(database_path) as con:
+                task_status = con.execute(
+                    "SELECT status FROM project_tasks WHERE id=41"
+                ).fetchone()[0]
+
+        self.assertTrue(result)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(saved["goal"], "Test Project: Implement feature — Build and verify the feature.")
+        self.assertEqual(task_status, "completed")
+
+
+    def test_initial_task_context_is_bounded_and_keeps_live_evidence(self):
+        context = {
+            "instruction": "Original instruction",
+            "cycle_number": 12,
+            "current_time": {"local": "2026-12-05", "zone": "Europe/Berlin"},
+            "phone_messages": [{"message_id": "m1", "type": "message", "text": "Build the train."}],
+            "recent_phone_conversation": [
+                {"speaker": "owner", "time": str(index), "text": "conversation-entry-" + ("nine" if index == 9 else str(index)) * 120}
+                for index in range(10)
+            ],
+            "pending_owner_approvals": [
+                {"id": "approval-1", "status": "pending", "summary": "Approval summary", "reason": "Owner check"}
+            ],
+            "active_and_previous_goals": [
+                {"id": 8, "description": "Build the train", "status": "active"}
+            ],
+            "projects": [{"name": "Train", "description": "A test project."}],
+            "active_project_focus": [{"project_id": 2, "task": {"id": 41, "title": "Build the cab"}}],
+            "workspace": ["file-" + str(index) for index in range(3000)],
+            "recent_history": ["history-" + str(index) for index in range(2000)],
+            "previous_roblox_explorer": "LIVE EXPLORER EVIDENCE " + ("Explorer item " * 2000),
+            "previous_roblox_script_read": "ROBLOX SOURCE EVIDENCE " + ("local value = 1\\n" * 3000),
+            "previous_roblox_action": {"operation": "read_script", "path": "game.Workspace.Train"},
+        }
+        owner_messages = [
+            ("m1", "conversation-1", "message", "Build the requested train."),
+            ("m2", "conversation-1", "message", "Keep the cab from the existing model."),
+        ]
+        payload = kxko._v2_build_task_payload(
+            context,
+            owner_messages,
+            "Build the requested train, preserving its existing cab.",
+            "Train development",
+        )
+        serialized = json.dumps(payload, ensure_ascii=False)
+        self.assertLessEqual(len(serialized), 65000)
+        self.assertIn("Build the requested train", payload["owner_instruction"])
+        self.assertIn("Keep the cab", payload["owner_messages"][-1]["text"])
+        self.assertIn("LIVE EXPLORER EVIDENCE", payload["current_context"]["previous_roblox_explorer"])
+        self.assertIn("ROBLOX SOURCE EVIDENCE", payload["current_context"]["previous_roblox_script_read"])
+        self.assertIn("approval-1", json.dumps(payload["current_context"]))
+        self.assertEqual(payload["current_context"]["current_time"]["local"], "2026-12-05")
+        self.assertIn("conversation-entry-nine", json.dumps(payload["current_context"]["recent_phone_conversation"]))
+        self.assertIn("history-0", serialized)
+        self.assertNotIn("history-1999", serialized)
+
+
+    def test_resource_guard_pause_is_resumable_without_counting_as_failure(self):
+        def forbidden_transport(*args, **kwargs):
+            raise AssertionError("model transport must not be called under critical memory pressure")
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            snapshot = kxko.ResourceSnapshot(
+                cpu_percent=18.0,
+                memory_percent=99.0,
+                available_memory_mb=250,
+            )
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {}),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch.object(kxko.ResourceSnapshot, "capture", return_value=snapshot),
+                patch("kxko.SupabaseToolTransport", return_value=forbidden_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "100",
+                    "KXKO_V2_MAX_TURNS": "20",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task", "cycle_number": 222},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    None,
+                )
+
+            task_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:cycle:222",
+            ))
+            saved = journal.get(task_id)
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "paused")
+        self.assertTrue(saved["checkpoint"]["agent_session"]["reason"].startswith("resource_guard:"))
+        self.assertEqual(saved["checkpoint"]["agent_session"]["turns"], 0)
+
+
+    def test_owner_approval_result_resumes_even_if_tool_result_was_not_checkpointed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-restart-task"
+            journal.create("Continue the approved browser action", task_id=task_id)
+            messages = [
+                {"role": "system", "content": "rules"},
+                {"role": "user", "content": "Open the approved private development endpoint."},
+                {"role": "assistant", "tool_calls": [{
+                    "id": "browser-open-1",
+                    "type": "function",
+                    "function": {
+                        "name": "browser_open",
+                        "arguments": "{\"url\":\"http://192.168.1.10:8080\"}",
+                    },
+                }]},
+            ]
+            journal.checkpoint(
+                task_id,
+                current_step=1,
+                state={"agent_session": {
+                    "messages": messages,
+                    "model": "provider/free-tool-model",
+                    "turns": 1,
+                    "tool_calls": 1,
+                    "in_flight_calls": [{
+                        "id": "browser-open-1",
+                        "name": "browser_open",
+                        "arguments": {"url": "http://192.168.1.10:8080"},
+                    }],
+                    "status": "executing_tool",
+                }},
+            )
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "remember"),
+            ):
+                with sqlite3.connect(database_path) as con:
+                    con.execute(
+                        "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                    )
+                    con.execute(
+                        "INSERT INTO agent_state(key,value) VALUES(?,?)",
+                        (
+                            "v2_approval:approval-hash",
+                            json.dumps({
+                                "task_id": task_id,
+                                "tool_call_id": "browser-open-1",
+                                "action_hash": "approval-hash",
+                            }),
+                        ),
+                    )
+
+                resumed = kxko.resume_v2_approval_session(
+                    "approval-hash",
+                    {"success": True, "approved": True, "result": {"status": 200}},
+                    succeeded=True,
+                )
+                saved = TaskJournal(database_path).get(task_id)
+
+        self.assertTrue(resumed)
+        session = saved["checkpoint"]["agent_session"]
+        self.assertEqual(session["status"], "active")
+        self.assertEqual(session["in_flight_calls"], [])
+        tool_result = next(
+            item for item in session["messages"]
+            if item.get("role") == "tool" and item.get("tool_call_id") == "browser-open-1"
+        )
+        self.assertTrue(json.loads(tool_result["content"])["approved"])
+
+
+    def test_owner_approval_is_persisted_with_exact_tool_call_before_outbox(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+            "summary": "Open the local development preview",
+        }
+        expected_hash = kxko.action_failure_signature(action)
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            order = []
+
+            def queue(command, payload, **kwargs):
+                order.append("queue")
+                self.assertEqual(command, "permission_request")
+                self.assertEqual(payload["action_hash"], expected_hash)
+                self.assertEqual(kwargs["event_id"], "permission:v2:" + expected_hash)
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "queue_phone_command", side_effect=queue),
+                patch.object(kxko, "sync_phone_outbox", side_effect=lambda: order.append("sync")),
+            ):
+                result = kxko._v2_queue_owner_approval(
+                    action,
+                    "stable-task-id",
+                    "Local/private endpoint needs approval.",
+                    tool_call_id="browser-open-call-7",
+                )
+
+            with sqlite3.connect(database_path) as con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + expected_hash,),
+                ).fetchone()
+
+        self.assertEqual(result["status"], "approval_required")
+        self.assertEqual(order, ["queue", "sync"])
+        self.assertIsNotNone(mapping)
+        saved = json.loads(mapping[0])
+        self.assertEqual(saved, {
+            "task_id": "stable-task-id",
+            "tool_call_id": "browser-open-call-7",
+            "action_hash": expected_hash,
+        })
+
+
+    def test_pending_owner_approval_keeps_the_agent_paused_without_a_model_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "pending-approval-task"
+            journal.create("Continue after approval", task_id=task_id)
+            approval_hash = "pending-approval-hash"
+            transcript = [
+                {"role": "system", "content": "rules"},
+                {"role": "user", "content": "Open the local preview."},
+                {"role": "assistant", "tool_calls": [{
+                    "id": "browser-open-1",
+                    "function": {
+                        "name": "browser_open",
+                        "arguments": "{\"url\":\"http://192.168.1.20:8080\"}",
+                    },
+                }]},
+                {"role": "tool", "tool_call_id": "browser-open-1", "name": "browser_open",
+                 "content": json.dumps({
+                     "status": "approval_required",
+                     "approval_required": True,
+                     "approval_id": approval_hash,
+                 })},
+            ]
+            journal.checkpoint(
+                task_id,
+                current_step=1,
+                state={"agent_session": {
+                    "messages": transcript,
+                    "model": "provider/free-tool-model",
+                    "turns": 1,
+                    "tool_calls": 1,
+                    "status": "approval_required",
+                }},
+            )
+            journal.set_status(task_id, "paused", "owner_approval_pending")
+            with sqlite3.connect(database_path) as con:
+                con.execute(
+                    "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO agent_state(key,value) VALUES(?,?)",
+                    (
+                        "v2_approval:" + approval_hash,
+                        json.dumps({
+                            "task_id": task_id,
+                            "tool_call_id": "browser-open-1",
+                            "action_hash": approval_hash,
+                        }),
+                    ),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Open the local preview."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+            saved = TaskJournal(database_path).get(task_id)
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "paused")
+        self.assertEqual(saved["failure_signature"], "owner_approval_pending")
+        self.assertEqual(saved["checkpoint"]["agent_session"]["status"], "approval_required")
+
+    def test_v2_feature_flag_is_required_before_host_cutover(self):
+        with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
+            result = kxko.run_kxko_v2_session(
+                {"instruction": "test"},
+                [],
+                None,
+                FakeBudget(),
+                TaskJournal(":memory:"),
+                None,
+            )
+        self.assertIsNone(result)
+
+
+if __name__ == "__main__":
+    unittest.main()
