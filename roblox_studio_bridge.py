@@ -52,6 +52,13 @@ ALLOWED_PROPERTIES = {
     "Size", "Position", "Color", "Orientation", "Shape",
     "CastShadow", "Reflectance", "Value", "Enabled", "Brightness",
     "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureId", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "Rotation", "LightEmission", "ZIndex", "Visible", "Active", "ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "MaterialVariant", "MeshType",
+    # Common ScreenGui/GuiObject properties used by the track-builder interface.
+    "AnchorPoint", "AutomaticSize", "BackgroundColor3", "BorderColor3", "BorderSizePixel",
+    "CanvasPosition", "CanvasSize", "ClipsDescendants", "DisplayOrder", "IgnoreGuiInset",
+    "LayoutOrder", "ResetOnSpawn", "ScrollBarThickness", "ScrollingDirection",
+    "ScrollingEnabled", "TextXAlignment", "TextYAlignment", "TextWrapped", "TextScaled",
+    "RichText", "TextTruncate", "TextStrokeColor3", "TextStrokeTransparency",
+    "ZIndexBehavior", "SizeConstraint", "Thickness",
 }
 
 
@@ -224,8 +231,15 @@ class RobloxStudioBridge:
                 )
             arguments["class_name"] = class_name
             properties = arguments.get("properties", {})
-            if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
-                raise ValueError("Instance properties contain unsupported fields.")
+            if not isinstance(properties, dict):
+                raise ValueError("Instance properties must be an object.")
+            unsupported = sorted(set(properties) - ALLOWED_PROPERTIES)
+            if unsupported:
+                raise ValueError(
+                    "Unsupported Roblox instance property name(s): "
+                    + ", ".join(unsupported)
+                    + ". Remove those names or use only the bridge's documented allowlist."
+                )
             if class_name in {"Script", "LocalScript", "ModuleScript"}:
                 if "source" not in arguments and isinstance(properties.get("Source"), str):
                     arguments["source"] = properties.pop("Source")
@@ -294,8 +308,15 @@ class RobloxStudioBridge:
                 raise ValueError("Script source must be no larger than 50 KB.")
         if operation == "update_instance":
             properties = arguments.get("properties", {})
-            if not isinstance(properties, dict) or set(properties) - ALLOWED_PROPERTIES:
-                raise ValueError("Instance properties contain unsupported fields.")
+            if not isinstance(properties, dict):
+                raise ValueError("Instance properties must be an object.")
+            unsupported = sorted(set(properties) - ALLOWED_PROPERTIES)
+            if unsupported:
+                raise ValueError(
+                    "Unsupported Roblox instance property name(s): "
+                    + ", ".join(unsupported)
+                    + ". Remove those names or use only the bridge's documented allowlist."
+                )
         self.start()
         command_id = secrets.token_hex(16)
         event = threading.Event()
