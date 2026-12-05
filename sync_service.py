@@ -639,6 +639,14 @@ def stop_agent(process: subprocess.Popen) -> None:
     handle = getattr(process, "_kxko_log_handle", None)
     if handle:
         handle.close()
+    job = getattr(process, "_kxko_job", None)
+    if job:
+        try:
+            import ctypes
+            ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+        except Exception:
+            pass
+        process._kxko_job = None
 
 
 def main() -> int:
