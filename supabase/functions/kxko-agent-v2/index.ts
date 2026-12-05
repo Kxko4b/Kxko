@@ -8,7 +8,7 @@ const MODEL_CACHE_MS = 5 * 60 * 1000;
 
 type ModelRecord = {
   id: string;
-  pricing?: { prompt?: string; completion?: string };
+  pricing?: Record<string, string | number | null>;
   supported_parameters?: string[];
   context_length?: number;
 };
@@ -76,6 +76,19 @@ function numericPrice(value: unknown): number {
   return Number.isFinite(number) ? number : Number.POSITIVE_INFINITY;
 }
 
+function isStrictlyFree(model: ModelRecord): boolean {
+  const pricing = model.pricing;
+  if (!pricing || numericPrice(pricing.prompt) !== 0 || numericPrice(pricing.completion) !== 0) {
+    return false;
+  }
+  // Also reject request-based and modality/cache fees. This gateway sends text
+  // only, but requiring every advertised price dimension to be zero prevents
+  // an unexpected non-token charge if request payloads evolve later.
+  return Object.values(pricing).every((value) =>
+    value === null || value === undefined || numericPrice(value) === 0
+  );
+}
+
 async function resolveModels(requested: string | undefined, apiKey: string): Promise<string[]> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
@@ -84,8 +97,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
   if (selected === "openrouter/free") {
     const preferredId = (Deno.env.get("KXKO_AGENT_FREE_MODEL") ?? "").trim();
     const free = models.filter((item) =>
-      numericPrice(item.pricing?.prompt) === 0 &&
-      numericPrice(item.pricing?.completion) === 0 &&
+      isStrictlyFree(item) &&
       (item.context_length ?? 0) >= 32_000
     );
     const preferred = preferredId ? free.find((item) => item.id === preferredId) : undefined;
@@ -105,8 +117,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
   const record = models.find((item) => item.id === selected);
   if (!record) throw new Error("Requested model is not listed as supporting native tool calls.");
   const isFree = (
-    numericPrice(record.pricing?.prompt) === 0 &&
-    numericPrice(record.pricing?.completion) === 0 &&
+    isStrictlyFree(record) &&
     (record.context_length ?? 0) >= 32_000
   );
   if (isFree) {
@@ -114,8 +125,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
     // free tool-capable models before returning an error to the Windows host.
     const fallbacks = models.filter((item) =>
       item.id !== selected &&
-      numericPrice(item.pricing?.prompt) === 0 &&
-      numericPrice(item.pricing?.completion) === 0 &&
+      isStrictlyFree(item) &&
       (item.context_length ?? 0) >= 32_000
     );
     return [selected, ...fallbacks.map((item) => item.id)].slice(0, 3);
