@@ -202,6 +202,81 @@ class ContinuousAgentTests(unittest.TestCase):
 
 
 
+
+    def test_resume_preserves_cumulative_turns_tools_and_failure_counts(self):
+        checkpoints = []
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {
+                "message": {"role": "assistant", "content": "Continuing from the saved transcript."}
+            },
+            tools=[],
+            execute_tool=lambda name, args: None,
+            checkpoint=checkpoints.append,
+        )
+        saved = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "continue task"},
+            {"role": "assistant", "content": "prior action", "tool_calls": [{
+                "id": "prior-call",
+                "function": {"name": "work", "arguments": "{}"},
+            }]},
+            {"role": "tool", "tool_call_id": "prior-call", "name": "work", "content": "{\"success\":true}"},
+        ]
+        result = agent.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved,
+            resume_turns=7,
+            resume_tool_calls=15,
+            resume_failure_counts={"failure-hash": 2},
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 8)
+        self.assertEqual(result.tool_calls, 15)
+        self.assertEqual(checkpoints[-1]["failure_counts"], {"failure-hash": 2})
+
+    def test_identical_tool_failure_guard_survives_task_resume(self):
+        checkpoints = []
+        def fail_transport(messages, tools, model):
+            return {"message": {"role": "assistant", "tool_calls": [{
+                "id": "repeat",
+                "function": {"name": "compile", "arguments": "{\"project\":\"train\"}"},
+            }]}}
+        first = ContinuousToolAgent(
+            transport=fail_transport,
+            tools=[tool("compile")],
+            execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},
+            escalate_problem=lambda problem: {"repair": "check compiler"},
+            checkpoint=checkpoints.append,
+            max_turns=1,
+            repeat_failure_limit=2,
+        )
+        first_result = first.run(system_prompt="s", task="compile")
+        self.assertEqual(first_result.status, "paused")
+        saved = checkpoints[-1]
+
+        resumed_checkpoints = []
+        second = ContinuousToolAgent(
+            transport=fail_transport,
+            tools=[tool("compile")],
+            execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},
+            escalate_problem=lambda problem: {"repair": "try alternate compiler"},
+            checkpoint=resumed_checkpoints.append,
+            max_turns=4,
+            repeat_failure_limit=2,
+        )
+        second_result = second.run(
+            system_prompt="unused",
+            task="unused",
+            resume_messages=saved["messages"],
+            resume_turns=saved["turns"],
+            resume_tool_calls=saved["tool_calls"],
+            resume_failure_counts=saved["failure_counts"],
+        )
+        self.assertEqual(second_result.status, "paused")
+        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(second_result.tool_calls, 2)
+
     def test_long_task_compacts_history_without_losing_initial_instruction(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {},
