@@ -133,7 +133,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                     journal,
                     None,
                 )
-            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-task:cycle:2"))
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:cycle:2"))
             task = journal.get(task_id)
 
         self.assertFalse(result)
