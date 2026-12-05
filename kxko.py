@@ -5989,8 +5989,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "available_memory_mb": snapshot.available_memory_mb,
         }
 
+    profile = route_profile_for("", task_instruction)
+    default_model = os.environ.get("KXKO_AGENT_MODEL", "openrouter/free").strip() or "openrouter/free"
+    if profile in {"engineering", "research"}:
+        selected_model = (
+            os.environ.get("KXKO_AGENT_REASONING_MODEL", "").strip()
+            or default_model
+        )
+    else:
+        selected_model = (
+            os.environ.get("KXKO_AGENT_FAST_MODEL", "").strip()
+            or default_model
+        )
+
     agent = ContinuousToolAgent(
-        transport=SupabaseToolTransport(),
+        transport=SupabaseToolTransport(model=selected_model),
         tools=adapter.tools,
         execute_tool=adapter.execute,
         escalate_problem=lambda problem: AI.escalate_problem(problem, budget=budget),
@@ -6018,7 +6031,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     print(
         "KXKO V2 CONTINUOUS AGENT:",
         "resuming saved conversation" if resume_messages else "starting one task conversation",
-        "| model=" + str(pinned_model or os.environ.get("KXKO_AGENT_MODEL", "openrouter/free")),
+        "| profile=" + profile + "| model=" + str(pinned_model or selected_model),
         "| tools=" + str(len(adapter.tools)),
     )
 
@@ -6027,7 +6040,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         task=task_text,
         task_id=runtime_task_id,
         resume_messages=resume_messages,
-        model=pinned_model,
+        model=pinned_model or selected_model,
     )
     runtime_journal.set_status(
         runtime_task_id,
