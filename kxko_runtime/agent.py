@@ -92,6 +92,7 @@ class ContinuousToolAgent:
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
+        self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
 
@@ -231,6 +232,7 @@ class ContinuousToolAgent:
             "status": status,
             "reason": reason,
             "failure_counts": dict(self._failure_counts),
+            "in_flight_calls": [dict(item) for item in self._in_flight_calls.values()],
             "updated_at": time.time(),
         })
 
@@ -417,6 +419,133 @@ class ContinuousToolAgent:
                     result["nvidia_escalation_error"] = type(error).__name__ + ": " + str(error)
         return call, result
 
+    def _recover_interrupted_tool_calls(
+        self,
+        *,
+        task_id: str | None,
+        messages: list[dict[str, Any]],
+        model: str | None,
+        turns: int,
+        tool_calls: int,
+    ) -> list[dict[str, Any]]:
+        """Never blindly replay a tool call whose process died before recording its result."""
+        existing_results = {
+            str(message.get("tool_call_id"))
+            for message in messages
+            if message.get("role") == "tool" and message.get("tool_call_id")
+        }
+        pending_calls: list[dict[str, Any]] = []
+        for message in reversed(messages):
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                continue
+            try:
+                calls = self._tool_calls(message)
+            except Exception:
+                return messages
+            pending_calls = [call for call in calls if call["id"] not in existing_results]
+            if pending_calls:
+                break
+
+        if not pending_calls:
+            self._in_flight_calls.clear()
+            return messages
+
+        uncertain = [
+            call for call in pending_calls
+            if call["id"] in self._in_flight_calls
+        ]
+        diagnosis = None
+        if uncertain and self.escalate_problem is not None:
+            try:
+                diagnosis = self.escalate_problem({
+                    "kind": "interrupted_tool_execution",
+                    "task_id": task_id,
+                    "model": model,
+                    "interrupted_calls": [
+                        self._in_flight_calls.get(call["id"], {
+                            "id": call["id"],
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        })
+                        for call in uncertain
+                    ],
+                    "recent_messages": messages[-12:],
+                    "instruction": (
+                        "The host restarted while these tool calls were in flight. "
+                        "Their side effects may or may not have occurred. Diagnose how "
+                        "the primary agent should inspect and safely recover without "
+                        "blindly repeating a potentially non-idempotent operation."
+                    ),
+                })
+            except Exception as error:
+                diagnosis = {
+                    "escalation_error": type(error).__name__ + ": " + str(error)[:1000]
+                }
+
+        pending_ids = {call["id"] for call in pending_calls}
+        for call in pending_calls:
+            was_in_flight = call["id"] in self._in_flight_calls
+            if was_in_flight:
+                result = {
+                    "success": False,
+                    "status": "uncertain",
+                    "error_type": "execution_interrupted",
+                    "error": (
+                        "Kxko restarted while this tool call was in flight. Its side effect "
+                        "may have occurred, so the operation was NOT automatically replayed. "
+                        "Inspect the current application/file/project state before deciding "
+                        "whether to retry."
+                    ),
+                    "nvidia_diagnosis": diagnosis,
+                }
+            else:
+                result = {
+                    "success": False,
+                    "status": "not_started",
+                    "error_type": "tool_not_started",
+                    "error": (
+                        "The host restarted before this queued tool call began. It was not "
+                        "executed. Re-evaluate the current state and issue it again if needed."
+                    ),
+                }
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "name": call["name"],
+                "content": self._json_text(result, self.result_char_limit),
+            })
+
+        self._in_flight_calls.clear()
+        if uncertain:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "RECOVERY AFTER HOST RESTART: one or more tool calls have uncertain "
+                    "outcomes and were not replayed. NVIDIA's diagnosis is attached to the "
+                    "tool results. Inspect the real state first, then continue the original "
+                    "owner task. Do not claim completion based on an uncertain operation."
+                ),
+            })
+        else:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "RECOVERY AFTER HOST RESTART: the queued tool calls had not started. "
+                    "Their results say not_started. Continue the original task from the "
+                    "current state and issue any still-needed calls."
+                ),
+            })
+        self._checkpoint(
+            task_id=task_id,
+            messages=messages,
+            model=model,
+            turns=turns,
+            tool_calls=tool_calls,
+            status="active",
+            reason="interrupted_tool_calls_reconciled",
+        )
+        return messages
+
     def run(
         self,
         *,
@@ -428,6 +557,7 @@ class ContinuousToolAgent:
         resume_turns: int = 0,
         resume_tool_calls: int = 0,
         resume_failure_counts: Mapping[str, int] | None = None,
+        resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
         messages = list(resume_messages or [
@@ -451,7 +581,19 @@ class ContinuousToolAgent:
             ),
             "",
         )
+        self._in_flight_calls = {
+            str(item.get("id")): dict(item)
+            for item in (resume_in_flight_calls or [])
+            if isinstance(item, Mapping) and item.get("id")
+        }
         tools = [spec.as_api_tool() for spec in self.tool_specs.values()]
+        messages = self._recover_interrupted_tool_calls(
+            task_id=task_id,
+            messages=messages,
+            model=model,
+            turns=turns,
+            tool_calls=tool_calls_total,
+        )
 
         while True:
             dynamic_parallel_limit = self.max_parallel_tools
