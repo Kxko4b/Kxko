@@ -115,6 +115,20 @@ class ShellPolicyTests(unittest.TestCase):
         )
         self.assertIn("path outside", reason)
 
+
+    def test_arbitrary_windows_environment_paths_require_approval(self):
+        for command in (
+            "Get-ChildItem %TEMP%",
+            "Get-ChildItem $env:TEMP",
+            "Get-ChildItem $HOME",
+        ):
+            with self.subTest(command=command):
+                reason = shell_approval_reason(
+                    self.action(command),
+                    allowed_root=self.root,
+                )
+                self.assertIn("path outside", reason)
+
     def test_unknown_command_requires_approval(self):
         reason = shell_approval_reason(
             self.action("powershell -EncodedCommand SGVsbG8="),
