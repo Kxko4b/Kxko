@@ -825,6 +825,11 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(escalations[0]["tool"], "not_registered")
 
 
+
+    def test_default_parallel_registry_excludes_permission_gated_file_reads(self):
+        self.assertNotIn("read_file", ActionToolAdapter.DEFAULT_PARALLEL_SAFE)
+        self.assertIn("list_files", ActionToolAdapter.DEFAULT_PARALLEL_SAFE)
+
     def test_action_field_schema_builder_uses_integer_shell_timeout(self):
         specs = tool_specs_from_action_fields({
             "run_shell": {"command", "shell", "cwd", "timeout_seconds"}
