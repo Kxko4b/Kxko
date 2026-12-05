@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import os
+import sys
 
 
 @dataclass(frozen=True)
@@ -20,9 +21,61 @@ class ResourceSnapshot:
             cpu = float(psutil.cpu_percent(interval=0.0))
             memory = float(vm.percent)
             available = int(vm.available / (1024 * 1024))
+            return cls(cpu, memory, available, False, 0)
         except Exception:
-            cpu, memory, available = 0.0, 0.0, 0
-        return cls(cpu, memory, available, False, 0)
+            # Do not silently interpret a missing psutil install as zero
+            # memory pressure. Use OS-native memory data as a reliable
+            # fallback; CPU telemetry can remain unknown rather than block.
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+
+                    class MEMORYSTATUSEX(ctypes.Structure):
+                        _fields_ = [
+                            ("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                        ]
+
+                    status = MEMORYSTATUSEX()
+                    status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                        return cls(
+                            0.0,
+                            float(status.dwMemoryLoad),
+                            int(status.ullAvailPhys / (1024 * 1024)),
+                            False,
+                            0,
+                        )
+                except Exception:
+                    pass
+
+            try:
+                values = {}
+                with open("/proc/meminfo", "r", encoding="ascii") as stream:
+                    for line in stream:
+                        key, separator, raw = line.partition(":")
+                        if separator:
+                            fields = raw.strip().split()
+                            if fields:
+                                values[key] = int(fields[0])
+                total_kb = values.get("MemTotal", 0)
+                available_kb = values.get("MemAvailable", values.get("MemFree", 0))
+                if total_kb > 0:
+                    memory = max(0.0, min(100.0, 100.0 * (total_kb - available_kb) / total_kb))
+                    return cls(0.0, memory, int(available_kb / 1024), False, 0)
+            except Exception:
+                pass
+
+            # Unknown is not the same as a healthy machine. Return zero
+            # telemetry, while the caller can log that the probe is unavailable.
+            return cls(0.0, 0.0, 0, False, 0)
 
 
 @dataclass(frozen=True)
