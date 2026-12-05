@@ -6012,7 +6012,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     raise PermissionError(
                         "Access to the retired repos/V2 project is permanently blocked."
                     )
-                shell_reason = shell_approval_reason(action, allowed_root=ROOT)
+                shell_reason = shell_approval_reason(
+                    action,
+                    allowed_root=ROOT,
+                    base_directory=WORKSPACE,
+                )
                 if shell_reason:
                     approval_state.update({
                         "action": dict(action),
