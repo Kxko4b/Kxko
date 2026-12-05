@@ -1724,6 +1724,13 @@ def roblox_explorer_instance_index(explorer_snapshot):
     """Return exact game-relative Instance paths and classes from a successful Explorer result."""
     if not isinstance(explorer_snapshot, dict):
         return {}
+    cached_scripts = explorer_snapshot.get("script_index")
+    if isinstance(cached_scripts, dict):
+        return {
+            str(path): str(class_name)
+            for path, class_name in cached_scripts.items()
+            if isinstance(path, str) and isinstance(class_name, str)
+        }
     payload = action_result_payload(explorer_snapshot.get("result"))
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return {}
@@ -5595,9 +5602,18 @@ def autonomous_cycle(run_deadline=None):
             ):
                 parsed_result = action_result_payload(pending_roblox_result[2])
                 if isinstance(parsed_result, dict) and parsed_result.get("success") is True:
+                    full_index = roblox_explorer_instance_index({
+                        "result": pending_roblox_result[2],
+                    })
+                    script_index = {
+                        path: class_name
+                        for path, class_name in full_index.items()
+                        if class_name in {"Script", "LocalScript", "ModuleScript"}
+                    }
                     previous_roblox_explorer = {
                         "arguments": str(recorded_action.get("arguments", "{}"))[:500],
                         "result": pending_roblox_result[2][:24000],
+                        "script_index": script_index,
                         "truncated": len(pending_roblox_result[2]) > 24000,
                     }
                     break
