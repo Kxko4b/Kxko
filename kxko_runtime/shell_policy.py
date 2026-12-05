@@ -68,6 +68,7 @@ def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -
         r"\\\\",
         r"%[a-z_][a-z0-9_]*%",
         r"\$env:[a-z_][a-z0-9_]*",
+        r"\$[a-z_][a-z0-9_]*",
         r"(?:^|[\s/\\])\.\.(?:[\s/\\]|$)",
     )
     if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in external_path_markers):
