@@ -6428,7 +6428,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         result_char_limit=10000,
         max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
         max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
-        max_elapsed_seconds=max(60, min(v2_task_timeout, budget.check_time() if budget.run_deadline is not None else v2_task_timeout)),
+        max_elapsed_seconds=(max(1.0, min(float(v2_task_timeout), budget.run_deadline - budget.clock())) if budget.run_deadline is not None else float(v2_task_timeout)),
     )
 
     saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
