@@ -108,7 +108,7 @@ async function resolveModels(requested: string | undefined, apiKey: string): Pro
     // free tool-capable models before returning an error to the Windows host.
     const fallbacks = models.filter((item) =>
       item.id !== selected &&
-      isStrictlyFree(item) &&
+      isStrictlyFree(item.pricing) &&
       (item.context_length ?? 0) >= 32_000
     );
     return [selected, ...fallbacks.map((item) => item.id)].slice(0, 3);
