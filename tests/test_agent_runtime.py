@@ -1,3 +1,4 @@
+import copy
 import json
 import unittest
 
@@ -19,7 +20,7 @@ class ContinuousAgentTests(unittest.TestCase):
         executed = []
 
         def transport(messages, tools, model):
-            requests.append(messages)
+            requests.append(copy.deepcopy(messages))
             if len(requests) == 1:
                 return {
                     "model": "provider/model-a",
