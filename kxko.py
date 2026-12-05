@@ -5843,7 +5843,7 @@ def _v2_sanitise_messages(messages):
     return safe
 
 
-def _v2_queue_owner_approval(action, task_id, reason):
+def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
     """Queue one exact action for approval and return a native tool pause result."""
     if not phone_enabled():
         return {
@@ -5852,6 +5852,26 @@ def _v2_queue_owner_approval(action, task_id, reason):
             "error_type": "approval_channel_unavailable",
         }
     action_hash = action_failure_signature(action)
+    if isinstance(tool_call_id, str) and tool_call_id:
+        # Bind the approval to the exact native tool-call before contacting
+        # Kxko-brief. If the Windows process exits while waiting, the approved
+        # result can still be attached to the original model conversation.
+        with database_connection() as con:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            con.execute(
+                "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (
+                    "v2_approval:" + action_hash,
+                    json.dumps({
+                        "task_id": str(task_id),
+                        "tool_call_id": tool_call_id,
+                        "action_hash": action_hash,
+                    }),
+                ),
+            )
     summary = str(action.get("summary") or ("Approve " + str(action.get("type", "action"))))[:200]
     safe_reason = redact_sensitive(str(reason or summary))[:1000]
     queue_phone_command(
@@ -6105,6 +6125,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "list_blender_projects",
     }
     approval_state = {}
+    active_tool_call = {"id": None}
 
     def preflight(action):
         if STOP_EVENT.is_set():
@@ -6132,6 +6153,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         action,
                         runtime_task_id,
                         "This file operation targets a location outside the Kxko workspace.",
+                        tool_call_id=active_tool_call.get("id"),
                     )
 
             if action.get("type") == "run_shell":
@@ -6153,6 +6175,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         action,
                         runtime_task_id,
                         shell_reason,
+                        tool_call_id=active_tool_call.get("id"),
                     )
 
             if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
@@ -6173,6 +6196,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "reason": type(error).__name__ + ": " + str(error),
                 "error_type": "host_preflight",
             }
+
+    def before_tool_execute(call):
+        active_tool_call["id"] = str(call.get("id") or "")
 
     adapter = ActionToolAdapter(
         action_fields=tool_fields,
@@ -6340,6 +6366,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         resource_check=resource_check,
         verify_completion=verify_last_tool_group,
         is_tool_failure=action_result_failed,
+        before_tool_execute=before_tool_execute,
         max_parallel_tools=4,
         max_conversation_messages=140,
         keep_recent_messages=80,
