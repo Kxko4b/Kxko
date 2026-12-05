@@ -6942,7 +6942,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         transport=SupabaseToolTransport(model=selected_model, profile=profile),
         tools=adapter.tools,
         execute_tool=adapter.execute,
-        escalate_problem=lambda problem: AI.escalate_problem(problem),
         checkpoint=save_checkpoint,
         should_stop=STOP_EVENT.is_set,
         resource_check=resource_check,
@@ -7116,25 +7115,12 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
         messages = list(session.get("messages") or [])
         nvidia_diagnosis = None
         if not succeeded and escalate_failure:
-            try:
-                nvidia_diagnosis = AI.escalate_problem({
-                    "kind": "approved_operation_failure",
-                    "action_hash": action_hash,
-                    "tool_call_id": tool_call_id,
-                    "result": result,
-                    "task_id": task_id,
-                    "recent_messages": messages[-8:],
-                })
-                remember("nvidia_recovery", {
-                    "kind": "approved_operation_failure",
-                    "task_id": task_id,
-                    "diagnosis": nvidia_diagnosis,
-                    "created_at": now(),
-                })
-            except Exception as escalation_error:
-                nvidia_diagnosis = {
-                    "escalation_error": redact_sensitive(str(escalation_error))[:500]
-                }
+            remember("nvidia_recovery_skipped", {
+                "kind": "approved_operation_failure",
+                "task_id": task_id,
+                "reason": "explicit_owner_authorization_required",
+                "created_at": now(),
+            })
         approved = (
             bool(result.get("approved", True))
             if isinstance(result, dict)
@@ -9520,15 +9506,12 @@ def main():
                 print("\nCYCLE ERROR:", error)
                 print("CYCLE TRACEBACK:\n" + safe_trace)
                 succeeded = False
-                try:
-                    print("NVIDIA CYCLE ESCALATION SKIPPED: explicit owner authorization required.")
-                    remember("nvidia_recovery_skipped", {
-                        "kind": "autonomous_cycle_exception",
-                        "reason": "explicit_owner_authorization_required",
-                        "created_at": now(),
-                    })
-                except Exception as nvidia_error:
-                    print("NVIDIA CYCLE ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
+                print("NVIDIA CYCLE ESCALATION SKIPPED: explicit owner authorization required.")
+                remember("nvidia_recovery_skipped", {
+                    "kind": "autonomous_cycle_exception",
+                    "reason": "explicit_owner_authorization_required",
+                    "created_at": now(),
+                })
 
             if STOP_EVENT.is_set():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
