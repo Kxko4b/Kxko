@@ -12,6 +12,17 @@ from kxko_runtime.journal import TaskJournal
 
 
 class FakeBudget:
+    limits = {
+        "max_runtime_seconds": 28800,
+        "max_cycles_per_run": 100,
+        "max_cycle_seconds": 1800,
+        "max_model_calls_per_cycle": 20,
+        "max_action_attempts_per_cycle": 5,
+        "model_call_timeout_seconds": 600,
+        "max_consecutive_failures": 3,
+    }
+    run_deadline = None
+
     def check_time(self):
         return 600
 
