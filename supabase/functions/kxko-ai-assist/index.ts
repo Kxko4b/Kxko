@@ -6,27 +6,26 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const MAX_PROMPT_CHARS = 40000;
 const PER_PROVIDER_TIMEOUT_MS = 8000;
-const TOTAL_UPSTREAM_BUDGET_MS = 32000;
+const TOTAL_UPSTREAM_BUDGET_MS = 80000;
 
 // Cerebras is disabled by default to prevent unexpected paid usage.
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
-  // Prefer Requesty's confirmed free Nemotron route to spread usage across
-  // the free providers. On Requesty 429/timeout, fall through to proven Cohere.
-  "KXKO_API#10": "requesty",
+  // Use the recently verified Cohere route first. Stop at the first successful
+  // provider so routine requests do not burn quota across every configured key.
   "KXKO_API#7": "cohere",
-  "KXKO_API#9": "novita",
-  OPENROUTER_API_KEY: "openrouter",
-  "Kxko_Api#1": "groq",
-  "Kxko_Api#3": "gemini",
   "Kxko_Api#5": "cloudflare",
-  // Kxko_Api#6 is reserved for the explicit nvidia_dev_test route only.
+  "Kxko_Api#1": "groq",
+  "KXKO_API#10": "requesty",
+  "Kxko_Api#3": "gemini",
+  OPENROUTER_API_KEY: "openrouter",
+  // Kxko_Api#6 is reserved exclusively for explicit NVIDIA problem escalation.
 };
 
 // Only configured providers with supported request adapters are allowed.
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "gemini", "cloudflare", "cohere", "novita", "requesty",
+  "openrouter", "groq", "gemini", "cloudflare", "cohere", "requesty", "nvidia",
   ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
 ]);
 
@@ -43,6 +42,7 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   // at $0/M input and output. Intersect these exact IDs with this key's live catalogue.
   novita: { env: "AI_NOVITA_MODEL", fallback: "inclusionai/ling-3.0-tiny" },
   requesty: { env: "", fallback: "nvidia/nemotron-3-super-120b-a12b" },
+  nvidia: { env: "AI_NVIDIA_MODEL", fallback: "" },
   cerebras: { env: "AI_CEREBRAS_MODEL", fallback: "llama3.1-8b" },
 };
 
@@ -78,9 +78,10 @@ function routing(): Record<string, string> {
     }
     const result = { ...DEFAULT_ROUTING };
     for (const [name, provider] of Object.entries(parsed)) {
-      // Never allow the NVIDIA debug credential to be remapped into production routing.
-      if (name === "Kxko_Api#6") {
-        console.log("[KXKO_AI] reserved_dev_credential_ignored", JSON.stringify({ credential: name }));
+      // Never allow the NVIDIA credential into ordinary provider sweeps.
+      // It is read only by the explicit problem_escalation branch below.
+      if (name.trim().toLowerCase() === "kxko_api#6") {
+        console.log("[KXKO_AI] reserved_nvidia_credential_excluded", JSON.stringify({ credential: name }));
         continue;
       }
       if (typeof provider !== "string" || !ALLOWED_PROVIDERS.has(provider)) {
@@ -89,7 +90,7 @@ function routing(): Record<string, string> {
       }
       result[name] = provider;
     }
-    // Preserve the explicit default mappings for existing credentials and the new Novita/Requesty keys.
+    // Preserve explicit default mappings for existing supported credentials. Novita is disabled until billing is verified.
     return result;
   } catch {
     console.log("[KXKO_AI] AI_CREDENTIAL_PROVIDERS is invalid; using default routing");
@@ -283,8 +284,8 @@ async function modelsFor(
   }
 
   if (provider === "nvidia") {
-    // NVIDIA is deliberately reachable only through the explicit nvidia_dev_test task.
-    // Discover models live; do not fall back to retired or guessed model IDs.
+    // Discover live NVIDIA models, but avoid StarCoder/code-completion-only
+    // catalogue entries: escalation requires a general chat/reasoning model.
     try {
       const response = await fetch("https://integrate.api.nvidia.com/v1/models", {
         headers: { Authorization: `Bearer ${credentialKey}` },
@@ -295,13 +296,36 @@ async function modelsFor(
         return [];
       }
       const data = await response.json();
-      const available = (data?.data ?? [])
+      const available = [...new Set((data?.data ?? [])
         .map((m: any) => m?.id)
-        .filter((id: any) => typeof id === "string");
+        .filter((id: any) => typeof id === "string"))] as string[];
+      // Safety classifiers and guard models can return a successful HTTP response
+      // without producing the structured diagnosis required by Kxko. Exclude them,
+      // including IDs containing "safety-guard", before honoring any pinned model.
+      const chatCapable = available.filter((id) =>
+        !/starcoder|embed|rerank|whisper|audio|image|guard|safety|moderation|classifier|reward|judge/i.test(id)
+      );
       const configured = setting("AI_NVIDIA_MODEL");
-      if (configured) return available.includes(configured) ? [configured] : [];
-      const preferred = available.filter((id: string) => /coder|instruct|nemotron/i.test(id));
-      return [...new Set((preferred.length ? preferred : available).slice(0, 3))];
+      if (configured && chatCapable.includes(configured)) return [configured];
+      if (configured) {
+        console.log("[KXKO_AI] nvidia_configured_model_not_chat_compatible", JSON.stringify({
+          configured_model: configured,
+          available_chat_models: chatCapable.length,
+        }));
+      }
+      const preferred = chatCapable.filter((id) => /nemotron|instruct|reasoning|chat/i.test(id));
+      if (!preferred.length) {
+        console.log("[KXKO_AI] nvidia_no_general_reasoning_model_available", JSON.stringify({
+          available_model_count: available.length,
+          filtered_chat_model_count: chatCapable.length,
+        }));
+        return [];
+      }
+      const selected = preferred.slice(0, 3);
+      console.log("[KXKO_AI] nvidia_escalation_model_candidates", JSON.stringify({
+        candidates: selected,
+      }));
+      return selected;
     } catch (error) {
       console.log("[KXKO_AI] nvidia_model_discovery_failed", safeDetail(error, credentialKey));
       return [];
@@ -608,7 +632,7 @@ function requestFor(provider: string, key: string, model: string, prompt: string
     model,
     messages: [{ role: "user", content: prompt }],
     ...(provider === "groq" ? {
-      max_completion_tokens: prompt.length <= 14000 ? 2048 : 1024,
+      max_completion_tokens: 1024,
       response_format: { type: "json_object" },
       // These reasoning controls are GPT-OSS-specific; don't send them to Qwen.
       ...(model.startsWith("openai/gpt-oss") ? {
@@ -860,12 +884,18 @@ async function attemptGroqModelsInParallel(
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
   const candidates = [...new Set(models)].slice(0, 4);
-  const estimatedPromptTokens = Math.ceil(prompt.length / 4);
-  if (estimatedPromptTokens > 5000) {
+  // Keep Groq's free-tier input + 1,024-token output inside its conservative
+  // 5,000-token/minute budget. Preserve the system instructions and newest
+  // context while dropping only the middle of oversized history snapshots.
+  const groqPrompt = prompt.length > 15000
+    ? prompt.slice(0, 10000) + "\n[Earlier middle context omitted to fit Groq free-tier limits.]\n" + prompt.slice(-5000)
+    : prompt;
+  const estimatedPromptTokens = Math.ceil(groqPrompt.length / 4);
+  if (estimatedPromptTokens + 1024 > 5000) {
     attempts.push({
       credential: credential.name, provider: "groq", model: "",
       status: 413, elapsed_ms: 0,
-      detail: "Prompt too large for Groq free-tier token-per-minute budget",
+      detail: "Prompt remains above Groq free-tier token-per-minute budget after safe compaction",
     });
     return null;
   }
@@ -875,7 +905,7 @@ async function attemptGroqModelsInParallel(
   for (const model of candidates) {
     if (Date.now() + 1000 >= deadline) break;
     const result = await requestGroqModel(
-      credential, model, prompt, deadline, new AbortController().signal,
+      credential, model, groqPrompt, deadline, new AbortController().signal,
     );
     const entry = {
       credential: credential.name, provider: "groq", model: result.model,
@@ -1006,6 +1036,165 @@ async function attemptProviderModelsInParallel(
   return null;
 }
 
+
+async function requestVisionModel(
+  provider: "gemini" | "cohere",
+  key: string,
+  model: string,
+  prompt: string,
+  mimeType: string,
+  imageBase64: string,
+): Promise<{ text: string; elapsed_ms: number; status: number }> {
+  const started = Date.now();
+  let response: Response;
+  let data: any = {};
+  if (provider === "gemini") {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType, data: imageBase64 } },
+            ],
+          }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 4096,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      },
+    );
+    data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = data?.error?.message ?? "Gemini vision request failed";
+      throw Object.assign(new Error(safeDetail(String(detail), key)), { status: response.status });
+    }
+  } else {
+    const dataUrl = `data:${mimeType};base64,${imageBase64}`;
+    response = await fetch("https://api.cohere.com/v2/chat", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
+          ],
+        }],
+        max_tokens: 4096,
+        response_format: { type: "json_object" },
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = data?.message ?? data?.error?.message ?? "Cohere vision request failed";
+      throw Object.assign(new Error(safeDetail(String(detail), key)), { status: response.status });
+    }
+  }
+  const text = extractText(provider, data).trim();
+  if (!text) throw Object.assign(new Error("Vision model returned no text"), { status: 502 });
+  return { text, elapsed_ms: Date.now() - started, status: response.status };
+}
+
+async function runRobloxVision(body: Record<string, unknown>, cycleId: string): Promise<Response> {
+  const prompt = typeof body.prompt === "string" ? body.prompt : "";
+  const image = body.image && typeof body.image === "object"
+    ? body.image as Record<string, unknown> : {};
+  const mimeType = typeof image.mime_type === "string" ? image.mime_type : "";
+  const imageBase64 = typeof image.data === "string" ? image.data : "";
+  if (!prompt.trim() || prompt.length > 12000) {
+    return json(400, { error: "vision prompt missing or too long" });
+  }
+  if (!["image/png", "image/jpeg", "image/webp"].includes(mimeType)) {
+    return json(400, { error: "unsupported image MIME type" });
+  }
+  // 5 MiB decoded limit keeps the request within both providers' practical
+  // image limits and avoids oversized Edge Function payloads.
+  if (!imageBase64 || imageBase64.length > 7_000_000 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
+    return json(413, { error: "image missing, malformed, or larger than 5 MiB" });
+  }
+
+  const routes = [
+    {
+      provider: "gemini" as const,
+      credential: "Kxko_Api#3",
+      key: setting("Kxko_Api#3"),
+      model: setting("AI_GEMINI_VISION_MODEL", "gemini-3.8-flash"),
+    },
+    {
+      provider: "cohere" as const,
+      credential: "KXKO_API#7",
+      key: setting("KXKO_API#7"),
+      model: "command-a-vision-07-2025",
+    },
+  ];
+  const attempts: Array<{
+    credential: string; provider: string; model: string;
+    status: number; elapsed_ms: number; detail: string | null;
+  }> = [];
+
+  for (const route of routes) {
+    if (!route.key) {
+      attempts.push({
+        credential: route.credential, provider: route.provider, model: route.model,
+        status: 0, elapsed_ms: 0, detail: "Vision credential is not configured",
+      });
+      continue;
+    }
+    const started = Date.now();
+    try {
+      const result = await requestVisionModel(
+        route.provider, route.key, route.model, prompt, mimeType, imageBase64,
+      );
+      attempts.push({
+        credential: route.credential, provider: route.provider, model: route.model,
+        status: result.status, elapsed_ms: result.elapsed_ms, detail: null,
+      });
+      console.log("[KXKO_AI] roblox_vision_succeeded", JSON.stringify({
+        provider: route.provider, model: route.model, elapsed_ms: result.elapsed_ms,
+      }));
+      await persistProviderAttempts(attempts, cycleId);
+      return json(200, {
+        task: "roblox_vision", provider: route.provider, credential: route.credential,
+        model: route.model, text: result.text, elapsed_ms: result.elapsed_ms,
+        cycle_id: cycleId, attempts,
+      });
+    } catch (error) {
+      const status = Number((error as any)?.status ?? 0);
+      const detail = safeDetail(error, route.key);
+      attempts.push({
+        credential: route.credential, provider: route.provider, model: route.model,
+        status, elapsed_ms: Date.now() - started, detail,
+      });
+      console.log("[KXKO_AI] roblox_vision_failed", JSON.stringify({
+        provider: route.provider, model: route.model, status,
+        elapsed_ms: Date.now() - started, detail,
+      }));
+      // A credential-level refusal means another model call with that key is
+      // not useful; proceed to the independent backup provider.
+    }
+  }
+  await persistProviderAttempts(attempts, cycleId);
+  return json(502, {
+    error: "All configured cloud vision providers failed",
+    task: "roblox_vision", cycle_id: cycleId, attempts,
+  });
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { error: "POST only" });
 
@@ -1023,13 +1212,16 @@ Deno.serve(async (req) => {
   }
 
   const task = typeof body.task === "string" ? body.task : "";
+  if (task === "roblox_vision") {
+    return await runRobloxVision(body as Record<string, unknown>, crypto.randomUUID());
+  }
   const prompt = typeof body.prompt === "string" ? body.prompt : "";
   const configuredTasks = setting(
     "AI_ASSIST_TASKS",
     "complex_work,blender_planning,research_summary",
   ).split(",").map((item) => item.trim()).filter(Boolean);
   const allowedTasks = new Set([
-    "complex_work", "decision_eval", "nvidia_dev_test", ...configuredTasks,
+    "complex_work", "decision_eval", "nvidia_dev_test", "problem_escalation", ...configuredTasks,
   ]);
 
   if (!allowedTasks.has(task)) return json(403, { error: "task not allowed" });
@@ -1063,6 +1255,32 @@ Deno.serve(async (req) => {
     });
   }
 
+  // Dedicated NVIDIA escalation: never part of routine provider sweeps.
+  if (task === "problem_escalation") {
+    const credential = { name: "Kxko_Api#6", provider: "nvidia", key: setting("Kxko_Api#6") };
+    if (!credential.key) {
+      return json(503, { error: "NVIDIA escalation credential is not configured", provider: "nvidia" });
+    }
+    const models = await modelsFor("nvidia", task, credential.key);
+    if (!models.length) {
+      return json(503, { error: "No available NVIDIA model found; check AI_NVIDIA_MODEL and the live catalogue", provider: "nvidia" });
+    }
+    const attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }> = [];
+    const cycleId = crypto.randomUUID();
+    const winner = await attemptProviderModelsInParallel(
+      credential, models.slice(0, 1), prompt, Date.now() + TOTAL_UPSTREAM_BUDGET_MS, attempts,
+    );
+    await persistProviderAttempts(attempts, cycleId);
+    if (!winner) {
+      return json(502, { error: "NVIDIA problem escalation failed", provider: "nvidia", cycle_id: cycleId, attempts });
+    }
+    return json(200, {
+      task, provider: "nvidia", credential: credential.name, model: winner.model,
+      text: winner.text, elapsed_ms: winner.elapsed_ms, cycle_id: cycleId,
+      problem_escalation: true, attempts,
+    });
+  }
+
   const routeMap = routing();
   const credentials = Object.entries(routeMap).map(([name, provider]) => ({
     name, provider, key: setting(name),
@@ -1070,6 +1288,7 @@ Deno.serve(async (req) => {
   const configuredCredentials = credentials.filter((item) => item.key);
   const supported = configuredCredentials.filter((item) =>
     ALLOWED_PROVIDERS.has(item.provider) &&
+    item.provider !== "nvidia" &&
     (item.provider !== "cerebras" || CEREBRAS_PAID_ENABLED)
   );
   const disabledPaid = configuredCredentials.filter((item) =>
@@ -1158,7 +1377,8 @@ Deno.serve(async (req) => {
           task, provider: credential.provider, credential: credential.name,
           model: winner.model, text: winner.text,
         };
-        // Stop at the first successful provider; probing more burns quota.
+        // A valid response completes this gateway request. Do not spend
+        // additional provider quotas or add latency by sweeping later providers.
         break;
       }
       if (Date.now() >= deadline) {
@@ -1329,7 +1549,9 @@ Deno.serve(async (req) => {
       break;
     }
 
-    if (providerSucceeded) continue;
+    // A successful answer ends the sweep. Trying every remaining provider
+    // after a valid response only adds latency and consumes other free quotas.
+    if (providerSucceeded) break;
     if (Date.now() >= deadline) {
       console.log("[KXKO_AI] total_upstream_budget_exhausted");
       break;
