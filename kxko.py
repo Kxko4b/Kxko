@@ -4396,7 +4396,11 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
     )
     body = (message_body + " " + goal_body).casefold()
 
-    scenery_focus = load_roblox_scenery_focus()
+    scenery_focus = (
+        context.get("roblox_scenery_focus")
+        if isinstance(context, dict) and isinstance(context.get("roblox_scenery_focus"), dict)
+        else load_roblox_scenery_focus()
+    )
     if isinstance(scenery_focus, dict):
         if scenery_focus.get("status") == "blocked":
             print("ROBLOX SCENERY TASK BLOCKED:", str(scenery_focus.get("blocker", "Studio operation failed"))[:400])
@@ -4839,7 +4843,7 @@ def project_work_instruction(focus_items):
         "creating new files with write_file and updating existing text files with edit_file. "
         "Use read_file to inspect source, then edit_file to replace its complete content; "
         "write_file is only for new paths and never overwrites existing files. "
-        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. After each successful build/edit, use the returned vision critique to improve the scene in a subsequent cycle, and verify Output/playtest. "
+        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, scenery_batch, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. Use visual critique only when the current owner request permits vision; if the owner says no vision, never capture screenshots or call local/cloud vision models, and verify geometry through operation results, Explorer and text Output instead. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
