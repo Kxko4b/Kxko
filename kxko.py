@@ -6120,7 +6120,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "complete_goal": "Mark the active owner goal complete only after its real completion criteria are met.",
     }
     parallel_safe = {
-        "read_file", "list_files", "list_external_files", "list_applications",
+        "list_files", "list_external_files", "list_applications",
         "get_active_window", "observe_desktop", "browser_search",
         "list_blender_projects",
     }
