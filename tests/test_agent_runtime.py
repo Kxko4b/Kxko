@@ -1,5 +1,7 @@
 import copy
 import json
+import threading
+import time
 import unittest
 
 from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
@@ -173,6 +175,45 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(escalations[0]["kind"], "invalid_model_tool_call")
         self.assertEqual(calls, 2)
+
+
+    def test_resource_pressure_serializes_parallel_safe_tools(self):
+        active = 0
+        maximum_active = 0
+        lock = threading.Lock()
+        def execute(name, args):
+            nonlocal active, maximum_active
+            with lock:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            time.sleep(0.02)
+            with lock:
+                active -= 1
+            return {"success": True, "tool": name}
+
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "read-a", "function": {"name": "read_a", "arguments": "{}"}},
+                    {"id": "read-b", "function": {"name": "read_b", "arguments": "{}"}},
+                ],
+            }} if not args[0][-1].get("role") == "tool" else {
+                "message": {"role": "assistant", "content": "Done."}
+            },
+            tools=[tool("read_a", parallel_safe=True), tool("read_b", parallel_safe=True)],
+            execute_tool=execute,
+            resource_check=lambda: {
+                "allow_work": True,
+                "max_parallel_tools": 1,
+                "reason": "high memory pressure",
+            },
+            max_parallel_tools=4,
+        )
+        result = agent.run(system_prompt="s", task="read two files")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(maximum_active, 1)
+        self.assertEqual(result.tool_calls, 2)
 
     def test_same_conversation_continues_until_final_answer(self):
         requests = []
