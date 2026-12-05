@@ -41,13 +41,9 @@ class App:
         self.root.geometry("1180x790")
         self.root.minsize(940, 680)
         self.root.configure(bg=BG)
-        if os.name == "nt":
-            try:
-                import ctypes
-                corner = ctypes.c_int(2)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(root.winfo_id(), 33, ctypes.byref(corner), ctypes.sizeof(corner))
-            except Exception:
-                pass
+        self._rounding_job = None
+        self.root.bind("<Map>", lambda _event: self._apply_rounded_window())
+        self.root.bind("<Configure>", self._schedule_rounding)
         self.offset = 0
         self.history = []
         self.history_index = 0
@@ -171,6 +167,7 @@ class App:
         ttk.Label(console_head, text="LIVE AGENT OUTPUT", style="Muted.Panel.TLabel").pack(side="left")
         ttk.Label(console_head, text="● STREAMING", style="Muted.Panel.TLabel",
                   foreground=GREEN).pack(side="right")
+        ttk.Button(console_head, text="Copy last 3 cycles", command=self.copy_last_three_cycles).pack(side="right", padx=6)
         ttk.Button(console_head, text="Copy all", command=self.copy_output).pack(side="right", padx=6)
         ttk.Button(console_head, text="Clear view", command=self.clear_output).pack(side="right", padx=6)
         self.search_entry = ttk.Entry(console_head, width=20)
@@ -204,6 +201,12 @@ class App:
         self.entry.bind("<Down>", self.history_down)
         ttk.Button(row, text="Run command  ↵", style="Accent.TButton",
                    command=self.run_shell).pack(side="right")
+        ttk.Button(row, text="Copy debug command", command=self.copy_debug_command).pack(side="right", padx=7)
+        debug_row = ttk.Frame(ps, style="Panel.TFrame")
+        debug_row.pack(fill="x", pady=(10, 0))
+        ttk.Label(debug_row, text="QUICK DIAGNOSTICS", style="Muted.Panel.TLabel").pack(side="left", padx=(0, 10))
+        for label, key in [("Full snapshot", "snapshot"), ("AI providers", "providers"), ("Recent errors", "errors"), ("Sync status", "sync")]:
+            ttk.Button(debug_row, text=label, command=lambda selected=key: self.prepare_debug_command(selected)).pack(side="left", padx=(0, 6))
         ttk.Label(ps, text=f"Working directory: {ROOT}   ·   Runs locally as your Windows user",
                   style="Panel.TLabel", foreground=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(9, 0))
 
@@ -214,6 +217,94 @@ class App:
         row.pack(fill="x", pady=2)
         tk.Label(row, text=icon, bg=color, fg=ORANGE, font=("Segoe UI Semibold", 12)).pack(side="left")
         tk.Label(row, text=label, bg=color, fg=fg, font=("Segoe UI Semibold", 9)).pack(side="left", padx=10)
+
+    def _schedule_rounding(self, _event=None):
+        if self._rounding_job is not None:
+            try:
+                self.root.after_cancel(self._rounding_job)
+            except Exception:
+                pass
+        self._rounding_job = self.root.after(90, self._apply_rounded_window)
+
+    def _apply_rounded_window(self):
+        self._rounding_job = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            self.root.update_idletasks()
+            hwnd = wintypes.HWND(self.root.winfo_id())
+            width, height = self.root.winfo_width(), self.root.winfo_height()
+            if width < 100 or height < 100:
+                return
+            gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+            user = ctypes.WinDLL("user32", use_last_error=True)
+            gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
+            gdi.CreateRoundRectRgn.restype = wintypes.HANDLE
+            user.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+            user.SetWindowRgn.restype = ctypes.c_int
+            region = gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, 30, 30)
+            if region and not user.SetWindowRgn(hwnd, region, True):
+                gdi.DeleteObject(region)
+            try:
+                corner = ctypes.c_int(2)
+                ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def prepare_debug_command(self, kind):
+        state = str(STATE)
+        commands = {
+            "snapshot": "$ErrorActionPreference='Continue'; Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'sync_service.py|kxko.py'} | Select-Object ProcessId,Name,CommandLine | Format-List; Get-Content '" + state + "\\desktop_status.json' -ErrorAction SilentlyContinue; Get-Content '" + state + "\\sync_service.log' -Tail 35; Get-Content '" + state + "\\kxko_console.log' -Tail 80",
+            "providers": "Select-String -Path '" + state + "\\kxko_console.log' -Pattern 'MODEL ATTEMPT|AI ROUTE|AI PROVIDER FAILED|AI GATEWAY|TIMEOUT|HTTP=429' | Select-Object -Last 100",
+            "errors": "Select-String -Path '" + state + "\\kxko_console.log','" + state + "\\sync_service.log' -Pattern 'ERROR|FAILED|Traceback|Exception|TIMEOUT|HTTP=429|PermissionError' | Select-Object -Last 100",
+            "sync": "Get-Content '" + state + "\\sync_service.log' -Tail 60; Get-CimInstance Win32_Process | Where-Object {$_.CommandLine -match 'sync_service.py|kxko.py'} | Select-Object ProcessId,Name,CommandLine | Format-List"
+        }
+        command = commands.get(kind, commands["snapshot"])
+        self.entry.delete(0, "end")
+        self.entry.insert(0, command)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(command)
+        self._append_output("\n[DEBUG] " + kind.title() + " command prepared and copied to clipboard. Press Run command to execute it.\n")
+        self.connection.config(text="●  DEBUG COMMAND COPIED", bg="#142b4d", fg=ORANGE_HOVER)
+
+    def copy_debug_command(self):
+        command = self.entry.get().strip()
+        if not command:
+            self.prepare_debug_command("snapshot")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(command)
+        self._append_output("\n[DEBUG] Current PowerShell command copied to clipboard.\n")
+
+    def copy_last_three_cycles(self):
+        try:
+            raw = LOG.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            self._append_output("\n[ERROR] Cannot read Kxko log: " + str(exc) + "\n")
+            return
+        marker = "KXKO CYCLE BRIEF"
+        starts = []
+        cursor = 0
+        while True:
+            pos = raw.find(marker, cursor)
+            if pos < 0:
+                break
+            starts.append(pos)
+            cursor = pos + len(marker)
+        if not starts:
+            self._append_output("\n[INFO] No cycle markers found in the current Kxko log yet.\n")
+            return
+        latest = starts[-3:]
+        chunks = [raw[start:(latest[i + 1] if i + 1 < len(latest) else len(raw))].strip() for i, start in enumerate(latest)]
+        payload = ("\n\n" + ("=" * 70) + "\n\n").join(chunks)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(payload[-180000:])
+        self._append_output("\n[DEBUG] Copied " + str(len(chunks)) + " latest cycle section(s) to clipboard.\n")
+        self.connection.config(text="●  LAST 3 CYCLES COPIED", bg="#142b4d", fg=ORANGE_HOVER)
 
     def send(self, action):
         if action == "stop" and not messagebox.askyesno(
