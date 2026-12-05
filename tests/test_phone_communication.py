@@ -177,6 +177,45 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertIsNone(sent_at)
         self.assertEqual(attempts, 1)
 
+    def test_outbound_message_repairs_invalid_conversation_and_message_ids(self):
+        kxko.queue_phone_command(
+            "message",
+            {"id": "not-a-uuid", "conversation_id": "not-a-uuid",
+             "body": "A test reply", "message_type": "message"},
+            event_id="invalid-message-1",
+        )
+        with kxko.database_connection() as con:
+            payload = json.loads(con.execute(
+                "SELECT payload FROM phone_outbox WHERE id='invalid-message-1'"
+            ).fetchone()[0])
+        import uuid
+        self.assertEqual(str(uuid.UUID(payload["conversation_id"])), payload["conversation_id"])
+        self.assertEqual(str(uuid.UUID(payload["id"])), payload["id"])
+        self.assertEqual(kxko.flush_phone_outbox(), 1)
+        self.assertEqual(self.phone.sent[0][1]["conversation_id"], payload["conversation_id"])
+        self.assertEqual(self.phone.sent[0][1]["id"], payload["id"])
+
+    def test_legacy_outbox_message_is_repaired_before_delivery(self):
+        with kxko.database_connection() as con:
+            con.execute(
+                "INSERT INTO phone_outbox(id, command, payload, created_at) VALUES (?, ?, ?, ?)",
+                ("legacy-invalid-message", "message",
+                 json.dumps({"id": "bad-id", "conversation_id": "",
+                             "body": "Recovered reply", "message_type": "message"}),
+                 kxko.now()),
+            )
+        self.assertEqual(kxko.flush_phone_outbox(), 1)
+        command, payload = self.phone.sent[0]
+        self.assertEqual(command, "message")
+        import uuid
+        self.assertEqual(str(uuid.UUID(payload["conversation_id"])), payload["conversation_id"])
+        self.assertEqual(str(uuid.UUID(payload["id"])), payload["id"])
+        with kxko.database_connection() as con:
+            stored = json.loads(con.execute(
+                "SELECT payload FROM phone_outbox WHERE id='legacy-invalid-message'"
+            ).fetchone()[0])
+        self.assertEqual(stored["conversation_id"], payload["conversation_id"])
+
     def test_inbound_phone_messages_are_persisted_before_ack_and_deduplicated(self):
         self.phone.messages = [{
             "id": "58f7708d-7390-4f13-a2b8-82d0fa10adac",
