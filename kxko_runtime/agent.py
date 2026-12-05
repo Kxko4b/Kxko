@@ -404,11 +404,25 @@ class ContinuousToolAgent:
                         call, result = future.result()
                         results[call["id"]] = result
             else:
-                # Any state-changing/non-parallel-safe operation preserves the
-                # order chosen by the model.
+                # Preserve model order for state changes. Once a tool requests
+                # owner approval, do not execute later calls from the same
+                # assistant response until that exact operation is approved.
+                approval_encountered = False
                 for call in calls:
+                    if approval_encountered:
+                        results[call["id"]] = {
+                            "status": "deferred",
+                            "success": None,
+                            "reason": "A previous operation in this batch is waiting for owner approval.",
+                        }
+                        continue
                     executed_call, result = self._execute_one(call)
                     results[executed_call["id"]] = result
+                    if isinstance(result, Mapping) and (
+                        result.get("approval_required") is True
+                        or result.get("status") == "approval_required"
+                    ):
+                        approval_encountered = True
 
             tool_calls_total += len(calls)
             approval_required = False
