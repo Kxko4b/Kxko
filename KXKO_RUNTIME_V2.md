@@ -30,7 +30,7 @@ The tool registry should expose composable capabilities across the operating sys
 - Discover, launch, focus, inspect and control installed desktop applications.
 - Open and control multiple browsers and browser profiles; navigate pages, interact with sites, download and upload files, and use browser automation.
 - Read, create, edit, move, organize and search files and folders within accessible locations.
-- Run terminal commands and scripts through supported shells; inspect processes and services; start, stop and manage user-level processes.
+- Run terminal commands and scripts through PowerShell, CMD and Python; inspect processes and services; start, stop and manage user-level processes. The initial `run_shell` tool captures exit code, stdout/stderr, working directory and timeout status so the model can diagnose and continue.
 - Install, update and remove ordinary software through available package managers and installers, subject to OS permissions and applicable license/consent requirements.
 - Use Git, GitHub, editors, development tools, build systems, testing tools, APIs and connected developer services.
 - Operate supported creative tools, including Roblox Studio, through their existing bridges and APIs.
@@ -88,6 +88,10 @@ The local runtime should not independently plan tasks, rewrite the hosted model'
 
 Local AI must not silently override, re-plan or execute a different task. Prefer no local LLM call at all in the critical task-execution path.
 
+## NVIDIA incident recovery
+
+NVIDIA is Kxko V2's dedicated problem-solving specialist, not an ordinary planner. Invoke the configured NVIDIA escalation route whenever a tool execution fails, the hosted model transport fails, all configured model providers are exhausted, or the agent encounters a runtime exception. Send the actual error, sanitized traceback, attempted operation and relevant task context. NVIDIA must return evidence-based root cause, diagnosis, concrete repair steps and verification criteria. The primary task session receives that diagnosis, applies the repair through its available tools, and verifies the result. If the repair fails, the new failure is escalated again. A diagnosis is never counted as a successful fix until the real operation passes verification.
+
 ## Model profile terminology
 
 A profile is a routing/configuration label, not a special Claude personality or an extra reasoning stage. For example, `anthropic_fast` can point at a configured Claude Haiku model ID. In the previous design, `anthropic_fast` and `anthropic_reasoning` could be separate providers for different categories of calls. **The target design does not use a fast model to decide what another model should do.** It chooses the task's actual agent model and that model both decides and emits tool calls. Any model change during a task must be explicit and preserve the conversation/tool state.
@@ -101,8 +105,12 @@ This branch is still a migration in progress. The following pieces exist:
 - SQLite task journal with redacted checkpoints.
 - A bounded orchestrator and integration into the legacy goal loop.
 - Deterministic evaluation for read-only inspection results.
+- A standalone continuous tool-use session engine with same-conversation continuation, safe parallel tool calls, checkpoint hooks, host verification and approval/cancellation pauses.
+- A native OpenRouter/Supabase transport and staged `kxko-agent-v2` Edge Function for Chat Completions tool calling.
+- A typed `run_shell` action for PowerShell, CMD and Python commands with structured output and a timeout.
+- Automatic NVIDIA escalation hooks for real action/provider/runtime failures in the legacy host.
 
-**Important gap:** the current implementation still relies on repeated autonomous goal cycles and the legacy action/decision path. The current bounded orchestrator is transitional and does not yet satisfy the API-led continuous tool-use contract above. It must be replaced, not treated as the final design.
+**Important gap:** the new native tool-use engine and gateway are staged modules, not yet the active owner-task execution path. The current `main()` still runs the legacy autonomous goal cycles and one-action planner. The continuous engine must be wired into the Windows host, including the existing task/project scope checks and Kxko-brief approval/resume protocol, before Kxko V2 behaves this way in production. The bounded orchestrator is transitional and must not be mistaken for the final design.
 
 ## Required migration
 
