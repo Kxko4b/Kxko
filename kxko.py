@@ -4988,6 +4988,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if not cwd.is_absolute():
             cwd = WORKSPACE / cwd
         cwd = cwd.resolve()
+        reject_retired_v2_path(str(cwd))
         if not cwd.is_dir():
             raise NotADirectoryError("Command working directory does not exist: " + str(cwd))
 
