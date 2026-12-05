@@ -93,6 +93,8 @@ class ResourcePolicy:
         self.memory_reserve_mb = max(512, int(memory_reserve_mb))
 
     def plan(self, snapshot: ResourceSnapshot) -> ResourcePlan:
+        if snapshot.memory_percent <= 0 and snapshot.available_memory_mb <= 0:
+            return ResourcePlan(1, False, "memory telemetry unavailable: serialise work and avoid large local models")
         if snapshot.memory_percent >= 92 or (
             snapshot.available_memory_mb and snapshot.available_memory_mb < self.memory_reserve_mb
         ):
