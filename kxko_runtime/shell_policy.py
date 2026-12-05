@@ -7,12 +7,23 @@ from pathlib import Path
 from typing import Any
 
 
+def _expand_environment(value: str) -> str:
+    """Expand both POSIX and Windows environment-variable spellings."""
+    expanded = os.path.expandvars(value)
+    env = {key.casefold(): item for key, item in os.environ.items()}
+    return re.sub(
+        r"%([^%]+)%",
+        lambda match: env.get(match.group(1).casefold(), match.group(0)),
+        expanded,
+    )
+
+
 def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -> str | None:
     """Return a human-readable reason when a command needs exact owner approval."""
     if action.get("type") != "run_shell":
         return None
 
-    raw_cwd = os.path.expandvars(str(action.get("cwd") or "."))
+    raw_cwd = _expand_environment(str(action.get("cwd") or "."))
     cwd = Path(raw_cwd).expanduser()
     if not cwd.is_absolute():
         cwd = Path(allowed_root) / cwd
