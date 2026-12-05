@@ -6020,6 +6020,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 parsed = json.loads(value) if isinstance(value, str) else value
             except (TypeError, ValueError):
                 parsed = value
+            if isinstance(parsed, dict) and (
+                parsed.get("status") in {"deferred", "approval_required"}
+                or parsed.get("approval_required") is True
+                or ("success" in parsed and parsed.get("success") is not True)
+            ):
+                return {
+                    "verified": False,
+                    "reason": "The last tool group contains an operation that was deferred, awaiting approval, or not confirmed successful.",
+                }
             if action_result_failed(parsed):
                 return {"verified": False, "reason": "The last tool group contains an unsuccessful operation."}
         return {"verified": True, "reason": "Every operation in the final tool-call group returned successfully."}
