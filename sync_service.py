@@ -148,6 +148,19 @@ def make_backup() -> Path:
     return bundle
 
 
+def is_generated_environment_path(path: str) -> bool:
+    """Ignore local virtual environments and tool caches during source sync."""
+    parts = [part.casefold() for part in Path(path).parts]
+    return any(
+        part.startswith(".venv")
+        or part in {
+            "venv", "env", "__pycache__", ".pytest_cache",
+            ".mypy_cache", ".ruff_cache", ".cache",
+        }
+        for part in parts
+    )
+
+
 def changed_paths() -> list[str]:
     raw = git("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
     entries = raw.split("\0")
@@ -159,11 +172,14 @@ def changed_paths() -> list[str]:
         if not entry:
             continue
         path = entry[3:]
-        paths.append(path)
+        if not is_generated_environment_path(path):
+            paths.append(path)
         # In porcelain -z rename/copy entries have a second NUL-delimited path.
         if entry[:2].strip() in {"R", "C"} and i < len(entries):
-            paths.append(entries[i])
+            second_path = entries[i]
             i += 1
+            if not is_generated_environment_path(second_path):
+                paths.append(second_path)
     return paths
 
 
@@ -175,7 +191,7 @@ def is_safe_path(path: str) -> bool:
         return False
     if p.suffix.lower() in BLOCKED_SUFFIXES:
         return False
-    if any(part in BLOCKED_PARTS for part in parts):
+    if any(part in BLOCKED_PARTS or part.startswith(".venv") for part in parts):
         return False
     if name.startswith("config.") and p.suffix.lower() == ".json":
         return False
