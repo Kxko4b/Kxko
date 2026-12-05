@@ -19,6 +19,8 @@ import signal
 import re
 import uuid
 import shutil
+import urllib.request
+import urllib.error
 from pathlib import Path
 from phone_bridge import PhoneBridge
 
@@ -552,14 +554,96 @@ def _rotate_agent_log() -> None:
 
 
 
+def unload_ollama_models():
+    """Unload models currently resident in the local Ollama server."""
+    endpoint = "http://127.0.0.1:11434"
+    try:
+        request = urllib.request.Request(
+            endpoint + "/api/ps",
+            headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+    except Exception as exc:
+        logging.info("Efficient mode: Ollama model inventory unavailable (%s).", exc)
+        return "Ollama unavailable"
+
+    unloaded = []
+    failed = []
+    for item in models:
+        name = str(item.get("name") or item.get("model") or "").strip()
+        if not name:
+            continue
+        body = json.dumps({
+            "model": name,
+            "prompt": "",
+            "keep_alive": 0,
+            "stream": False,
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            endpoint + "/api/generate",
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                response.read()
+            unloaded.append(name)
+        except Exception as exc:
+            failed.append(name)
+            logging.warning("Efficient mode: could not unload Ollama model %s (%s).", name, exc)
+
+    if unloaded:
+        logging.info("Efficient mode: requested unload of Ollama models: %s.", ", ".join(unloaded))
+    if failed:
+        logging.warning("Efficient mode: Ollama models not unloaded: %s.", ", ".join(failed))
+    if not models:
+        return "No Ollama models loaded"
+    return "Unloaded " + str(len(unloaded)) + " Ollama model(s)" + (
+        "; " + str(len(failed)) + " failed" if failed else ""
+    )
+
+
 def apply_agent_mode(process, mode):
-    """Apply a Windows Job Object CPU cap to the managed Kxko process tree."""
+    """Apply CPU and memory limits to the managed Kxko process tree."""
     if os.name != "nt" or process is None or process.poll() is not None:
         return "pending"
     import ctypes
     from ctypes import wintypes
     class CpuRate(ctypes.Structure):
         _fields_ = [("ControlFlags", wintypes.DWORD), ("CpuRate", wintypes.DWORD)]
+    class IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_ulonglong),
+            ("WriteOperationCount", ctypes.c_ulonglong),
+            ("OtherOperationCount", ctypes.c_ulonglong),
+            ("ReadTransferCount", ctypes.c_ulonglong),
+            ("WriteTransferCount", ctypes.c_ulonglong),
+            ("OtherTransferCount", ctypes.c_ulonglong),
+        ]
+    class BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+    class ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimitInformation),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
     kernel.CreateJobObjectW.restype = wintypes.HANDLE
@@ -593,14 +677,29 @@ def apply_agent_mode(process, mode):
                 job = None
         if job:
             info = CpuRate(0x1 | 0x4, 2500)  # hard cap at 25%
-            if kernel.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info)):
-                return "25% hard cap"
+            kernel.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info))
+            # Cap the combined memory of the Kxko job (agent + its children).
+            memory = ExtendedLimitInformation()
+            memory.BasicLimitInformation.LimitFlags = 0x100 | 0x200
+            memory.ProcessMemoryLimit = 2 * 1024 * 1024 * 1024
+            memory.JobMemoryLimit = 2 * 1024 * 1024 * 1024
+            memory_ok = bool(kernel.SetInformationJobObject(
+                job, 9, ctypes.byref(memory), ctypes.sizeof(memory)
+            ))
+        else:
+            memory_ok = False
         h = kernel.OpenProcess(0x0200 | 0x1000, False, process.pid)
         if h:
             try: kernel.SetPriorityClass(h, 0x00004000)
             finally: kernel.CloseHandle(h)
-        return "below-normal priority fallback"
+        if job:
+            return "25% CPU hard cap · " + ("2GB RAM job cap" if memory_ok else "RAM cap unavailable")
+        return "below-normal priority · RAM cap unavailable"
     if job:
+        # Clear both memory limits when returning to Full mode.
+        memory = ExtendedLimitInformation()
+        memory.BasicLimitInformation.LimitFlags = 0
+        kernel.SetInformationJobObject(job, 9, ctypes.byref(memory), ctypes.sizeof(memory))
         info = CpuRate(0x1, 10000)
         kernel.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info))
     h = kernel.OpenProcess(0x0200 | 0x1000, False, process.pid)
@@ -618,7 +717,7 @@ def write_desktop_status(agent, mode, paused, sync_label, last_action):
         "pid": agent.pid if running else None,
         "mode": mode,
         "cpu_cap": getattr(agent, "_kxko_cpu_policy", "pending") if running else ("25% hard cap (next start)" if mode == "efficient" else "unlimited"),
-        "memory_cap": "not capped",
+        "memory_cap": ("2GB job limit" if running and mode == "efficient" else "unlimited") if running else ("2GB job limit (next start)" if mode == "efficient" else "unlimited"),
         "project": str(ROOT),
         "sync": sync_label,
         "last_action": last_action,
@@ -682,6 +781,9 @@ def handle_desktop_command(agent, mode, paused):
             mode = requested
             policy = apply_agent_mode(agent, mode) if agent is not None else "applied on next start"
             if agent is not None: agent._kxko_cpu_policy = policy
+            if requested == "efficient":
+                ollama_result = unload_ollama_models()
+                logging.info("Desktop control: Efficient mode Ollama policy: %s.", ollama_result)
             logging.info("Desktop control: %s mode (%s).", mode, policy)
             return agent, mode, paused, mode + " mode"
     logging.warning("Desktop control: ignored unknown command %r.", action)
