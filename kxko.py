@@ -34,7 +34,7 @@ from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT,
 import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
-from roblox_studio_bridge import RobloxStudioBridge
+from roblox_studio_bridge import RobloxStudioBridge, validate_scenery_batch_arguments
 from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
 from pathlib import Path
@@ -1155,6 +1155,14 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
+    # Conversational phrasing such as "I want you to proceed on developing..."
+    # is still an explicit work request. The old verb list omitted "proceed",
+    # so Kxko sent a canned acknowledgement and never persisted the subtask.
+    if any(phrase in body for phrase in (
+        "i want you to proceed", "i'd like you to proceed",
+        "your task is to proceed", "i need you to proceed",
+    )):
+        return True
     # API 6 is a paid Cerebras provider kept disabled by default.
     # Treat checks as diagnostics so the owner receives the cost-policy explanation.
     if re.search(r"\b(?:test|check|diagnose)\s+(?:cerebras\s+)?api\s*#?6\b", body):
@@ -2073,6 +2081,294 @@ def roblox_game_development_requested(messages, goals=None):
             "plugin repair", "repository sync", "github sync",
         ))
     )
+
+
+
+def roblox_scenery_focus_from_message(messages, goals=None):
+    """Recognise a concrete scenery request for the active Roblox game."""
+    if not messages:
+        return None
+    body = " ".join(
+        str(row[3]) for row in messages
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    )
+    text = body.casefold()
+    scenery_terms = (
+        "scenery", "scenerie", "landscape", "trees", "tree line", "forest",
+        "farm", "farmland", "fields", "wheat", "crops", "orchard",
+    )
+    action_terms = (
+        "add", "build", "create", "model", "place", "populate",
+        "develop", "proceed", "continue",
+    )
+    if not any(term in text for term in scenery_terms):
+        return None
+    if not any(term in text for term in action_terms):
+        return None
+    goal_text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+    roblox_scope = (
+        "roblox" in text
+        or "roblox" in goal_text
+        or roblox_game_mode_active()
+    )
+    if not roblox_scope:
+        return None
+    disable_vision = bool(re.search(
+        r"\b(?:do not|don't|dont|should not|shouldn't|without|no)\b.{0,50}\b(?:vision|visual qa|screenshot|image model|vision model)s?\b",
+        text,
+    ))
+    return {
+        "status": "active",
+        "kind": "scenery",
+        "disable_vision": disable_vision,
+        "message_excerpt": body.strip()[:1600],
+        "created_at": now(),
+    }
+
+
+def save_roblox_scenery_focus(focus):
+    if not isinstance(focus, dict):
+        return False
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO agent_state(key,value) VALUES ('roblox_scenery_focus',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(focus, ensure_ascii=False),),
+        )
+    return True
+
+
+def load_roblox_scenery_focus():
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_scenery_focus'"
+            ).fetchone()
+        if not row:
+            return None
+        payload = json.loads(row[0])
+        return payload if isinstance(payload, dict) and payload.get("status") in {"active", "blocked"} else None
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        return None
+
+
+def complete_roblox_scenery_focus(result=None):
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_scenery_focus'"
+            ).fetchone()
+            if not row:
+                return False
+            payload = json.loads(row[0])
+            if not isinstance(payload, dict):
+                return False
+            payload["status"] = "completed"
+            payload["completed_at"] = now()
+            if isinstance(result, dict):
+                payload["result"] = {
+                    "path": str(result.get("path", ""))[:300],
+                    "created_groups": int(result.get("created_groups", 0)),
+                    "created_parts": int(result.get("created_parts", 0)),
+                }
+            con.execute(
+                "UPDATE agent_state SET value=? WHERE key='roblox_scenery_focus'",
+                (json.dumps(payload, ensure_ascii=False),),
+            )
+        return True
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def _scenery_part(name, position, size, material, color, shape="Block",
+                  orientation=None, can_collide=False):
+    properties = {
+        "Anchored": True,
+        "CanCollide": bool(can_collide),
+        "CastShadow": True,
+        "Material": material,
+        "Color": color,
+        "Shape": shape,
+        "Position": [round(float(value), 2) for value in position],
+        "Size": [round(float(value), 2) for value in size],
+    }
+    if orientation is not None:
+        properties["Orientation"] = [round(float(value), 2) for value in orientation]
+    return {"name": name, "properties": properties}
+
+
+def build_roblox_scenery_groups():
+    """Build textured, anchored tree, farm, crop and farmhouse geometry."""
+    groups = []
+
+    # Three tree belts frame the existing railway without placing geometry
+    # directly on the known BR648 track centre-lines.
+    tree_positions = [
+        (-760, -150), (-730, -45), (-760, 65), (-720, 175), (-650, 255), (-600, 325),
+        (-210, -535), (-105, -570), (5, -550), (115, -585), (225, -545), (320, -510),
+        (660, 245), (745, 285), (835, 255), (925, 290), (1010, 235), (1080, 165),
+    ]
+    for index, (x, z) in enumerate(tree_positions, 1):
+        crown = "#477B3F" if index % 2 else "#568B45"
+        lighter = "#67984D" if index % 3 else "#739F55"
+        parts = [
+            _scenery_part("Trunk", (x, 6, z), (12, 1.8, 1.8), "Wood", "#765035",
+                          "Cylinder", (0, 0, 90), True),
+            _scenery_part("Canopy_Lower", (x, 13, z), (12, 12, 12), "LeafyGrass", crown, "Ball"),
+            _scenery_part("Canopy_Upper", (x + 1.2, 18, z - 0.4), (9, 9, 9), "LeafyGrass", lighter, "Ball"),
+            _scenery_part("Canopy_Side", (x - 3.2, 14, z + 1.5), (8, 8, 8), "Grass", crown, "Ball"),
+        ]
+        groups.append({"name": "Tree_{:02d}".format(index), "parts": parts})
+
+    # Two cultivated plots: earthy textured beds with repeated green stalks
+    # and naturally straw-coloured seed heads, never blue placeholder wheat.
+    for field_index, center_x in enumerate((735, 825), 1):
+        parts = [
+            _scenery_part(
+                "Soil_Bed", (center_x, 0.35, -85), (58, 0.7, 92),
+                "Ground", "#684A32", "Block", None, True,
+            )
+        ]
+        for row in range(6):
+            plant_x = center_x - 22 + row * 8.8
+            for column in range(8):
+                plant_z = -123 + column * 10.5 + (row % 2) * 2.5
+                plant_number = row * 8 + column + 1
+                parts.append(_scenery_part(
+                    "CropStem_{:02d}_{:02d}".format(row + 1, column + 1),
+                    (plant_x, 2.0, plant_z), (2.8, 0.26, 0.26),
+                    "Grass", "#4D7B37", "Cylinder", (0, 0, 90),
+                ))
+                parts.append(_scenery_part(
+                    "SeedHead_{:02d}_{:02d}".format(row + 1, column + 1),
+                    (plant_x + 0.1, 3.55, plant_z), (0.85, 1.45, 0.85),
+                    "Grass", "#C2A04A" if plant_number % 3 else "#D0B05A", "Ball",
+                ))
+        groups.append({"name": "CropField_{:02d}".format(field_index), "parts": parts})
+
+    # Farmhouse and barn use separate textured materials and visible framing.
+    house_parts = [
+        _scenery_part("Timber_Floor", (870, 0.75, -250), (38, 1.5, 30), "WoodPlanks", "#76563A", "Block", None, True),
+        _scenery_part("Back_Wall", (870, 8, -264), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
+        _scenery_part("Front_Wall", (870, 8, -236), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
+        _scenery_part("Left_Wall", (851, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
+        _scenery_part("Right_Wall", (889, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
+        _scenery_part("Roof", (870, 16.4, -250), (43, 3, 34), "Slate", "#743F31", "Block", None, True),
+        _scenery_part("Door", (870, 4.5, -235.2), (5, 9, 0.5), "Wood", "#543923", "Block", None, True),
+        _scenery_part("Window_Left", (859, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
+        _scenery_part("Window_Right", (881, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
+        _scenery_part("Chimney", (882, 20, -258), (4, 8, 4), "Brick", "#874D3B", "Block", None, True),
+    ]
+    groups.append({"name": "Farmhouse", "parts": house_parts})
+
+    barn_parts = [
+        _scenery_part("Barn_Floor", (950, 0.7, -250), (32, 1.4, 26), "WoodPlanks", "#60462F", "Block", None, True),
+        _scenery_part("Barn_Back", (950, 8, -262), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Front", (950, 8, -238), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Left", (934, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Right", (966, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Roof", (950, 15.5, -250), (36, 2.5, 30), "Slate", "#563C34", "Block", None, True),
+        _scenery_part("Barn_Door", (950, 5, -237), (10, 10, 0.5), "Wood", "#5B3828", "Block", None, True),
+    ]
+    groups.append({"name": "Barn", "parts": barn_parts})
+
+    # A low timber fence defines the farm boundary and keeps the fields legible.
+    fence_parts = []
+    for z in (-142, -25):
+        for x in range(700, 1001, 25):
+            fence_parts.append(_scenery_part(
+                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
+            ))
+        for segment_start in (700, 800, 900):
+            segment_center = segment_start + 50
+            fence_parts.append(_scenery_part(
+                "Fence_Rail_Lower", (segment_center, 1.4, z), (100, 0.65, 0.65),
+                "Wood", "#8A6642", "Block", None, True,
+            ))
+            fence_parts.append(_scenery_part(
+                "Fence_Rail_Upper", (segment_center, 3.1, z), (100, 0.65, 0.65),
+                "Wood", "#8A6642", "Block", None, True,
+            ))
+    for x in (700, 1000):
+        for z in range(-130, -30, 25):
+            fence_parts.append(_scenery_part(
+                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
+            ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Lower", (x, 1.4, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
+        ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Upper", (x, 3.1, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
+        ))
+    groups.append({"name": "Farm_Fence", "parts": fence_parts})
+
+    return groups
+
+
+def roblox_scenery_batch_action():
+    groups = build_roblox_scenery_groups()
+    arguments = {
+        "name": "Kxko_Scenery",
+        "parent_path": "game.Workspace",
+        "groups": groups,
+    }
+    return {
+        "type": "roblox_studio",
+        "operation": "scenery_batch",
+        "arguments": json.dumps(arguments, ensure_ascii=False, separators=(",", ":")),
+    }
+
+
+def roblox_scenery_development_action(messages=None, goals=None, context=None):
+    """Return one deterministic, non-visual scenery build for the persisted owner request."""
+    focus = (context or {}).get("roblox_scenery_focus") if isinstance(context, dict) else None
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        focus = load_roblox_scenery_focus()
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        captured = roblox_scenery_focus_from_message(messages, goals)
+        if captured:
+            save_roblox_scenery_focus(captured)
+            focus = captured
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        return None
+    action = roblox_scenery_batch_action()
+    recent = set(
+        str(item) for item in (context or {}).get("recent_actions", [])
+        if isinstance(item, str)
+    ) if isinstance(context, dict) else set()
+    failed = set(
+        str(item) for item in (context or {}).get("recently_failed_actions", [])
+        if isinstance(item, str)
+    ) if isinstance(context, dict) else set()
+    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+    if signature in recent or action_failure_signature(action) in failed:
+        return None
+    return action
+
+
+def roblox_visual_qa_enabled():
+    focus = load_roblox_scenery_focus()
+    return not (
+        isinstance(focus, dict)
+        and focus.get("status") in {"active", "blocked"}
+        and focus.get("disable_vision") is True
+    )
+
+
+def block_roblox_scenery_focus(error):
+    focus = load_roblox_scenery_focus()
+    if not isinstance(focus, dict):
+        return False
+    focus["status"] = "blocked"
+    focus["blocked_at"] = now()
+    focus["blocker"] = redact_sensitive(str(error))[:600]
+    return save_roblox_scenery_focus(focus)
 
 
 def roblox_plugin_repair_requested(messages, goals=None):
@@ -4110,6 +4406,31 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
     )
     body = (message_body + " " + goal_body).casefold()
 
+    scenery_focus = (
+        context.get("roblox_scenery_focus")
+        if isinstance(context, dict) and isinstance(context.get("roblox_scenery_focus"), dict)
+        else load_roblox_scenery_focus()
+    )
+    if isinstance(scenery_focus, dict):
+        if scenery_focus.get("status") == "blocked":
+            print("ROBLOX SCENERY TASK BLOCKED:", str(scenery_focus.get("blocker", "Studio operation failed"))[:400])
+            return None
+        scenery_action = roblox_scenery_development_action(messages, goals, context)
+        if scenery_action is not None:
+            return {
+                "goal": "Add procedural rural scenery to existing Place1",
+                "summary": (
+                    "Build the requested scenery directly in the existing Studio place as one "
+                    "bounded geometry batch: textured trees, crop fields with soil and straw-coloured "
+                    "seed heads, a farmhouse, barn and timber fencing. Use built-in textured Roblox "
+                    "materials only; do not capture screenshots or call any vision model."
+                ),
+                "action": scenery_action,
+            }
+        # The scenery batch has already been attempted. Do not fall back to
+        # more passive script reads or Explorer loops while this subtask is active.
+        return None
+
     game_action = roblox_game_development_action(messages, goals, context)
     if game_action is not None:
         return {
@@ -4532,7 +4853,7 @@ def project_work_instruction(focus_items):
         "creating new files with write_file and updating existing text files with edit_file. "
         "Use read_file to inspect source, then edit_file to replace its complete content; "
         "write_file is only for new paths and never overwrites existing files. "
-        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. After each successful build/edit, use the returned vision critique to improve the scene in a subsequent cycle, and verify Output/playtest. "
+        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, scenery_batch, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. Use visual critique only when the current owner request permits vision; if the owner says no vision, never capture screenshots or call local/cloud vision models, and verify geometry through operation results, Explorer and text Output instead. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )
 
@@ -4651,6 +4972,8 @@ def validate_action(action):
             if not isinstance(decoded_arguments, dict):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
             operation = action.get("operation")
+            if operation == "scenery_batch":
+                validate_scenery_batch_arguments(decoded_arguments)
             if operation == "create_instance":
                 properties = decoded_arguments.get("properties")
                 if isinstance(properties, dict) and "Source" in properties:
@@ -4720,7 +5043,7 @@ def validate_action(action):
             raise ValueError("Command exceeds the 50000-character limit.")
 
     if kind == "roblox_studio":
-        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
+        if action["operation"] not in {"status", "explorer", "read_script", "create_instance", "scenery_batch", "update_instance", "delete_instance", "write_script", "output", "playtest"}:
             raise ValueError("Unsupported Roblox Studio operation.")
         if action["operation"] in {"read_script", "write_script", "update_instance", "delete_instance"}:
             try:
@@ -4905,22 +5228,39 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 if "source" in arguments and arguments["source"] != source:
                     raise ValueError("Conflicting script source values were supplied.")
                 arguments["source"] = source
-        result = ROBLOX_BRIDGE.execute(
-            action["operation"], arguments,
-            timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
-        )
-        # Every successful game-building/editing operation enters the visual QA
-        # loop. The observer only reports; the next reasoning cycle decides how
-        # to improve the scene, so screenshots never directly execute actions.
-        if result.get("success") is True and action["operation"] in {
-            "create_instance", "update_instance", "delete_instance", "write_script",
-        }:
+        visual_qa_allowed = roblox_visual_qa_enabled()
+        try:
+            result = ROBLOX_BRIDGE.execute(
+                action["operation"], arguments,
+                timeout=min(90, max(5, int(budget.check_time()))) if budget else 35,
+            )
+        except Exception as error:
+            if action["operation"] == "scenery_batch":
+                block_roblox_scenery_focus(error)
+            raise
+
+        if action["operation"] == "scenery_batch":
+            if result.get("success") is True:
+                complete_roblox_scenery_focus(result)
+                print(
+                    "ROBLOX SCENERY BUILD SUCCEEDED:",
+                    result.get("created_groups", 0), "groups,",
+                    result.get("created_parts", 0), "parts; built-in textured materials used."
+                )
+            else:
+                block_roblox_scenery_focus(result.get("error", "Scenery batch did not succeed."))
+        # This owner subtask explicitly disables image-based inspection. For
+        # all other tasks, retain the established visual QA loop.
+        if (
+            visual_qa_allowed
+            and result.get("success") is True
+            and action["operation"] in {
+                "create_instance", "update_instance", "delete_instance", "write_script",
+            }
+        ):
             print("ROBLOX VISUAL QA: capturing the existing Studio window...")
             visual = inspect_roblox_studio(
                 endpoint=CONFIG.get("endpoint", "http://127.0.0.1:11434"),
-                # Cloud vision uses the existing Gemini and Cohere credentials
-                # behind the authenticated Supabase gateway; local Ollama remains
-                # the fallback if both cloud providers are unavailable.
                 gateway_url=CONFIG.get("ai_fallback", {}).get("openrouter_assist_url", ""),
                 agent_key=os.environ.get("KXKO_AGENT_SECRET", "").strip(),
                 timeout=240,
@@ -6885,6 +7225,16 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
+    scenery_focus = roblox_scenery_focus_from_message(
+        owner_task_messages, goals_before_consolidation
+    )
+    if scenery_focus:
+        save_roblox_scenery_focus(scenery_focus)
+        print(
+            "ROBLOX SCENERY TASK PERSISTED:",
+            "geometry-only batch requested;",
+            "vision QA disabled=" + str(scenery_focus.get("disable_vision", False)),
+        )
     active_roblox_scope = roblox_game_mode_active() or any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
@@ -7320,6 +7670,7 @@ def autonomous_cycle(run_deadline=None):
         "previous_roblox_explorer": previous_roblox_explorer,
         "previous_roblox_script_read": previous_roblox_script_read,
         "previous_roblox_action": previous_roblox_action,
+        "roblox_scenery_focus": load_roblox_scenery_focus(),
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -7439,6 +7790,22 @@ def autonomous_cycle(run_deadline=None):
         context["instruction"] = project_work_instruction(unfinished_focus)
     else:
         context["instruction"] = project_work_instruction([])
+
+    scenery_focus = load_roblox_scenery_focus()
+    if isinstance(scenery_focus, dict):
+        context["roblox_scenery_focus"] = scenery_focus
+        context["instruction"] = (
+            "CURRENT OWNER SUBTASK — PROCEDURAL SCENERY IN THE EXISTING PLACE. "
+            "Do not inspect scripts again or make another project plan. Build and place the "
+            "scenery batch using the dedicated geometry-only scenery_batch Studio operation. "
+            "Create trees with Wood trunks and LeafyGrass canopies; create farm plots with Ground "
+            "material, green stalks and straw-coloured seed heads; add a farmhouse, barn and timber "
+            "fences. Use built-in textured Roblox materials, not plain blue placeholders. "
+            "The owner explicitly prohibited vision models for this task: do not capture screenshots, "
+            "invoke cloud vision, invoke local vision models, or use visual critique. Verify by the "
+            "operation's returned group/part counts and normal Studio Output diagnostics. "
+            "The scenery request remains the highest-priority instruction until the batch succeeds."
+        )
 
     # Owner goals and persistent project tasks each receive a stable task ID.
     # Completing one project task selects the next task's ID on the next cycle.
@@ -7570,6 +7937,26 @@ def autonomous_cycle(run_deadline=None):
     signature = None
     action_attempt_limit = budget.limits["max_action_attempts_per_cycle"]
 
+    # An explicitly requested scenery batch is an owner-approved implementation
+    # subtask. Run it before consulting a planner model so a provider timeout or
+    # an irrelevant model suggestion cannot turn it back into script-reading.
+    scenery_focus = load_roblox_scenery_focus()
+    scenery_decision = (
+        owner_task_model_failure_fallback(owner_task_messages, goals, context)
+        if isinstance(scenery_focus, dict) and scenery_focus.get("status") == "active"
+        else None
+    )
+    if (
+        isinstance(scenery_decision, dict)
+        and isinstance(scenery_decision.get("action"), dict)
+        and scenery_decision["action"].get("type") == "roblox_studio"
+        and scenery_decision["action"].get("operation") == "scenery_batch"
+    ):
+        action_attempt_limit = 1
+        print("ROBLOX SCENERY OVERRIDE: executing the explicit geometry batch without a planning-model call.")
+    else:
+        scenery_decision = None
+
     # An installed Rail Builder source repair is a deterministic, already
     # diagnosed file task. Do not let a successful-but-irrelevant model answer
     # send the agent back to passive Studio status/Explorer checks.
@@ -7602,7 +7989,11 @@ def autonomous_cycle(run_deadline=None):
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
-            if rail_builder_decision is not None:
+            if scenery_decision is not None:
+                decision = scenery_decision
+                scenery_decision = None
+                print("DETERMINISTIC ROBLOX SCENERY ACTION:", decision.get("action", {}).get("operation"))
+            elif rail_builder_decision is not None:
                 decision = rail_builder_decision
                 rail_builder_decision = None
                 print("DETERMINISTIC RAIL BUILDER ACTION:", decision.get("action", {}).get("type"))

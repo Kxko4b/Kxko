@@ -50,6 +50,7 @@ Kxko exposes the roblox_studio action with a strict operation allowlist:
 - explorer: bounded Explorer tree (maximum 250 instances).
 - read_script: read a Script, LocalScript, or ModuleScript source.
 - create_instance: create allowlisted instances with allowlisted properties and optional script source.
+- scenery_batch: create a bounded, geometry-only set of anchored tree/farm/building models under `Workspace.Kxko_Scenery`, using allowlisted built-in materials. The operation has strict group/part/material/position limits and does not execute Lua or load external assets.
 - update_instance: edit allowlisted properties on an existing descendant.
 - delete_instance: delete an existing descendant; the game root and top-level services are protected.
 - output: recent Studio Output messages.
@@ -61,7 +62,10 @@ The plugin stores the token using plugin:SetSetting. The token is stored locally
 in Kxko's memory folder and should not be shared. The bridge does not accept
 remote connections, shell commands, arbitrary code execution or publishing. The
 agent may freely edit game descendants as part of the active owner-authorised
-development goal, while top-level services remain protected from deletion.
+development goal, while top-level services remain protected from deletion. Per-task owner
+instructions take precedence over automatic visual QA: when the owner explicitly disables
+vision for a task, Kxko must skip both cloud and local vision inspection and verify through
+authenticated operation results, Explorer and text Output instead.
 
 ## Verification
 

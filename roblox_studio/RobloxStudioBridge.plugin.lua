@@ -295,7 +295,7 @@ local function applyProperties(instance, properties)
             value = toUDim2(value)
         elseif key == "CanvasSize" then
             value = toUDim2(value)
-        elseif key == "Size" or key == "Position" then
+        elseif key == "Size" or key == "Position" or key == "Orientation" then
             value = toVector3(value)
         elseif key == "AnchorPoint" or key == "CanvasPosition" then
             value = toVector2(value)
@@ -392,6 +392,79 @@ local function execute(command)
             instance.Source = args.source
         end
         return {success = true, path = instance:GetFullName(), class_name = instance.ClassName}
+    elseif op == "scenery_batch" then
+        if args.name ~= "Kxko_Scenery" or args.parent_path ~= "game.Workspace" then
+            error("scenery_batch is restricted to Kxko_Scenery under game.Workspace")
+        end
+        local groups = args.groups
+        if type(groups) ~= "table" or #groups < 1 or #groups > 40 then
+            error("scenery_batch requires 1 to 40 groups")
+        end
+        local parent = resolvePath("game.Workspace")
+        if not parent then error("Workspace is unavailable") end
+        local root = parent:FindFirstChild("Kxko_Scenery")
+        local createdRoot = false
+        if root and not root:IsA("Model") then
+            error("Workspace.Kxko_Scenery exists but is not a Model")
+        end
+        if not root then
+            root = Instance.new("Model")
+            root.Name = "Kxko_Scenery"
+            createdRoot = true
+        end
+        local createdGroups = {}
+        local totalParts = 0
+        local ok, detail = pcall(function()
+            local seenGroups = {}
+            for _, group in ipairs(groups) do
+                if type(group) ~= "table" or type(group.name) ~= "string"
+                    or not string.match(group.name, "^[A-Za-z0-9_]+$") then
+                    error("Invalid scenery group")
+                end
+                if seenGroups[group.name] then error("Duplicate scenery group in batch") end
+                seenGroups[group.name] = true
+                if root:FindFirstChild(group.name) then
+                    error("Scenery group already exists: " .. group.name)
+                end
+                if type(group.parts) ~= "table" or #group.parts < 1 or #group.parts > 250 then
+                    error("Invalid part list for scenery group " .. group.name)
+                end
+                local model = Instance.new("Model")
+                model.Name = group.name
+                model.Parent = root
+                table.insert(createdGroups, model)
+                for _, item in ipairs(group.parts) do
+                    if type(item) ~= "table" or type(item.name) ~= "string"
+                        or not string.match(item.name, "^[A-Za-z0-9_]+$")
+                        or type(item.properties) ~= "table" then
+                        error("Invalid scenery part definition")
+                    end
+                    local part = Instance.new("Part")
+                    part.Name = item.name
+                    applyProperties(part, item.properties)
+                    if part.Anchored ~= true then error("Scenery parts must be anchored") end
+                    part.Parent = model
+                    totalParts += 1
+                    if totalParts > 350 then error("Scenery batch exceeds 350 parts") end
+                end
+            end
+        end)
+        if not ok then
+            for _, model in ipairs(createdGroups) do
+                if model.Parent then model:Destroy() end
+            end
+            if createdRoot then root:Destroy() end
+            error(tostring(detail))
+        end
+        if createdRoot then root.Parent = parent end
+        return {
+            success = true,
+            path = root:GetFullName(),
+            created_groups = #createdGroups,
+            created_parts = totalParts,
+            geometry_only = true,
+            textured_materials = true,
+        }
     elseif op == "update_instance" then
         local target = resolvePath(args.path)
         if not target or target == game then error("Target instance not found or protected") end
