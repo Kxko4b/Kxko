@@ -21,6 +21,33 @@ A multi-tool task still requires API round trips: the model cannot know the resu
 7. **Checkpoint and resume.** Persist task identity, model/session reference, conversation/tool-call state, completed operations and redacted results. If the process restarts, resume the same task session where possible rather than silently restarting from the first instruction.
 8. **Bound failure, not normal work.** No routine fixed action-count limit. Keep configurable emergency limits for elapsed time, runaway/repeated tool calls, resource pressure, cancellation and repeated lack of progress. Reaching a guard pauses the task with a clear reason; it must not pretend the task is complete.
 
+## Tool access philosophy — broad capability, minimal friction
+
+Kxko should have the broadest practical tool surface available to the Windows user account. Do not design it around a tiny hand-picked allowlist of applications or commands, and do not hardcode arbitrary "app not allowed" / "action not allowed" responses for ordinary work.
+
+The tool registry should expose composable capabilities across the operating system and connected services, including:
+
+- Discover, launch, focus, inspect and control installed desktop applications.
+- Open and control multiple browsers and browser profiles; navigate pages, interact with sites, download and upload files, and use browser automation.
+- Read, create, edit, move, organize and search files and folders within accessible locations.
+- Run terminal commands and scripts through supported shells; inspect processes and services; start, stop and manage user-level processes.
+- Install, update and remove ordinary software through available package managers and installers, subject to OS permissions and applicable license/consent requirements.
+- Use Git, GitHub, editors, development tools, build systems, testing tools, APIs and connected developer services.
+- Operate supported creative tools, including Roblox Studio, through their existing bridges and APIs.
+- Combine capabilities into higher-level workflows instead of forcing the model to issue tiny low-level actions one at a time.
+
+The local tool executor should be capability-based and extensible: discover available applications and commands at runtime, publish typed tool schemas to the task model, and return useful errors when an integration or OS capability is genuinely unavailable. Prefer a practical alternative path over a generic refusal.
+
+### Permission model: enable by default, protect consequential boundaries
+
+The goal is not to make Kxko timid. Ordinary, reversible work within the user's existing account should normally proceed without repeated confirmation. Do not ask for approval just to open an app, browse, create or edit an ordinary project file, run a routine build/test, or install standard software where the user account already has permission and the action is otherwise appropriate.
+
+Keep focused safeguards for actions with materially higher consequences, such as deleting or overwriting important data, changing account/security settings, exposing private data externally, making purchases or accepting paid terms, creating accounts, or using administrator privileges. Ask only for the specific missing authorization; do not turn a single sensitive operation into a blanket restriction on the rest of the task. Never pretend that OS-level access, admin rights, a missing integration, network access, or a license entitlement exists when it does not.
+
+When a tool fails, report the actual cause (for example: app not installed, OS permission denied, admin elevation required, API unavailable, timeout, or missing connector). Do not use vague blanket messages such as "action not allowed" as a substitute for diagnosing the failure. Where possible, offer and attempt a safe, supported alternative.
+
+This broad-access design does not mean bypassing operating-system protections, defeating security controls, misusing credentials, or silently performing high-impact actions. Kxko should use the access legitimately available to the user and make consequential boundaries explicit.
+
 ## Model responsibilities and local responsibilities
 
 ### Hosted model — primary agent
