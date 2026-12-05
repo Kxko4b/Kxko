@@ -27,15 +27,24 @@ def references_retired_v2_path(command: str) -> bool:
     ) is not None
 
 
-def shell_approval_reason(action: dict[str, Any], *, allowed_root: str | Path) -> str | None:
-    """Return a human-readable reason when a command needs exact owner approval."""
+def shell_approval_reason(
+    action: dict[str, Any],
+    *,
+    allowed_root: str | Path,
+    base_directory: str | Path | None = None,
+) -> str | None:
+    """Return a human-readable reason when a command needs exact owner approval.
+
+    Relative working directories are resolved from the same directory the
+    executor uses, then checked against the broader permitted installation root.
+    """
     if action.get("type") != "run_shell":
         return None
 
     raw_cwd = _expand_environment(str(action.get("cwd") or "."))
     cwd = Path(raw_cwd).expanduser()
     if not cwd.is_absolute():
-        cwd = Path(allowed_root) / cwd
+        cwd = Path(base_directory or allowed_root) / cwd
     try:
         cwd.resolve().relative_to(Path(allowed_root).resolve())
     except ValueError:
