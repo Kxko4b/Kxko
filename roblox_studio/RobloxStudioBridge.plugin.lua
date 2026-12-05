@@ -239,7 +239,51 @@ local ALLOWED_PROPERTIES = {
     Face = true, ColorMap = true, MetalnessMap = true, NormalMap = true,
     RoughnessMap = true, MaterialVariant = true, Font = true,
     Scale = true, Offset = true, MeshType = true,
+    -- Common ScreenGui/GuiObject properties for the track-builder interface.
+    AnchorPoint = true, AutomaticSize = true, BackgroundColor3 = true,
+    BorderColor3 = true, BorderSizePixel = true, CanvasPosition = true,
+    CanvasSize = true, ClipsDescendants = true, DisplayOrder = true,
+    IgnoreGuiInset = true, LayoutOrder = true, ResetOnSpawn = true,
+    ScrollBarThickness = true, ScrollingDirection = true,
+    ScrollingEnabled = true, TextXAlignment = true, TextYAlignment = true,
+    TextWrapped = true, TextScaled = true, RichText = true, TextTruncate = true,
+    TextStrokeColor3 = true, TextStrokeTransparency = true,
+    ZIndexBehavior = true, SizeConstraint = true, Thickness = true,
 }
+
+local function toVector2(value)
+    if type(value) == "table" then
+        local x, y
+        if #value == 2 then
+            x, y = value[1], value[2]
+        else
+            x = value.x or value.X
+            y = value.y or value.Y
+        end
+        x, y = tonumber(x), tonumber(y)
+        if x and y then return Vector2.new(x, y) end
+    end
+    error("Expected Vector2 as [x,y] or {x=...,y=...}")
+end
+
+local function toUDim2(value)
+    if type(value) == "table" then
+        local xs, xo, ys, yo
+        if #value == 4 then
+            xs, xo, ys, yo = value[1], value[2], value[3], value[4]
+        else
+            xs = value.xScale or value.XScale or value.scaleX or 0
+            xo = value.xOffset or value.XOffset or value.offsetX or 0
+            ys = value.yScale or value.YScale or value.scaleY or 0
+            yo = value.yOffset or value.YOffset or value.offsetY or 0
+        end
+        xs, xo, ys, yo = tonumber(xs), tonumber(xo), tonumber(ys), tonumber(yo)
+        if xs and xo and ys and yo then
+            return UDim2.new(xs, xo, ys, yo)
+        end
+    end
+    error("Expected UDim2 as [xScale,xOffset,yScale,yOffset] or named xScale/xOffset/yScale/yOffset values")
+end
 
 local function applyProperties(instance, properties)
     if type(properties) ~= "table" then error("properties must be an object") end
@@ -247,10 +291,38 @@ local function applyProperties(instance, properties)
         if not ALLOWED_PROPERTIES[key] then
             error("Property is not allowlisted: " .. tostring(key))
         end
-        if key == "Size" or key == "Position" then
+        if (key == "Size" or key == "Position") and instance:IsA("GuiObject") then
+            value = toUDim2(value)
+        elseif key == "CanvasSize" then
+            value = toUDim2(value)
+        elseif key == "Size" or key == "Position" then
             value = toVector3(value)
-        elseif key == "Color" or key == "TextColor3" or key == "ImageColor3" then
+        elseif key == "AnchorPoint" or key == "CanvasPosition" then
+            value = toVector2(value)
+        elseif key == "Color" or key == "TextColor3" or key == "ImageColor3"
+            or key == "BackgroundColor3" or key == "BorderColor3" or key == "TextStrokeColor3" then
             value = toColor3(value)
+        elseif key == "AutomaticSize" and type(value) == "string" then
+            value = Enum.AutomaticSize[value]
+            if not value then error("Unknown automatic-size mode") end
+        elseif key == "TextXAlignment" and type(value) == "string" then
+            value = Enum.TextXAlignment[value]
+            if not value then error("Unknown text X alignment") end
+        elseif key == "TextYAlignment" and type(value) == "string" then
+            value = Enum.TextYAlignment[value]
+            if not value then error("Unknown text Y alignment") end
+        elseif key == "TextTruncate" and type(value) == "string" then
+            value = Enum.TextTruncate[value]
+            if not value then error("Unknown text truncate mode") end
+        elseif key == "ScrollingDirection" and type(value) == "string" then
+            value = Enum.ScrollingDirection[value]
+            if not value then error("Unknown scrolling direction") end
+        elseif key == "ZIndexBehavior" and type(value) == "string" then
+            value = Enum.ZIndexBehavior[value]
+            if not value then error("Unknown ZIndex behavior") end
+        elseif key == "SizeConstraint" and type(value) == "string" then
+            value = Enum.SizeConstraint[value]
+            if not value then error("Unknown size constraint") end
         elseif key == "Material" and type(value) == "string" then
             value = Enum.Material[value]
             if not value then error("Unknown material") end
