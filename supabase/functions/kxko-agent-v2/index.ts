@@ -76,15 +76,12 @@ function numericPrice(value: unknown): number {
   return Number.isFinite(number) ? number : Number.POSITIVE_INFINITY;
 }
 
-async function resolveModel(requested: string | undefined, apiKey: string): Promise<string> {
+async function resolveModels(requested: string | undefined, apiKey: string): Promise<string[]> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
   const models = await freeToolModels(apiKey);
 
   if (selected === "openrouter/free") {
-    // The generic free router is not a guarantee of tool support. Resolve it
-    // to a concrete, currently-listed free model that explicitly advertises
-    // native tools and has enough context for the task transcript.
     const preferredId = (Deno.env.get("KXKO_AGENT_FREE_MODEL") ?? "").trim();
     const free = models.filter((item) =>
       numericPrice(item.pricing?.prompt) === 0 &&
@@ -92,15 +89,17 @@ async function resolveModel(requested: string | undefined, apiKey: string): Prom
       (item.context_length ?? 0) >= 32_000
     );
     const preferred = preferredId ? free.find((item) => item.id === preferredId) : undefined;
-    if (preferred) return preferred.id;
-    if (preferredId) {
-      console.log("[KXKO_V2] configured free model unavailable or lacks tool support; using live catalogue fallback");
-    }
-    const candidate = free[0];
-    if (!candidate) {
+    const ordered = [
+      ...(preferred ? [preferred] : []),
+      ...free.filter((item) => item.id !== preferred?.id),
+    ];
+    if (!ordered.length) {
       throw new Error("No currently available free model advertises native tool calls and at least 32k context.");
     }
-    return candidate.id;
+    if (preferredId && !preferred) {
+      console.log("[KXKO_V2] configured free model unavailable or lacks tool support; using live catalogue fallbacks");
+    }
+    return [...new Set(ordered.map((item) => item.id))].slice(0, 3);
   }
 
   const record = models.find((item) => item.id === selected);
@@ -112,7 +111,7 @@ async function resolveModel(requested: string | undefined, apiKey: string): Prom
   ) {
     throw new Error("Paid models are disabled unless KXKO_AGENT_ALLOW_PAID is explicitly enabled.");
   }
-  return selected;
+  return [selected];
 }
 
 function validMessages(value: unknown): value is Array<Record<string, unknown>> {
@@ -172,15 +171,14 @@ Deno.serve(async (request: Request) => {
   const apiKey = Deno.env.get("OPENROUTER_API_KEY") ?? "";
   if (!apiKey) return json(503, { error: "OpenRouter API credential is not configured" });
 
-  let model: string;
+  let models: string[];
   try {
-    model = await resolveModel(typeof body.model === "string" ? body.model : undefined, apiKey);
+    models = await resolveModels(typeof body.model === "string" ? body.model : undefined, apiKey);
   } catch (error) {
     return json(400, { error: safeDetail(error, apiKey) });
   }
 
   const payload: Record<string, unknown> = {
-    model,
     messages: body.messages,
     stream: false,
     temperature: 0.2,
@@ -192,61 +190,72 @@ Deno.serve(async (request: Request) => {
     payload.parallel_tool_calls = body.parallel_tool_calls !== false;
   }
 
-  try {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + apiKey,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://kxko4b.github.io",
-        "X-Title": "Kxko V2",
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+  const attempts: Array<{ model: string; status: number; detail: string }> = [];
+  const totalDeadline = Date.now() + REQUEST_TIMEOUT_MS;
+  const perModelTimeout = Math.max(10_000, Math.floor(REQUEST_TIMEOUT_MS / models.length));
 
-    const raw = await response.text();
-    let result: any;
+  for (const model of models) {
+    const remaining = totalDeadline - Date.now();
+    if (remaining <= 0) break;
+
+    payload.model = model;
     try {
-      result = JSON.parse(raw);
-    } catch {
-      return json(502, {
-        error: "OpenRouter returned invalid JSON",
-        status: response.status,
-        detail: raw.slice(0, 1000),
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://kxko4b.github.io",
+          "X-Title": "Kxko V2",
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(Math.min(perModelTimeout, remaining)),
       });
-    }
 
-    if (!response.ok) {
-      return json(response.status, {
-        error: result?.error?.message ?? result?.message ?? "OpenRouter request failed",
-        status: response.status,
+      const raw = await response.text();
+      let result: any;
+      try {
+        result = JSON.parse(raw);
+      } catch {
+        attempts.push({
+          model,
+          status: response.status,
+          detail: "OpenRouter returned invalid JSON: " + raw.slice(0, 500),
+        });
+        continue;
+      }
+
+      if (!response.ok) {
+        const detail = result?.error?.message ?? result?.message ?? "OpenRouter request failed";
+        attempts.push({ model, status: response.status, detail: String(detail).slice(0, 1000) });
+        if (response.status === 401 || response.status === 403) break;
+        continue;
+      }
+
+      const choice = result?.choices?.[0];
+      const message = choice?.message;
+      if (!message || typeof message !== "object") {
+        attempts.push({ model, status: 502, detail: "OpenRouter returned no assistant message." });
+        continue;
+      }
+
+      return json(200, {
+        message,
+        model: result.model ?? model,
+        finish_reason: choice.finish_reason ?? null,
+        usage: result.usage ?? null,
         provider: "openrouter",
-        model,
+        attempts,
       });
+    } catch (error) {
+      attempts.push({ model, status: 0, detail: safeDetail(error, apiKey) });
     }
-
-    const choice = result?.choices?.[0];
-    const message = choice?.message;
-    if (!message || typeof message !== "object") {
-      return json(502, {
-        error: "OpenRouter returned no assistant message",
-        model: result?.model ?? model,
-      });
-    }
-
-    return json(200, {
-      message,
-      model: result.model ?? model,
-      finish_reason: choice.finish_reason ?? null,
-      usage: result.usage ?? null,
-      provider: "openrouter",
-    });
-  } catch (error) {
-    return json(502, {
-      error: "OpenRouter transport failed: " + safeDetail(error, apiKey),
-      provider: "openrouter",
-      model,
-    });
   }
+
+  return json(502, {
+    error: "All selected free tool-capable OpenRouter models failed.",
+    provider: "openrouter",
+    attempts,
+  });
+
 });
