@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -132,10 +133,12 @@ class V2HostIntegrationTests(unittest.TestCase):
                     journal,
                     None,
                 )
-            task = journal.active(1)[0]
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-task:cycle:2"))
+            task = journal.get(task_id)
 
         self.assertFalse(result)
         self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(task)
         self.assertEqual(task["status"], "paused")
         self.assertEqual(task["checkpoint"]["agent_session"]["turns"], 2)
 
