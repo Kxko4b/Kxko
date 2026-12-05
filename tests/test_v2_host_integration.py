@@ -162,7 +162,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             patch.object(kxko, "validate_action"),
             patch.object(kxko, "external_path_target", return_value=None),
             patch.object(kxko, "_v2_has_pending_approval", return_value=True),
-            patch.object(kxko, "execute_action", return_value={"success": True, "exit_code": 0}),
+            patch.object(kxko, "execute_action", return_value={"success": True, "exit_code": 0}) as execute_mock,
             patch.object(kxko, "resume_v2_approval_session", return_value=True) as resume,
             patch.object(kxko, "record_phone_activity"),
             patch.object(kxko, "remember"),
@@ -174,7 +174,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             )
 
         self.assertTrue(result)
-        kxko.execute_action.assert_called_once()
+        execute_mock.assert_called_once()
         resume.assert_called_once()
         self.assertEqual(resume.call_args.args[0], action_hash)
 
