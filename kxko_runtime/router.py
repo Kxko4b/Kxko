@@ -19,8 +19,6 @@ def route_profile_for(system: object, user: object, required_fields: Iterable[st
     fields = set(required_fields or ())
     if {"assessment", "usefulness", "next_direction"}.issubset(fields):
         return "evaluation"
-    # For owner decisions, classify the actual task payload, not the enormous
-    # system/tool prompt. The latter contains incidental code-related vocabulary.
     text = str(user).casefold()
     if {"goal", "summary", "action"}.issubset(fields):
         return "engineering" if _CODE_PATTERN.search(text) else "owner_decision"
@@ -59,13 +57,14 @@ def provider_order_for(
         preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering
     elif profile == "research":
         preferred = reasoning_hosted + ["openrouter_assist"] + local_decision
-    elif profile in {"owner_decision", "fast"}:
+    elif profile == "owner_decision":
         preferred = fast_hosted + ["openrouter_assist"] + local_decision
+    elif profile == "fast":
+        # Routine tasks stay cheap/local unless the fast hosted model is set up.
+        preferred = fast_hosted + local_decision + ["openrouter_assist"]
     else:
-        preferred = fast_hosted + ["openrouter_assist"] + local_decision
+        preferred = fast_hosted + local_decision + ["openrouter_assist"]
 
-    # Honour an explicitly configured local primary without allowing it to
-    # displace a configured hosted reasoning provider on complex work.
     if configured_primary.startswith("ollama"):
         if profile == "engineering":
             preferred.extend([configured_primary, *complex_order, *configured_order])
@@ -76,5 +75,4 @@ def provider_order_for(
     else:
         preferred.extend([configured_primary, *configured_order, *complex_order])
 
-    # Normal planning must never fall back to the NVIDIA safety/escalation route.
     return [provider for provider in _unique(preferred) if provider != "nvidia_escalation"]

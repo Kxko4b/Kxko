@@ -16,7 +16,7 @@ This branch introduces a replacement runtime core without deleting the existing 
 - If ANTHROPIC_API_KEY exists, owner decisions use anthropic_fast_model (or KXKO_ANTHROPIC_FAST_MODEL), while engineering/research use anthropic_reasoning_model (or KXKO_ANTHROPIC_REASONING_MODEL). Both fall back to anthropic_model. Set the fast model to the exact Haiku model ID enabled for the account; no model ID or API entitlement is assumed.
 - If Anthropic is not configured or fails, the secured Supabase gateway is tried, followed by task-appropriate local models.
 - Evaluation stays local and does not consume hosted quota.
-- The new journal, resource policy and multi-step orchestrator are isolated, tested building blocks. The legacy action loop has NOT yet been cut over to them. Do not describe the migration as fully deployed until that integration and live validation are complete.
+- The journal is connected to the existing action loop: it persists task identity, step count, redacted result checkpoints and resume context. Active goals/projects use a short continuation interval instead of the default idle poll. The bounded multi-step orchestrator is tested but is not yet the executor for every legacy tool. Do not describe the migration as fully deployed until that cutover and live validation are complete.
 
 ## Migration sequence
 

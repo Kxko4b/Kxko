@@ -23,6 +23,10 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(reasoning[0], 'anthropic_reasoning')
         self.assertEqual(order[:2], ['openrouter_assist', 'ollama_coder'])
 
+    def test_fast_tasks_use_local_decision_before_gateway_without_haiku_key(self):
+        order = provider_order_for(profile='fast', configured_primary='ollama', configured_order=['ollama'], complex_order=[], has_anthropic_key=False)
+        self.assertEqual(order[:2], ['ollama_decision', 'ollama'])
+
     def test_evaluation_stays_local(self):
         profile = route_profile_for('', '', ('assessment', 'usefulness', 'next_direction'))
         order = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=[], has_anthropic_key=True)
