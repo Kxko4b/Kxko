@@ -2075,6 +2075,282 @@ def roblox_game_development_requested(messages, goals=None):
     )
 
 
+
+def roblox_scenery_focus_from_message(messages, goals=None):
+    """Recognise a concrete scenery request for the active Roblox game."""
+    if not messages:
+        return None
+    body = " ".join(
+        str(row[3]) for row in messages
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    )
+    text = body.casefold()
+    scenery_terms = (
+        "scenery", "scenerie", "landscape", "trees", "tree line", "forest",
+        "farm", "farmland", "fields", "wheat", "crops", "orchard",
+    )
+    action_terms = (
+        "add", "build", "create", "model", "place", "populate",
+        "develop", "proceed", "continue",
+    )
+    if not any(term in text for term in scenery_terms):
+        return None
+    if not any(term in text for term in action_terms):
+        return None
+    goal_text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+    roblox_scope = (
+        "roblox" in text
+        or "roblox" in goal_text
+        or roblox_game_mode_active()
+    )
+    if not roblox_scope:
+        return None
+    disable_vision = bool(re.search(
+        r"\\b(?:do not|don't|dont|should not|shouldn't|without|no)\\b.{0,50}\\b(?:vision|visual qa|screenshot|image model|vision model)s?\\b",
+        text,
+    ))
+    return {
+        "status": "active",
+        "kind": "scenery",
+        "disable_vision": disable_vision,
+        "message_excerpt": body.strip()[:1600],
+        "created_at": now(),
+    }
+
+
+def save_roblox_scenery_focus(focus):
+    if not isinstance(focus, dict):
+        return False
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO agent_state(key,value) VALUES ('roblox_scenery_focus',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(focus, ensure_ascii=False),),
+        )
+    return True
+
+
+def load_roblox_scenery_focus():
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_scenery_focus'"
+            ).fetchone()
+        if not row:
+            return None
+        payload = json.loads(row[0])
+        return payload if isinstance(payload, dict) and payload.get("status") == "active" else None
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        return None
+
+
+def complete_roblox_scenery_focus(result=None):
+    try:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key='roblox_scenery_focus'"
+            ).fetchone()
+            if not row:
+                return False
+            payload = json.loads(row[0])
+            if not isinstance(payload, dict):
+                return False
+            payload["status"] = "completed"
+            payload["completed_at"] = now()
+            if isinstance(result, dict):
+                payload["result"] = {
+                    "path": str(result.get("path", ""))[:300],
+                    "created_groups": int(result.get("created_groups", 0)),
+                    "created_parts": int(result.get("created_parts", 0)),
+                }
+            con.execute(
+                "UPDATE agent_state SET value=? WHERE key='roblox_scenery_focus'",
+                (json.dumps(payload, ensure_ascii=False),),
+            )
+        return True
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def _scenery_part(name, position, size, material, color, shape="Block",
+                  orientation=None, can_collide=False):
+    properties = {
+        "Anchored": True,
+        "CanCollide": bool(can_collide),
+        "CastShadow": True,
+        "Material": material,
+        "Color": color,
+        "Shape": shape,
+        "Position": [round(float(value), 2) for value in position],
+        "Size": [round(float(value), 2) for value in size],
+    }
+    if orientation is not None:
+        properties["Orientation"] = [round(float(value), 2) for value in orientation]
+    return {"name": name, "properties": properties}
+
+
+def build_roblox_scenery_groups():
+    """Build textured, anchored tree, farm, crop and farmhouse geometry."""
+    groups = []
+
+    # Three tree belts frame the existing railway without placing geometry
+    # directly on the known BR648 track centre-lines.
+    tree_positions = [
+        (-760, -150), (-730, -45), (-760, 65), (-720, 175), (-650, 255), (-600, 325),
+        (-210, -535), (-105, -570), (5, -550), (115, -585), (225, -545), (320, -510),
+        (660, 245), (745, 285), (835, 255), (925, 290), (1010, 235), (1080, 165),
+    ]
+    for index, (x, z) in enumerate(tree_positions, 1):
+        crown = "#477B3F" if index % 2 else "#568B45"
+        lighter = "#67984D" if index % 3 else "#739F55"
+        parts = [
+            _scenery_part("Trunk", (x, 6, z), (12, 1.8, 1.8), "Wood", "#765035",
+                          "Cylinder", (0, 0, 90), True),
+            _scenery_part("Canopy_Lower", (x, 13, z), (12, 12, 12), "LeafyGrass", crown, "Ball"),
+            _scenery_part("Canopy_Upper", (x + 1.2, 18, z - 0.4), (9, 9, 9), "LeafyGrass", lighter, "Ball"),
+            _scenery_part("Canopy_Side", (x - 3.2, 14, z + 1.5), (8, 8, 8), "Grass", crown, "Ball"),
+        ]
+        groups.append({"name": "Tree_{:02d}".format(index), "parts": parts})
+
+    # Two cultivated plots: earthy textured beds with repeated green stalks
+    # and naturally straw-coloured seed heads, never blue placeholder wheat.
+    for field_index, center_x in enumerate((735, 825), 1):
+        parts = [
+            _scenery_part(
+                "Soil_Bed", (center_x, 0.35, -85), (58, 0.7, 92),
+                "Ground", "#684A32", "Block", None, True,
+            )
+        ]
+        for row in range(6):
+            plant_x = center_x - 22 + row * 8.8
+            for column in range(8):
+                plant_z = -123 + column * 10.5 + (row % 2) * 2.5
+                plant_number = row * 8 + column + 1
+                parts.append(_scenery_part(
+                    "CropStem_{:02d}_{:02d}".format(row + 1, column + 1),
+                    (plant_x, 2.0, plant_z), (2.8, 0.26, 0.26),
+                    "Grass", "#4D7B37", "Cylinder", (0, 0, 90),
+                ))
+                parts.append(_scenery_part(
+                    "SeedHead_{:02d}_{:02d}".format(row + 1, column + 1),
+                    (plant_x + 0.1, 3.55, plant_z), (0.85, 1.45, 0.85),
+                    "Grass", "#C2A04A" if plant_number % 3 else "#D0B05A", "Ball",
+                ))
+        groups.append({"name": "CropField_{:02d}".format(field_index), "parts": parts})
+
+    # Farmhouse and barn use separate textured materials and visible framing.
+    house_parts = [
+        _scenery_part("Timber_Floor", (870, 0.75, -250), (38, 1.5, 30), "WoodPlanks", "#76563A", "Block", None, True),
+        _scenery_part("Back_Wall", (870, 8, -264), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
+        _scenery_part("Front_Wall", (870, 8, -236), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
+        _scenery_part("Left_Wall", (851, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
+        _scenery_part("Right_Wall", (889, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
+        _scenery_part("Roof", (870, 16.4, -250), (43, 3, 34), "Slate", "#743F31", "Block", None, True),
+        _scenery_part("Door", (870, 4.5, -235.2), (5, 9, 0.5), "Wood", "#543923", "Block", None, True),
+        _scenery_part("Window_Left", (859, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
+        _scenery_part("Window_Right", (881, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
+        _scenery_part("Chimney", (882, 20, -258), (4, 8, 4), "Brick", "#874D3B", "Block", None, True),
+    ]
+    groups.append({"name": "Farmhouse", "parts": house_parts})
+
+    barn_parts = [
+        _scenery_part("Barn_Floor", (950, 0.7, -250), (32, 1.4, 26), "WoodPlanks", "#60462F", "Block", None, True),
+        _scenery_part("Barn_Back", (950, 8, -262), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Front", (950, 8, -238), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Left", (934, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Right", (966, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
+        _scenery_part("Barn_Roof", (950, 15.5, -250), (36, 2.5, 30), "Slate", "#563C34", "Block", None, True),
+        _scenery_part("Barn_Door", (950, 5, -237), (10, 10, 0.5), "Wood", "#5B3828", "Block", None, True),
+    ]
+    groups.append({"name": "Barn", "parts": barn_parts})
+
+    # A low timber fence defines the farm boundary and keeps the fields legible.
+    fence_parts = []
+    for z in (-142, -25):
+        for x in range(700, 901, 25):
+            fence_parts.append(_scenery_part(
+                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
+            ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Lower", (800, 1.4, z), (205, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
+        ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Upper", (800, 3.1, z), (205, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
+        ))
+    for x in (700, 900):
+        for row, z in enumerate((-142, -25)):
+            pass
+        for z in range(-130, -30, 25):
+            fence_parts.append(_scenery_part(
+                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
+            ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Lower", (x, 1.4, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
+        ))
+        fence_parts.append(_scenery_part(
+            "Fence_Rail_Upper", (x, 3.1, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
+        ))
+    groups.append({"name": "Farm_Fence", "parts": fence_parts})
+
+    return groups
+
+
+def roblox_scenery_batch_action():
+    groups = build_roblox_scenery_groups()
+    arguments = {
+        "name": "Kxko_Scenery",
+        "parent_path": "game.Workspace",
+        "groups": groups,
+    }
+    return {
+        "type": "roblox_studio",
+        "operation": "scenery_batch",
+        "arguments": json.dumps(arguments, ensure_ascii=False, separators=(",", ":")),
+    }
+
+
+def roblox_scenery_development_action(messages=None, goals=None, context=None):
+    """Return one deterministic, non-visual scenery build for the persisted owner request."""
+    focus = (context or {}).get("roblox_scenery_focus") if isinstance(context, dict) else None
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        focus = load_roblox_scenery_focus()
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        captured = roblox_scenery_focus_from_message(messages, goals)
+        if captured:
+            save_roblox_scenery_focus(captured)
+            focus = captured
+    if not isinstance(focus, dict) or focus.get("status") != "active":
+        return None
+    action = roblox_scenery_batch_action()
+    recent = set(
+        str(item) for item in (context or {}).get("recent_actions", [])
+        if isinstance(item, str)
+    ) if isinstance(context, dict) else set()
+    failed = set(
+        str(item) for item in (context or {}).get("recently_failed_actions", [])
+        if isinstance(item, str)
+    ) if isinstance(context, dict) else set()
+    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+    if signature in recent or action_failure_signature(action) in failed:
+        return None
+    return action
+
+
+def roblox_visual_qa_enabled():
+    focus = load_roblox_scenery_focus()
+    return not (
+        isinstance(focus, dict)
+        and focus.get("status") == "active"
+        and focus.get("disable_vision") is True
+    )
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Distinguish an active Rail Builder repair from ordinary game development."""
     if roblox_game_development_requested(messages, goals):
