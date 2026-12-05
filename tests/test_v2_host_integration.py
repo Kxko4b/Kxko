@@ -312,7 +312,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             "current_time": {"local": "2026-12-05", "zone": "Europe/Berlin"},
             "phone_messages": [{"message_id": "m1", "type": "message", "text": "Build the train."}],
             "recent_phone_conversation": [
-                {"speaker": "owner", "time": str(index), "text": "conversation-" + str(index) * 200}
+                {"speaker": "owner", "time": str(index), "text": "conversation-entry-" + ("nine" if index == 9 else str(index)) * 120}
                 for index in range(10)
             ],
             "pending_owner_approvals": [
@@ -346,7 +346,7 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIn("LIVE EXPLORER EVIDENCE", payload["current_context"]["previous_roblox_explorer"])
         self.assertIn("ROBLOX SOURCE EVIDENCE", payload["current_context"]["previous_roblox_script_read"])
         self.assertIn("approval-1", json.dumps(payload["current_context"]))
-        self.assertIn("conversation-9", json.dumps(payload["current_context"]["recent_phone_conversation"]))
+        self.assertIn("conversation-entry-nine", json.dumps(payload["current_context"]["recent_phone_conversation"]))
         self.assertNotIn("history-0", serialized)
 
     def test_v2_feature_flag_is_required_before_host_cutover(self):
