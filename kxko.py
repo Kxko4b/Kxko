@@ -1155,6 +1155,14 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
+    # Conversational phrasing such as "I want you to proceed on developing..."
+    # is still an explicit work request. The old verb list omitted "proceed",
+    # so Kxko sent a canned acknowledgement and never persisted the subtask.
+    if re.search(
+        r"\\b(?:i want you to|i'd like you to|your task is to|i need you to)\\s+proceed\\b",
+        body,
+    ):
+        return True
     # API 6 is a paid Cerebras provider kept disabled by default.
     # Treat checks as diagnostics so the owner receives the cost-policy explanation.
     if re.search(r"\b(?:test|check|diagnose)\s+(?:cerebras\s+)?api\s*#?6\b", body):
