@@ -3934,6 +3934,75 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         }
     }
 
+def normalize_roblox_color_value(value):
+    """Convert common model colour formats into values accepted by the Studio bridge."""
+    named = {
+        "red": "#FF0000", "green": "#008000", "blue": "#0000FF",
+        "white": "#FFFFFF", "black": "#000000", "yellow": "#FFFF00",
+        "orange": "#FFA500", "purple": "#800080", "pink": "#FFC0CB",
+        "grey": "#808080", "gray": "#808080", "brown": "#A52A2A",
+        "cyan": "#00FFFF", "magenta": "#FF00FF", "lime": "#00FF00",
+        "navy": "#000080", "silver": "#C0C0C0", "maroon": "#800000",
+    }
+    if isinstance(value, str):
+        text = value.strip()
+        if text.casefold() in named:
+            return named[text.casefold()]
+        rgb = re.fullmatch(
+            r"rgb\\s*\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*\\)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if rgb:
+            channels = [max(0, min(255, int(part))) for part in rgb.groups()]
+            return "#" + "".join(f"{part:02X}" for part in channels)
+        return value
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            channels = [float(part) for part in value]
+            if any(part > 1 for part in channels):
+                channels = [max(0, min(255, part)) / 255 for part in channels]
+            return channels
+        except (TypeError, ValueError):
+            return value
+    if isinstance(value, dict):
+        keys = (
+            ("r", "g", "b") if all(key in value for key in ("r", "g", "b"))
+            else ("R", "G", "B")
+        )
+        if all(key in value for key in keys):
+            try:
+                channels = [float(value[key]) for key in keys]
+                if any(part > 1 for part in channels):
+                    channels = [max(0, min(255, part)) / 255 for part in channels]
+                return dict(zip(("r", "g", "b"), channels))
+            except (TypeError, ValueError):
+                return value
+    return value
+
+
+def coerce_roblox_color_arguments(action):
+    if not isinstance(action, dict) or action.get("type") != "roblox_studio":
+        return action
+    if action.get("operation") not in {"create_instance", "update_instance"}:
+        return action
+    raw = action.get("arguments", "{}")
+    try:
+        args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except (TypeError, ValueError):
+        return action
+    properties = args.get("properties")
+    if isinstance(properties, dict):
+        for key in (
+            "Color", "TextColor3", "ImageColor3", "BackgroundColor3",
+            "BorderColor3", "TextStrokeColor3",
+        ):
+            if key in properties:
+                properties[key] = normalize_roblox_color_value(properties[key])
+        action["arguments"] = json.dumps(args, separators=(",", ":"), ensure_ascii=False)
+    return action
+
+
 def coerce_model_action(action):
     """Drop harmless extra keys and coerce numeric strings so a small model can act."""
     if not isinstance(action, dict):
@@ -3954,6 +4023,9 @@ def coerce_model_action(action):
             if text.isdigit():
                 value = int(text)
         coerced[field] = value
+
+    if kind == "roblox_studio":
+        coerced = coerce_roblox_color_arguments(coerced)
 
     # Task status is managed by the project database, not accepted as model
     # input during plan creation. Strip harmless status/metadata keys from
@@ -6644,9 +6716,59 @@ def autonomous_cycle(run_deadline=None):
                     )
                     print(
                         "ROBLOX GAME DEVELOPMENT CONTINUATION: repeated passive check blocked; "
-                        "requesting a concrete Studio operation."
+                        "selecting a deterministic evidence-based inspection."
                     )
-                    continue
+                    recovery_action = None
+                    explorer_evidence = context.get("previous_roblox_explorer")
+                    for script_path in roblox_verified_script_paths(explorer_evidence):
+                        candidate = {
+                            "type": "roblox_studio",
+                            "operation": "read_script",
+                            "arguments": json.dumps({"path": script_path}, separators=(",", ":")),
+                        }
+                        candidate_signature = json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+                        if (
+                            candidate_signature not in recent_actions
+                            and action_failure_signature(candidate) not in failed_actions
+                        ):
+                            recovery_action = candidate
+                            break
+                    if recovery_action is None:
+                        for root in (
+                            "game.Workspace.CustomRailLayout",
+                            "game.ServerScriptService",
+                            "game.ReplicatedStorage",
+                            "game.StarterPlayer",
+                            "game",
+                        ):
+                            candidate = {
+                                "type": "roblox_studio",
+                                "operation": "explorer",
+                                "arguments": json.dumps(
+                                    {"root_path": root, "max_depth": 5},
+                                    separators=(",", ":"),
+                                ),
+                            }
+                            candidate_signature = json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+                            if (
+                                candidate_signature not in recent_actions
+                                and action_failure_signature(candidate) not in failed_actions
+                            ):
+                                recovery_action = candidate
+                                break
+                    if recovery_action is None:
+                        print("ROBLOX RECOVERY: no untried evidence-based Studio inspection remains.")
+                        break
+                    action = recovery_action
+                    decision["action"] = recovery_action
+                    decision["summary"] = (
+                        "The model repeated a blocked Studio action. Kxko selected a different, "
+                        "evidence-based read-only inspection from the existing Explorer evidence."
+                    )
+                    kind = "roblox_studio"
+                    signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
+                    roblox_explorer_recovery_forced = True
+                    print("ROBLOX DETERMINISTIC RECOVERY:", action.get("operation"), action.get("arguments"))
 
                 # Plugin-repair tasks may use passive checks while diagnosing a real,
                 # explicitly requested Rail Builder issue. This restriction does not
