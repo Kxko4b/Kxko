@@ -5981,6 +5981,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "model": snapshot.get("model"),
             "turns": int(snapshot.get("turns", 0)),
             "tool_calls": int(snapshot.get("tool_calls", 0)),
+            "failure_counts": dict(snapshot.get("failure_counts") or {}),
             "status": snapshot.get("status"),
             "reason": snapshot.get("reason"),
             "updated_at": snapshot.get("updated_at"),
@@ -6083,6 +6084,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         else None
     )
     pinned_model = saved_session.get("model") if isinstance(saved_session, dict) else None
+    resume_turns = int(saved_session.get("turns", 0)) if isinstance(saved_session, dict) else 0
+    resume_tool_calls = int(saved_session.get("tool_calls", 0)) if isinstance(saved_session, dict) else 0
+    resume_failure_counts = saved_session.get("failure_counts", {}) if isinstance(saved_session, dict) else {}
     print(
         "KXKO V2 CONTINUOUS AGENT:",
         "resuming saved conversation" if resume_messages else "starting one task conversation",
@@ -6096,6 +6100,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         task_id=runtime_task_id,
         resume_messages=resume_messages,
         model=pinned_model or selected_model,
+        resume_turns=resume_turns,
+        resume_tool_calls=resume_tool_calls,
+        resume_failure_counts=resume_failure_counts,
     )
     runtime_journal.set_status(
         runtime_task_id,
