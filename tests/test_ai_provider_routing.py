@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
+from kxko_runtime.resources import ResourcePlan, ResourceSnapshot
 
 
 class AIProviderRoutingTests(unittest.TestCase):
@@ -128,8 +129,44 @@ class AIProviderRoutingTests(unittest.TestCase):
         self.assertEqual(args[1], failure)
         self.assertEqual(args[3], ("root_cause", "diagnosis", "repair", "verification"))
         self.assertEqual(kwargs["task"], "problem_escalation")
-        self.assertTrue(kxko.NVIDIA_RECOVERY_AVAILABLE)
-        kxko.NVIDIA_RECOVERY_AVAILABLE = False
+        self.assertNotIn("NVIDIA_RECOVERY_AVAILABLE", vars(kxko))
+
+    def test_critical_memory_engineering_route_uses_compact_decision_model(self):
+        provider = kxko.AIProvider(self.config())
+        expected = {
+            "goal": "Continue Roblox development",
+            "summary": "Inspect the live game hierarchy.",
+            "action": {
+                "type": "roblox_studio",
+                "operation": "explorer",
+                "arguments": "{}",
+            },
+        }
+        critical_plan = ResourcePlan(1, False, "critical memory pressure")
+        with patch.object(provider, "_call_openrouter_assist", side_effect=TimeoutError("gateway cooling down")), \
+             patch.object(provider, "_call_ollama", return_value=expected) as local_call, \
+             patch.object(kxko.ResourcePolicy, "plan", return_value=critical_plan), \
+             patch.object(kxko.ResourceSnapshot, "capture", return_value=ResourceSnapshot(0, 98, 256, False, 0)), \
+             patch.object(kxko, "remember"), patch("builtins.print"):
+            result = provider.generate_json(
+                "system",
+                {"instruction": "Develop the Roblox game in the existing Place1"},
+                required_fields=("goal", "summary", "action"),
+            )
+        self.assertEqual(result, expected)
+        local_call.assert_called_once()
+        self.assertEqual(local_call.call_args.args[4], provider.decision_model)
+        self.assertNotEqual(provider.decision_model, provider.coding_model)
+
+    def test_malformed_roblox_action_is_rejected_before_provider_success(self):
+        provider = kxko.AIProvider(self.config())
+        malformed = {
+            "goal": "Continue Roblox development",
+            "summary": "Write the script.",
+            "action": {"type": "roblox_studio", "operation": "write_script"},
+        }
+        with self.assertRaisesRegex(ValueError, "missing fields: arguments"):
+            provider._validate_result(malformed, ("goal", "summary", "action"))
 
     def test_existing_default_provider_orders_migrate_to_openrouter(self):
         old_fallback = {
