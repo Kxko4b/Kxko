@@ -6330,7 +6330,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             sync_phone_outbox()
         mark_phone_messages_processed([row[0] for row in owner_task_messages if isinstance(row, (list, tuple)) and row])
-    return result.status in {"completed", "approval_required", "cancelled"}
+    # A cycle time slice ending is a normal checkpoint, not a task failure.
+    # Let the main scheduler resume the same stable task ID on its next cycle.
+    return (
+        result.status in {"completed", "approval_required", "cancelled"}
+        or (
+            result.status == "paused"
+            and result.reason == "emergency_elapsed_time_limit"
+        )
+    )
 
 
 def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failure=True):
