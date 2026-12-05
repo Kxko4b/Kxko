@@ -1,6 +1,8 @@
+import builtins
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import mock_open, patch
 
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
@@ -36,6 +38,29 @@ class RouterTests(unittest.TestCase):
 class ResourcePolicyTests(unittest.TestCase):
     def test_memory_pressure_serialises_work(self):
         plan = ResourcePolicy().plan(ResourceSnapshot(memory_percent=94, available_memory_mb=700))
+        self.assertEqual(plan.max_parallel_tasks, 1)
+        self.assertFalse(plan.allow_large_local_model)
+
+
+    def test_native_meminfo_fallback_detects_pressure_without_psutil(self):
+        real_import = builtins.__import__
+
+        def import_without_psutil(name, *args, **kwargs):
+            if name == "psutil":
+                raise ImportError("psutil intentionally unavailable")
+            return real_import(name, *args, **kwargs)
+
+        meminfo = "MemTotal:       16000000 kB\nMemAvailable:    2000000 kB\nMemFree:          500000 kB\n"
+        with (
+            patch("builtins.__import__", side_effect=import_without_psutil),
+            patch("builtins.open", mock_open(read_data=meminfo)),
+            patch("kxko_runtime.resources.sys.platform", "linux"),
+        ):
+            snapshot = ResourceSnapshot.capture()
+
+        self.assertAlmostEqual(snapshot.memory_percent, 87.5)
+        self.assertEqual(snapshot.available_memory_mb, 1953)
+        plan = ResourcePolicy().plan(snapshot)
         self.assertEqual(plan.max_parallel_tasks, 1)
         self.assertFalse(plan.allow_large_local_model)
 
