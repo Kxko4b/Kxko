@@ -1396,6 +1396,39 @@ def run_approved_phone_action(permissions, budget):
     """Claim one exact owner-approved action before running it, at most once."""
     if not phone_enabled() or not isinstance(permissions, list):
         return None
+
+    # A rejected request must also resume the paused native agent transcript.
+    # Otherwise Kxko would keep an unresolved approval tool result forever.
+    for request in permissions:
+        if not isinstance(request, dict) or request.get("status") != "rejected":
+            continue
+        rejected_action = request.get("action")
+        action_hash = request.get("action_hash")
+        if not isinstance(action_hash, str) or not action_hash:
+            if isinstance(rejected_action, dict):
+                action_hash = action_failure_signature(rejected_action)
+        if isinstance(action_hash, str) and action_hash:
+            reason = str(request.get("reason") or "The owner declined this exact operation.")
+            resumed = resume_v2_approval_session(
+                action_hash,
+                {
+                    "success": False,
+                    "approved": False,
+                    "rejected": True,
+                    "reason": reason,
+                },
+                succeeded=False,
+                escalate_failure=False,
+            )
+            if resumed:
+                print("KXKO V2: owner rejection attached to the original task conversation.")
+        request_id = request.get("id")
+        if isinstance(request_id, str) and hasattr(PHONE, "acknowledge_permissions"):
+            try:
+                PHONE.acknowledge_permissions([request_id])
+            except PhoneBridgeError as error:
+                print("Rejected permission acknowledgement will retry:", error)
+
     for request in permissions:
         if not isinstance(request, dict) or request.get("status") != "approved":
             continue
@@ -6145,7 +6178,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     return result.status in {"completed", "approval_required", "cancelled"}
 
 
-def resume_v2_approval_session(action_hash, result, *, succeeded):
+def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failure=True):
     """Replace a pending approval tool result and resume that exact conversation next run."""
     key = "v2_approval:" + str(action_hash)
     with database_connection() as con:
@@ -6167,7 +6200,7 @@ def resume_v2_approval_session(action_hash, result, *, succeeded):
         session = dict(state.get("agent_session") or {})
         messages = list(session.get("messages") or [])
         nvidia_diagnosis = None
-        if not succeeded:
+        if not succeeded and escalate_failure:
             try:
                 nvidia_diagnosis = AI.escalate_problem({
                     "kind": "approved_operation_failure",
