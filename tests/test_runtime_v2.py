@@ -62,6 +62,15 @@ class JournalAndOrchestratorTests(unittest.TestCase):
             self.assertEqual(stored['checkpoint']['done'], 3)
             self.assertEqual(stored['status'], 'completed')
 
+    def test_blocked_step_pauses_even_when_it_returns_a_value(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journal = TaskJournal(Path(folder) / 'runtime.db')
+            task_id = journal.create('Handle a blocked step')
+            result = ExecutionOrchestrator(journal).run(
+                task_id, lambda state: StepResult(value=False, retryable=False, summary='blocked')
+            )
+            self.assertEqual(result['status'], 'paused')
+            self.assertEqual(journal.get(task_id)['status'], 'paused')
     def test_unverified_completion_is_not_marked_complete(self):
         with tempfile.TemporaryDirectory() as folder:
             journal = TaskJournal(Path(folder) / 'runtime.db')

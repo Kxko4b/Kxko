@@ -50,7 +50,7 @@ class ExecutionOrchestrator:
                     return {"status": "paused", "steps": completed_steps, "state": state}
                 self.journal.set_status(task_id, "completed")
                 return {"status": "completed", "steps": completed_steps, "state": state}
-            if not result.retryable and result.value is None:
+            if not result.retryable and not result.complete:
                 self.journal.set_status(task_id, "paused", "step_blocked")
                 return {"status": "paused", "steps": completed_steps, "state": state}
         return {"status": "active", "steps": completed_steps, "state": state}

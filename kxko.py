@@ -42,6 +42,7 @@ from urllib.parse import urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
+from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -7524,6 +7525,53 @@ def watch_progress_screenshots(stop_event, interval_seconds=SCREENSHOT_INTERVAL_
             break
 
 
+
+def continue_active_task_batch(run_deadline=None, max_steps=3):
+    """Use the persistent orchestrator to carry one active goal through several action cycles."""
+    active_goal = next(
+        (item for item in get_goals() if isinstance(item, (list, tuple)) and len(item) >= 3 and item[2] == 'active'),
+        None,
+    )
+    if active_goal is None:
+        return 0
+    journal = TaskJournal(DB)
+    task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime-owner-goal:' + str(active_goal[0])))
+    task = journal.get(task_id)
+    if task is None:
+        journal.create(str(active_goal[1]), [], task_id=task_id)
+        task = journal.get(task_id)
+    if task.get('status') in {'paused', 'failed'}:
+        journal.set_status(task_id, 'active')
+
+    def execute_next_step(state):
+        if STOP_EVENT.is_set():
+            return StepResult(value=False, retryable=False, summary='Owner requested a stop.', state={'stop_requested': True})
+        before = journal.get(task_id)
+        before_step = int(before['current_step']) if before else 0
+        succeeded = autonomous_cycle(run_deadline=run_deadline)
+        latest = journal.get(task_id)
+        if latest and latest.get('status') == 'completed':
+            return StepResult(value=True, complete=True, verified=True, summary='Goal completion was recorded.', state={'runtime_checkpoint': latest['checkpoint']})
+        current_goal = next(
+            (item for item in get_goals() if isinstance(item, (list, tuple)) and len(item) >= 3 and item[2] == 'active'),
+            None,
+        )
+        if current_goal is None or str(current_goal[0]) != str(active_goal[0]):
+            if latest and latest.get('status') == 'active':
+                journal.set_status(task_id, 'paused', 'owner_task_replaced')
+            return StepResult(value=False, retryable=False, summary='The active owner goal changed.', state={'superseded': True})
+        if latest and int(latest['current_step']) <= before_step:
+            return StepResult(value=False, retryable=False, summary='No new action was executed in this cycle.', state={'no_action': True})
+        if not succeeded or (latest and latest.get('status') in {'paused', 'failed'}):
+            return StepResult(value=False, retryable=False, summary='The last action did not succeed.', state={'last_cycle_success': False, 'runtime_checkpoint': latest['checkpoint'] if latest else {}})
+        return StepResult(value=True, retryable=True, summary='One verified action cycle completed.', state={'last_cycle_success': True, 'runtime_checkpoint': latest['checkpoint'] if latest else {}})
+
+    result = ExecutionOrchestrator(journal, max_steps=max_steps).run(
+        task_id, execute_next_step, should_stop=STOP_EVENT.is_set
+    )
+    print('TASK ORCHESTRATOR:', task_id, 'steps=', result['steps'], 'status=', result['status'])
+    return int(result['steps'])
+
 # ---------------- MAIN ----------------
 
 def main():
@@ -7649,6 +7697,8 @@ def main():
             if STOP_EVENT.is_set():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
                 break
+            if succeeded and not STOP_EVENT.is_set():
+                continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
 
             completed_cycles += 1
             if succeeded:
