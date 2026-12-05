@@ -39,6 +39,7 @@ from roblox_studio_installer import install_plugin
 from pathlib import Path
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
+from kxko_runtime.router import provider_order_for, route_profile_for
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -2708,22 +2709,23 @@ class AIProvider:
             "anthropic": self._call_anthropic,
             "openrouter_assist": self._call_openrouter_assist,
         }
+        profile = route_profile_for(system, user, required_fields)
         if not self.fallback_enabled:
             order = [self.provider]
-        elif required_fields and set(required_fields) >= {"assessment", "usefulness", "next_direction"}:
-            # Evaluations are lightweight and frequent. Keep them local so a
-            # throttled gateway cannot generate repeated multi-provider retries.
-            order = ["ollama_decision", "ollama"]
-        elif required_fields and set(required_fields) >= {"goal", "summary", "phone_reply"}:
-            # Cloud first, then two local models. If every API fails, a local model
-            # still gets the final opportunity to author the owner's actual reply.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
-        elif required_fields and set(required_fields) >= {"goal", "summary", "action"}:
-            # NVIDIA diagnoses a failed hosted route before local fallback.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
         else:
-            # NVIDIA is called only if the primary hosted route fails.
-            order = ["openrouter_assist", "ollama_decision", "ollama"]
+            order = provider_order_for(
+                profile=profile,
+                configured_primary=self.provider,
+                configured_order=self.provider_order,
+                complex_order=self.complex_task_provider_order,
+                has_anthropic_key=bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
+            )
+        print(
+            "INTELLIGENCE ROUTER:",
+            profile,
+            "->",
+            " > ".join(order),
+        )
         failures = []
         for provider in order:
             if provider in ("openrouter_assist", "openrouter_decision"):

@@ -1,0 +1,33 @@
+# Kxko Runtime v2 — architecture migration
+
+This branch introduces a replacement runtime core without deleting the existing working integrations. The migration is deliberately staged: the old kxko.py remains the compatibility shell until each subsystem has parity tests and a verified cutover.
+
+## Design rules
+
+1. **Capability-first routing.** Route decisions, engineering, research and evaluation separately. Prefer a configured hosted reasoning model for owner decisions and difficult engineering; use local models as explicit fallbacks. Do not send normal planning through the NVIDIA safety/escalation model.
+2. **One task, many steps.** ExecutionOrchestrator executes multiple bounded steps in one run and checkpoints after every step. It pauses on stop requests, blocked actions and unverified completion.
+3. **Persistent task state.** TaskJournal stores the goal, plan, current step, attempts and checkpoint independently of model identity or process restarts.
+4. **Resource-aware concurrency.** ResourcePolicy adapts concurrency to CPU and memory pressure. It avoids both unnecessary idling and unsafe saturation; 100% CPU/RAM is not a goal.
+5. **Evidence before completion.** A task cannot become completed unless the final step explicitly reports verification.
+
+## Current integration in this branch
+
+- AIProvider.generate_json now delegates provider ordering to kxko_runtime.router.
+- If ANTHROPIC_API_KEY exists, the configured Anthropic model is tried first for owner decisions, engineering and research. Set anthropic_model in config.json to the exact model ID available to the account. No model ID or API entitlement is assumed.
+- If Anthropic is not configured or fails, the secured Supabase gateway is tried, followed by task-appropriate local models.
+- Evaluation stays local and does not consume hosted quota.
+- The new journal, resource policy and multi-step orchestrator are isolated, tested building blocks. The legacy action loop has NOT yet been cut over to them. Do not describe the migration as fully deployed until that integration and live validation are complete.
+
+## Migration sequence
+
+1. Add and test the new runtime primitives (this commit).
+2. Adapt existing action tools behind a stable executor interface.
+3. Move owner inbox, goals and project work onto TaskJournal with migration/backfill.
+4. Replace the single-action polling cycle with the bounded multi-step orchestrator.
+5. Move verification and recovery into explicit policies; retain existing safety/permission checks.
+6. Run parity tests and staged live sessions; only then make v2 the default entry point.
+7. Retire duplicated legacy paths after successful operation and backup validation.
+
+## Resource philosophy
+
+Use resources when there is useful work to do, not just to produce utilization graphs. Keep one heavy local model resident at a time, prefer hosted fast models for low-latency reasoning when configured, parallelise independent I/O-bound work, and serialise large-model inference when memory is tight. Every task has a bounded step/time budget and durable checkpoints.
