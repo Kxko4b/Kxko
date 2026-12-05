@@ -93,6 +93,28 @@ class ShellPolicyTests(unittest.TestCase):
             )
         self.assertIn("outside", reason)
 
+
+    def test_powershell_ampersand_chaining_requires_approval(self):
+        reason = shell_approval_reason(
+            self.action("python -m unittest & echo second-command"),
+            allowed_root=self.root,
+        )
+        self.assertIn("chaining", reason)
+
+    def test_newline_command_chaining_requires_approval(self):
+        reason = shell_approval_reason(
+            self.action("python -m unittest\nRemove-Item .\\important.txt"),
+            allowed_root=self.root,
+        )
+        self.assertIn("chaining", reason)
+
+    def test_parent_directory_command_path_requires_approval(self):
+        reason = shell_approval_reason(
+            self.action("Get-ChildItem ..\\outside"),
+            allowed_root=self.root,
+        )
+        self.assertIn("path outside", reason)
+
     def test_unknown_command_requires_approval(self):
         reason = shell_approval_reason(
             self.action("powershell -EncodedCommand SGVsbG8="),
