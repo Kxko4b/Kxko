@@ -2285,12 +2285,16 @@ def build_roblox_scenery_groups():
             fence_parts.append(_scenery_part(
                 "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
             ))
-        fence_parts.append(_scenery_part(
-            "Fence_Rail_Lower", (850, 1.4, z), (305, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
-        ))
-        fence_parts.append(_scenery_part(
-            "Fence_Rail_Upper", (850, 3.1, z), (305, 0.65, 0.65), "Wood", "#8A6642", "Block", None, True,
-        ))
+        for segment_start in (700, 800, 900):
+            segment_center = segment_start + 50
+            fence_parts.append(_scenery_part(
+                "Fence_Rail_Lower", (segment_center, 1.4, z), (100, 0.65, 0.65),
+                "Wood", "#8A6642", "Block", None, True,
+            ))
+            fence_parts.append(_scenery_part(
+                "Fence_Rail_Upper", (segment_center, 3.1, z), (100, 0.65, 0.65),
+                "Wood", "#8A6642", "Block", None, True,
+            ))
     for x in (700, 1000):
         for z in range(-130, -30, 25):
             fence_parts.append(_scenery_part(
