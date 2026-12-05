@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["kxko_desktop.py", "sync_service.py", ".github/workflows/build-kxko-control.yml"]
+    paths: ["kxko.py", "kxko_desktop.py", "sync_service.py", ".github/workflows/build-kxko-control.yml"]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile-check application and supervisor
-        run: python -m py_compile kxko_desktop.py sync_service.py
+        run: python -m py_compile kxko.py kxko_desktop.py sync_service.py
       - run: python -m pip install --upgrade pyinstaller
       - run: pyinstaller --noconfirm --clean --onefile --windowed --name KxkoControl kxko_desktop.py
       - uses: actions/upload-artifact@v4
