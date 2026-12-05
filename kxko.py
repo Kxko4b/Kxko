@@ -676,11 +676,47 @@ def phone_enabled():
     return PHONE.enabled and CONFIG.get("communication", {}).get("enabled", True) is True
 
 
+def normalise_phone_message_payload(event_id, payload):
+    """Ensure every outbound message has stable UUID conversation and message IDs."""
+    if not isinstance(payload, dict):
+        return payload, False
+    normalised = dict(payload)
+    changed = False
+
+    try:
+        conversation_id = str(uuid.UUID(str(normalised.get("conversation_id", ""))))
+    except (ValueError, TypeError, AttributeError):
+        conversation_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, "kxko-phone-conversation:" + str(event_id)
+        ))
+        changed = True
+    if normalised.get("conversation_id") != conversation_id:
+        normalised["conversation_id"] = conversation_id
+        changed = True
+
+    try:
+        message_id = str(uuid.UUID(str(normalised.get("id", ""))))
+    except (ValueError, TypeError, AttributeError):
+        message_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, "kxko-phone-message:" + str(event_id)
+        ))
+        changed = True
+    if normalised.get("id") != message_id:
+        normalised["id"] = message_id
+        changed = True
+
+    return normalised, changed
+
+
 def queue_phone_command(command, payload, event_id=None, sensitive=False):
     """Persist an idempotent phone sync item before trying the network."""
     if not phone_enabled():
         return None
     event_id = str(event_id or uuid.uuid4())
+    if command == "message":
+        payload, repaired = normalise_phone_message_payload(event_id, payload)
+        if repaired:
+            print("PHONE MESSAGE NORMALISED: assigned valid stable UUID identifiers.")
     def scrub(value):
         if isinstance(value, dict):
             return {str(key): scrub(item) for key, item in value.items()}
@@ -724,6 +760,17 @@ def flush_phone_outbox(limit=5):
             decoded = json.loads(payload)
             if not isinstance(decoded, dict):
                 raise ValueError("Outbox payload is not an object.")
+            if command == "message":
+                decoded, repaired = normalise_phone_message_payload(event_id, decoded)
+                if repaired:
+                    # Repair old malformed rows too, and persist the stable IDs
+                    # before attempting delivery so retries target one conversation.
+                    with database_connection() as con:
+                        con.execute(
+                            "UPDATE phone_outbox SET payload=? WHERE id=? AND sent_at IS NULL",
+                            (json.dumps(decoded, ensure_ascii=False), event_id)
+                        )
+                    print("PHONE OUTBOX REPAIRED: invalid message identifiers replaced with stable UUIDs.")
             response = PHONE.request(command, **decoded)
             if command == "permission_request" and isinstance(response, dict):
                 if response.get("already_pending"):
