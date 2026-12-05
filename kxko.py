@@ -4905,10 +4905,22 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 if not resolved.is_relative_to(workspace):
                     continue
                 relative_path = path.relative_to(WORKSPACE)
-                relative_parts = tuple(part.casefold() for part in relative_path.parts)
-                if len(relative_parts) >= 2 and relative_parts[0] == "repos" and relative_parts[1] == "v2":
+                try:
+                    resolved_relative = resolved.relative_to(workspace)
+                except ValueError:
                     continue
-                relative = str(relative_path)
+                for candidate_relative in (relative_path, resolved_relative):
+                    relative_parts = tuple(part.casefold() for part in candidate_relative.parts)
+                    if len(relative_parts) >= 2 and relative_parts[0] == "repos" and relative_parts[1] == "v2":
+                        break
+                else:
+                    relative = str(relative_path)
+                    if relative not in seen:
+                        seen.add(relative)
+                        files.append(relative)
+                    if len(files) >= 250:
+                        return
+                continue
                 if relative not in seen:
                     seen.add(relative)
                     files.append(relative)
