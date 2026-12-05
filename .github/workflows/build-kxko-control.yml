@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check runtime
-        run: python -m py_compile kxko.py kxko_desktop.py sync_service.py kxko_runtime/*.py
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - name: Test runtime v2 primitives
         run: python -m unittest discover -s tests -p 'test_runtime_v2.py' -v
   build:
@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check application and supervisor
-        run: python -m py_compile kxko.py kxko_desktop.py sync_service.py kxko_runtime/*.py
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - run: python -m pip install --upgrade pyinstaller
       - run: pyinstaller --noconfirm --clean --onefile --windowed --name KxkoControl kxko_desktop.py
       - uses: actions/upload-artifact@v4
