@@ -1,5 +1,7 @@
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from kxko_runtime.shell_policy import shell_approval_reason
@@ -41,6 +43,8 @@ class ShellPolicyTests(unittest.TestCase):
             "Remove-Item .\\important.txt",
             "git reset --hard",
             "git push origin main",
+            "git branch -d old-feature",
+            "git branch --delete old-feature",
             "pip install package-name",
             "winget install Example.App",
             "Stop-Service Example",
@@ -68,6 +72,25 @@ class ShellPolicyTests(unittest.TestCase):
             self.action("python -m unittest", cwd=str(outside)),
             allowed_root=self.root,
         )
+        self.assertIn("outside", reason)
+
+
+    def test_windows_percent_environment_variable_paths_require_approval(self):
+        outside = str(self.root.parent)
+        with patch.dict(os.environ, {"KXKO_TEST_OUTSIDE": outside}):
+            reason = shell_approval_reason(
+                self.action("python -m unittest", cwd="%KXKO_TEST_OUTSIDE%"),
+                allowed_root=self.root,
+            )
+        self.assertIn("outside", reason)
+
+    def test_posix_environment_variable_paths_require_approval(self):
+        outside = str(self.root.parent)
+        with patch.dict(os.environ, {"KXKO_TEST_OUTSIDE": outside}):
+            reason = shell_approval_reason(
+                self.action("python -m unittest", cwd="$KXKO_TEST_OUTSIDE"),
+                allowed_root=self.root,
+            )
         self.assertIn("outside", reason)
 
     def test_unknown_command_requires_approval(self):
