@@ -1735,7 +1735,13 @@ def roblox_explorer_instance_index(explorer_snapshot):
         if isinstance(node, dict):
             path = node.get("path")
             if isinstance(path, str) and path.strip():
-                index["game." + path.strip().removeprefix("game.")] = str(node.get("class_name") or "")
+                raw_path = path.strip()
+                normalized_path = (
+                    "game" if raw_path == "game"
+                    else raw_path if raw_path.startswith("game.")
+                    else "game." + raw_path
+                )
+                index[normalized_path] = str(node.get("class_name") or "")
             children = node.get("children", [])
             if isinstance(children, list):
                 for child in children:
