@@ -5792,13 +5792,33 @@ how it was verified. Do not reveal private chain-of-thought.
 """.strip()
 
 
+def _v2_redact_text(value, max_string_chars=200000):
+    """Redact secrets while preserving unambiguous ISO date/time values."""
+    text_value = str(value)
+    protected_dates = {}
+
+    def protect(match):
+        token = "__KXKO_ISO_DATE_" + str(len(protected_dates)) + "__"
+        protected_dates[token] = match.group(0)
+        return token
+
+    text_value = re.sub(
+        r"\\b\\d{4}-\\d{2}-\\d{2}(?:[T ](?:[01]\\d|2[0-3]):[0-5]\\d"
+        r"(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|[+-](?:0\\d|1\\d|2[0-3]):[0-5]\\d)?)?\\b",
+        protect,
+        text_value,
+    )
+    for pattern, replacement in _REDACTION_PATTERNS:
+        text_value = pattern.sub(replacement, text_value)
+    for token, original in protected_dates.items():
+        text_value = text_value.replace(token, original)
+    return text_value[:max_string_chars]
+
+
 def _v2_redact_value(value, max_string_chars=200000):
-    """Redact secrets recursively without corrupting long JSON/tool-call payloads."""
+    """Redact secrets recursively without corrupting task dates or tool-call JSON."""
     if isinstance(value, str):
-        redacted = value
-        for pattern, replacement in _REDACTION_PATTERNS:
-            redacted = pattern.sub(replacement, redacted)
-        return redacted[:max_string_chars]
+        return _v2_redact_text(value, max_string_chars)
     if isinstance(value, dict):
         return {
             str(key): _v2_redact_value(item, max_string_chars)
