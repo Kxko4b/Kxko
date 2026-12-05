@@ -26,9 +26,11 @@ The session engine is intentionally transport- and executor-agnostic. The
 Windows host integration is wired behind `KXKO_V2_AGENT_ENABLED=true` and
 binds the session engine to the existing action registry and its preflight
 checks. The deployed Supabase Edge Function `kxko-agent-v2` is active at
-version 5; it uses the existing server-side `KXKO_AGENT_SECRET` and
+version 6; it uses the existing server-side `KXKO_AGENT_SECRET` and
 `OPENROUTER_API_KEY` configuration. Capability profiles rank live free
-tool-capable models differently for fast, engineering and research tasks.
+tool-capable models differently for fast, engineering and research tasks. If
+a configured profile model is paid while paid usage is disabled, the gateway
+falls back to a strictly-free tool-capable model with at least 32k context.
 The Windows feature flag remains off until the authenticated live host and
 approval flow have been validated.
 
@@ -63,7 +65,7 @@ scoped elevation broker.
 
 The native tool-use engine and host integration are in the feature branch.
 The new Edge Function has been deployed to Supabase as `kxko-agent-v2`
-version 5. CI covers native tool-turn continuation, long-context compaction,
+version 6. CI covers native tool-turn continuation, long-context compaction,
 restart reconciliation, exact approval resumption, shell policy, resource
 pressure, the free-model selection policy and Windows EXE packaging. The
 deployed endpoint also passed an unauthenticated request test (HTTP 401).
