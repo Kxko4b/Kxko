@@ -470,6 +470,53 @@ class V2HostIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(json.loads(tool_result["content"])["approved"])
 
+
+    def test_owner_approval_is_persisted_with_exact_tool_call_before_outbox(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+            "summary": "Open the local development preview",
+        }
+        expected_hash = kxko.action_failure_signature(action)
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            order = []
+
+            def queue(command, payload, **kwargs):
+                order.append("queue")
+                self.assertEqual(command, "permission_request")
+                self.assertEqual(payload["action_hash"], expected_hash)
+                self.assertEqual(kwargs["event_id"], "permission:v2:" + expected_hash)
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "queue_phone_command", side_effect=queue),
+                patch.object(kxko, "sync_phone_outbox", side_effect=lambda: order.append("sync")),
+            ):
+                result = kxko._v2_queue_owner_approval(
+                    action,
+                    "stable-task-id",
+                    "Local/private endpoint needs approval.",
+                    tool_call_id="browser-open-call-7",
+                )
+
+            with sqlite3.connect(database_path) as con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + expected_hash,),
+                ).fetchone()
+
+        self.assertEqual(result["status"], "approval_required")
+        self.assertEqual(order, ["queue", "sync"])
+        self.assertIsNotNone(mapping)
+        saved = json.loads(mapping[0])
+        self.assertEqual(saved, {
+            "task_id": "stable-task-id",
+            "tool_call_id": "browser-open-call-7",
+            "action_hash": expected_hash,
+        })
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
