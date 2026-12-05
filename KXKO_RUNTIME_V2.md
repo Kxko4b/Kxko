@@ -110,7 +110,7 @@ This branch is still a migration in progress. The following pieces exist:
 - A typed `run_shell` action for PowerShell, CMD and Python commands with structured output and a timeout.
 - Automatic NVIDIA escalation hooks for real action/provider/runtime failures in the legacy host.
 
-**Important gap:** the new native tool-use engine and gateway are staged modules, not yet the active owner-task execution path. The current `main()` still runs the legacy autonomous goal cycles and one-action planner. The continuous engine must be wired into the Windows host, including the existing task/project scope checks and Kxko-brief approval/resume protocol, before Kxko V2 behaves this way in production. The bounded orchestrator is transitional and must not be mistaken for the final design.
+**Staging status:** the continuous tool-use engine is now wired into the Windows host behind the opt-in `KXKO_V2_AGENT_ENABLED=true` setting. When enabled, each owner task is handed to one model-led tool-use conversation and the legacy per-action batch is skipped. The default remains off because the new `kxko-agent-v2` Edge Function has not been deployed and the live Windows/Roblox/approval workflow has not yet been validated. The bounded orchestrator remains only as the legacy fallback while the feature flag is off.
 
 ## Required migration
 
