@@ -40,6 +40,37 @@ class RobloxActionPipelineTests(unittest.TestCase):
         self.assertNotIn("game.Workspace.ServerScriptService.Point", index)
         self.assertEqual(index["game.Workspace.ServerScriptService"], "Folder")
 
+    def test_verified_script_selector_prioritises_railway_related_scripts(self):
+        snapshot = {
+            "result": json.dumps({
+                "success": True,
+                "tree": {
+                    "path": "game",
+                    "class_name": "DataModel",
+                    "children": [{
+                        "path": "Workspace",
+                        "class_name": "Workspace",
+                        "children": [{
+                            "path": "Workspace.CustomRailLayout",
+                            "class_name": "Folder",
+                            "children": [{
+                                "path": "Workspace.CustomRailLayout.TrackController",
+                                "class_name": "Script",
+                                "children": [],
+                            }],
+                        }],
+                    }, {
+                        "path": "ServerScriptService.GenericController",
+                        "class_name": "Script",
+                        "children": [],
+                    }],
+                },
+            }),
+        }
+        paths = kxko.roblox_verified_script_paths(snapshot)
+        self.assertEqual(paths[0], "game.Workspace.CustomRailLayout.TrackController")
+        self.assertIn("game.ServerScriptService.GenericController", paths)
+
     def test_explorer_index_rejects_failed_or_malformed_snapshots(self):
         self.assertEqual(kxko.roblox_explorer_instance_index(None), {})
         self.assertEqual(
