@@ -111,6 +111,26 @@ class AIProviderRoutingTests(unittest.TestCase):
                     required_fields=("goal", "summary")
                 )
 
+
+    def test_nvidia_is_only_invoked_for_explicit_problem_escalation(self):
+        provider = kxko.AIProvider(self.config())
+        diagnostic = {
+            "root_cause": "dependency missing",
+            "diagnosis": "Import failed",
+            "repair": "Install the dependency",
+            "verification": "Run the import test",
+        }
+        failure = {"kind": "tool_execution_failure", "error": "ModuleNotFoundError"}
+        with patch.object(provider, "_call_openrouter_assist", return_value=diagnostic) as gateway:
+            result = provider.escalate_problem(failure)
+        self.assertEqual(result, diagnostic)
+        args, kwargs = gateway.call_args
+        self.assertEqual(args[1], failure)
+        self.assertEqual(args[3], ("root_cause", "diagnosis", "repair", "verification"))
+        self.assertEqual(kwargs["task"], "problem_escalation")
+        self.assertTrue(kxko.NVIDIA_RECOVERY_AVAILABLE)
+        kxko.NVIDIA_RECOVERY_AVAILABLE = False
+
     def test_existing_default_provider_orders_migrate_to_openrouter(self):
         old_fallback = {
             "provider_order": ["ollama", "openai", "anthropic"],
