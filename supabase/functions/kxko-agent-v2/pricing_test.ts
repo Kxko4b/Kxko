@@ -54,3 +54,34 @@ Deno.test("invalid numeric prices are not considered free", () => {
     throw new Error("An invalid prompt price must fail closed.");
   }
 });
+
+
+import { rankModelsForProfile } from "./pricing.ts";
+
+Deno.test("engineering profile prefers coding and reasoning models", () => {
+  const models = [
+    { id: "fast-general/free" },
+    { id: "provider/coder-model:free" },
+    { id: "provider/reasoning-model:free" },
+  ];
+  const ranked = rankModelsForProfile(models, "engineering");
+  if (ranked.map((item) => item.id).join(",") !==
+      "provider/coder-model:free,provider/reasoning-model:free,fast-general/free") {
+    throw new Error("Engineering profile did not prefer coding/reasoning capability.");
+  }
+});
+
+Deno.test("research profile prefers reasoning while fast profile preserves throughput order", () => {
+  const models = [
+    { id: "fast-general/free" },
+    { id: "provider/reasoning-model:free" },
+  ];
+  const research = rankModelsForProfile(models, "research");
+  const fast = rankModelsForProfile(models, "fast");
+  if (research[0].id !== "provider/reasoning-model:free") {
+    throw new Error("Research profile did not rank reasoning model first.");
+  }
+  if (fast[0].id !== "fast-general/free") {
+    throw new Error("Fast profile should preserve the catalogue throughput order.");
+  }
+});
