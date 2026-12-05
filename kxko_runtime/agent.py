@@ -61,6 +61,7 @@ class ContinuousToolAgent:
         checkpoint: Callable[[dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         resource_check: Callable[[], Any] | None = None,
+        verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
         max_parallel_tools: int = 4,
         max_tool_calls: int = 5000,
         max_turns: int = 2048,
@@ -75,6 +76,7 @@ class ContinuousToolAgent:
         self.checkpoint = checkpoint
         self.should_stop = should_stop or (lambda: False)
         self.resource_check = resource_check
+        self.verify_completion = verify_completion
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
         self.max_tool_calls = max(1, int(max_tool_calls))
         self.max_turns = max(1, int(max_turns))
@@ -203,20 +205,20 @@ class ContinuousToolAgent:
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         spec = self.tool_specs.get(call["name"])
         if spec is None:
-            return call, {
+            result = {
                 "success": False,
                 "error": "Unknown tool: " + call["name"],
                 "error_type": "unknown_tool",
             }
-
-        try:
-            result = self.execute_tool(call["name"], call["arguments"])
-        except Exception as error:
-            result = {
-                "success": False,
-                "error": type(error).__name__ + ": " + str(error),
-                "error_type": "tool_exception",
-            }
+        else:
+            try:
+                result = self.execute_tool(call["name"], call["arguments"])
+            except Exception as error:
+                result = {
+                    "success": False,
+                    "error": type(error).__name__ + ": " + str(error),
+                    "error_type": "tool_exception",
+                }
 
         if self._is_failure(result) and self.escalate_problem is not None:
             signature = self._failure_signature(call["name"], call["arguments"], result)
@@ -347,6 +349,28 @@ class ContinuousToolAgent:
             messages.append(assistant)
             last_content = str(assistant.get("content") or "")
             if not calls:
+                if self.verify_completion is not None:
+                    try:
+                        verification = self.verify_completion(messages, last_content)
+                    except Exception as error:
+                        verification = {
+                            "verified": False,
+                            "reason": type(error).__name__ + ": " + str(error),
+                        }
+                    verified = verification is True or (
+                        isinstance(verification, Mapping) and verification.get("verified") is True
+                    )
+                    if not verified:
+                        messages.append({
+                            "role": "system",
+                            "content": "The host-side completion check did not verify the requested outcome. "
+                                       "Inspect this evidence and continue the task with tools. Verification: "
+                                       + self._json_text(verification, self.result_char_limit),
+                        })
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="active",
+                                         reason="completion_not_verified")
+                        continue
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="completed")
                 return AgentResult("completed", last_content, model, turns, tool_calls_total, messages)
@@ -454,3 +478,62 @@ def tool_specs_from_action_fields(
             risk="sensitive" if name in {"delete_instance", "external_interaction", "request_permission"} else "normal",
         ))
     return specs
+
+
+
+class ActionToolAdapter:
+    """Expose legacy Kxko action handlers as native tools behind host preflight.
+
+    A production binding should pass a preflight callback that applies the
+    current task's owner-approval, Roblox/Blender scope and path policies before
+    dispatch. This adapter does not invent or bypass those policies.
+    """
+
+    DEFAULT_PARALLEL_SAFE = {
+        "read_file", "list_files", "list_external_files", "browser_search",
+        "browser_open", "list_applications", "get_active_window",
+        "observe_desktop", "list_blender_projects",
+    }
+
+    def __init__(
+        self,
+        *,
+        action_fields: Mapping[str, Iterable[str]],
+        validate_action: Callable[[dict[str, Any]], None],
+        execute_action: Callable[[dict[str, Any]], Any],
+        preflight: Callable[[dict[str, Any]], Any] | None = None,
+        descriptions: Mapping[str, str] | None = None,
+        parallel_safe: Iterable[str] | None = None,
+    ):
+        self.validate_action = validate_action
+        self.execute_action = execute_action
+        self.preflight = preflight
+        safe = self.DEFAULT_PARALLEL_SAFE if parallel_safe is None else set(parallel_safe)
+        self.tools = tool_specs_from_action_fields(
+            action_fields,
+            descriptions=descriptions,
+            parallel_safe=safe,
+        )
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name not in {tool.name for tool in self.tools}:
+            return {"success": False, "error": "Unknown tool: " + str(name)}
+        if not isinstance(arguments, dict):
+            return {"success": False, "error": "Tool arguments must be an object."}
+        action = {"type": name, **arguments}
+        if self.preflight is not None:
+            decision = self.preflight(action)
+            if isinstance(decision, Mapping):
+                if decision.get("approval_required") is True or decision.get("status") == "approval_required":
+                    return dict(decision)
+                if decision.get("proceed") is False:
+                    return {
+                        "success": False,
+                        "error": str(decision.get("reason") or "Host preflight could not authorize this operation."),
+                        "error_type": "host_preflight",
+                    }
+                replacement = decision.get("action")
+                if isinstance(replacement, dict):
+                    action = replacement
+        self.validate_action(action)
+        return self.execute_action(action)
