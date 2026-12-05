@@ -1397,6 +1397,48 @@ def get_goals():
             "SELECT id, description, status FROM goals ORDER BY id DESC LIMIT 20"
         ).fetchall()
 
+
+def expire_overdue_goals(local_now=None):
+    """Expire goals whose descriptions contain an explicit local-time deadline."""
+    local_now = local_now or datetime.now().astimezone()
+    rows = get_goals()
+    expired = []
+    pattern = re.compile(
+        r"\\b(?:until|by|before)\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*(today|tonight)\\b",
+        re.IGNORECASE,
+    )
+    for goal_id, description, status in rows:
+        if status != "active":
+            continue
+        match = pattern.search(str(description or ""))
+        if not match:
+            continue
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        meridiem = (match.group(3) or "").casefold()
+        if minute > 59 or hour < 1 or hour > (12 if meridiem else 23):
+            continue
+        if meridiem == "am":
+            hour = 0 if hour == 12 else hour
+        elif meridiem == "pm":
+            hour = 12 if hour == 12 else hour + 12
+        deadline = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if local_now > deadline:
+            with database_connection() as con:
+                con.execute(
+                    "UPDATE goals SET status='expired', updated=? WHERE id=? AND status='active'",
+                    (now(), goal_id),
+                )
+            expired.append((goal_id, str(description or "")[:180], deadline.isoformat()))
+            remember("goal_expired", {
+                "goal_id": goal_id, "deadline": deadline.isoformat(),
+                "reason": "Explicit local-time deadline passed",
+            })
+    for goal_id, description, deadline in expired:
+        print("GOAL EXPIRED:", goal_id, "| deadline=" + deadline, "|", description)
+    return len(expired)
+
+
 def get_projects():
     """Return persistent projects together with their plans and task progress."""
     with database_connection() as con:
@@ -2419,6 +2461,8 @@ class AIProvider:
             },
             timeout
         )
+        self.last_gateway_provider = str(result.get("provider", "unknown"))
+        self.last_gateway_model = str(result.get("model", "unknown"))
         gateway_attempts = result.get("attempts", [])
         if isinstance(gateway_attempts, list):
             for attempt in gateway_attempts[:30]:
@@ -2443,7 +2487,8 @@ class AIProvider:
                     "detail": safe_attempt["detail"],
                     "task": task,
                 })
-        print("AI API GATEWAY SUCCESS:", str(result.get("provider", "unknown")), str(result.get("model", "unknown")))
+        print("AI GATEWAY SELECTED PROVIDER:", self.last_gateway_provider, self.last_gateway_model)
+        print("AI API GATEWAY SUCCESS: Supabase gateway returned a valid structured response.")
         output_text = result.get("text", "")
         if not isinstance(output_text, str) or not output_text.strip():
             raise ValueError("OpenRouter assist returned no structured text.")
@@ -2593,7 +2638,15 @@ class AIProvider:
                     print("MODEL ATTEMPT | provider=ollama | model=" + selected_model + " | result=succeeded | time=" + str(elapsed_ms) + "ms | reason=Local model returned valid structured output.")
                     print("AI LOCAL FALLBACK SUCCEEDED:", provider, selected_model, "(" + str(elapsed_ms) + " ms).")
                 else:
-                    print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
+                    if provider in ("openrouter_assist", "openrouter_decision"):
+                        print(
+                            "AI ROUTE: " + provider + " succeeded via "
+                            + getattr(self, "last_gateway_provider", "unknown") + " / "
+                            + getattr(self, "last_gateway_model", "unknown")
+                            + " (" + str(elapsed_ms) + " ms)."
+                        )
+                    else:
+                        print("AI PROVIDER: " + provider + " succeeded (" + str(elapsed_ms) + " ms).")
                 return parsed
             except BudgetExceeded:
                 raise
@@ -5290,6 +5343,7 @@ def autonomous_cycle(run_deadline=None):
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.
+    expire_overdue_goals()
     goals = [
         goal for goal in get_goals()
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
@@ -6316,7 +6370,7 @@ def autonomous_cycle(run_deadline=None):
         )
 
         failure_signature = action_failure_signature(action)
-        if failure_signature in failed_actions:
+        if failure_signature in failed_actions and not roblox_explorer_recovery_forced:
             print("\nPREVIOUSLY FAILED ACTION BLOCKED:", kind)
             context["rejected_decision"] = decision
             context["instruction"] = (
