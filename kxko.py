@@ -7606,8 +7606,20 @@ def autonomous_cycle(run_deadline=None):
             validate_action(action)
         except (ValueError, TypeError) as error:
             print("\nINVALID ACTION:", action, "|", str(error)[:200])
-            recovery_action = recover_invalid_roblox_game_action(
-                action, owner_task_messages, goals, context
+            recoverable_roblox_schema_error = (
+                isinstance(action, dict)
+                and action.get("type") == "roblox_studio"
+                and any(marker in str(error) for marker in (
+                    "Malformed roblox_studio action",
+                    "Unsupported Roblox Studio operation",
+                    "Roblox Studio arguments",
+                ))
+            )
+            recovery_action = (
+                recover_invalid_roblox_game_action(
+                    action, owner_task_messages, goals, context
+                )
+                if recoverable_roblox_schema_error else None
             )
             if recovery_action is not None:
                 action = recovery_action
