@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { isStrictlyFree, rankModelsForProfile } from "./pricing.ts";
+import { isStrictlyFree, rankModelsForProfile, freeToolModelFallbacks } from "./pricing.ts";
 
 const MAX_MESSAGES = 256;
 const MAX_TOOLS = 160;
@@ -113,15 +113,8 @@ async function resolveModels(
   if (isFree) {
     // When a pinned free model becomes unavailable mid-task, try other live
     // free tool-capable models before returning an error to the Windows host.
-    const fallbacks = rankModelsForProfile(
-      models.filter((item) =>
-        item.id !== selected &&
-        isStrictlyFree(item.pricing) &&
-        (item.context_length ?? 0) >= 32_000
-      ),
-      profile,
-    );
-    return [selected, ...fallbacks.map((item) => item.id)].slice(0, 3);
+    const fallbacks = freeToolModelFallbacks(models, profile, selected, 2);
+    return [selected, ...fallbacks].slice(0, 3);
   }
 
   const paidAllowed = (Deno.env.get("KXKO_AGENT_ALLOW_PAID") ?? "false").trim() === "true";
@@ -129,20 +122,13 @@ async function resolveModels(
     // A configured fast/reasoning model may be paid even though paid usage is
     // disabled. Do not spend or fail the task: fall back to live, strictly-free
     // tool-capable models ranked for the same capability profile.
-    const freeFallbacks = rankModelsForProfile(
-      models.filter((item) =>
-        item.id !== selected &&
-        isStrictlyFree(item.pricing) &&
-        (item.context_length ?? 0) >= 32_000
-      ),
-      profile,
-    );
+    const freeFallbacks = freeToolModelFallbacks(models, profile, selected, 3);
     if (freeFallbacks.length) {
       console.log(
         "[KXKO_V2] paid model disabled; using free capability fallback",
-        JSON.stringify({ profile, rejected_model: selected, fallbacks: freeFallbacks.slice(0, 3).map((item) => item.id) }),
+        JSON.stringify({ profile, rejected_model: selected, fallbacks: freeFallbacks }),
       );
-      return freeFallbacks.slice(0, 3).map((item) => item.id);
+      return freeFallbacks;
     }
     throw new Error(
       "Paid models are disabled and no strictly-free tool-capable fallback is currently available.",
