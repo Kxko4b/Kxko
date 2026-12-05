@@ -63,6 +63,7 @@ class ContinuousToolAgent:
         resource_check: Callable[[], Any] | None = None,
         verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
         is_tool_failure: Callable[[Any], bool] | None = None,
+        before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
         max_parallel_tools: int = 4,
         max_tool_calls: int = 5000,
         max_turns: int = 2048,
@@ -82,6 +83,7 @@ class ContinuousToolAgent:
         self.resource_check = resource_check
         self.verify_completion = verify_completion
         self.is_tool_failure = is_tool_failure or self._is_failure
+        self.before_tool_execute = before_tool_execute
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
         self.max_tool_calls = max(1, int(max_tool_calls))
         self.max_turns = max(1, int(max_turns))
@@ -378,6 +380,8 @@ class ContinuousToolAgent:
             }
         else:
             try:
+                if self.before_tool_execute is not None:
+                    self.before_tool_execute(call)
                 result = self.execute_tool(call["name"], call["arguments"])
             except Exception as error:
                 result = {
