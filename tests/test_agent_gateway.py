@@ -49,6 +49,56 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertTrue(sent["parallel_tool_calls"])
         self.assertEqual(sent["profile"], "engineering")
 
+
+    def test_429_uses_next_configured_model_without_losing_tool_context(self):
+        import io
+        import urllib.error
+
+        error = urllib.error.HTTPError(
+            "https://gateway.invalid", 429, "quota exhausted", {},
+            io.BytesIO(b'{"error":"RPD limit"}')
+        )
+        messages = [{"role": "user", "content": "finish the task"}]
+        tools = [{"type": "function", "function": {"name": "write_file"}}]
+        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model,third-model"}), \\
+             patch("kxko_runtime.agent_gateway.urllib.request.urlopen",
+                   side_effect=[error, FakeResponse({
+                       "message": {"role": "assistant", "content": "continue"}
+                   })]) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="test-secret",
+                model="primary-model",
+            )
+            result = client(messages, tools)
+
+        self.assertEqual(send.call_count, 2)
+        first = json.loads(send.call_args_list[0].args[0].data.decode("utf-8"))
+        second = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertEqual(first["model"], "primary-model")
+        self.assertEqual(second["model"], "backup-model")
+        self.assertEqual(second["messages"], messages)
+        self.assertEqual(second["tools"], tools)
+        self.assertEqual(result["quota_fallback_from"], "primary-model")
+        self.assertEqual(result["quota_fallback_to"], "backup-model")
+
+    def test_does_not_fallback_on_authentication_errors(self):
+        import io
+        import urllib.error
+
+        error = urllib.error.HTTPError(
+            "https://gateway.invalid", 401, "unauthorized", {},
+            io.BytesIO(b'{"error":"bad key"}')
+        )
+        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model"}), \\
+             patch("kxko_runtime.agent_gateway.urllib.request.urlopen", side_effect=error) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="test-secret",
+                model="primary-model",
+            )
+            with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+                client([{"role": "user", "content": "task"}], [])
+        self.assertEqual(send.call_count, 1)
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
