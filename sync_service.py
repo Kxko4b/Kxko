@@ -624,9 +624,33 @@ def write_desktop_status(agent, mode, paused, sync_label, last_action):
         "last_action": last_action,
         "updated_at": dt.datetime.now().astimezone().isoformat(),
     }
-    tmp = STATUS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, STATUS_FILE)
+    # Use a unique temporary file so a GUI/read operation cannot collide
+    # with another status write. Windows may deny replacement briefly while
+    # the Control Center has the previous JSON open; retry without killing
+    # the supervisor if that happens.
+    tmp = STATE_DIR / f"desktop_status.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        for attempt in range(10):
+            try:
+                os.replace(tmp, STATUS_FILE)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.2)
+    except PermissionError:
+        logging.warning(
+            "Could not update desktop status because the status file is locked; "
+            "keeping the previous status and continuing supervision."
+        )
+    except OSError:
+        logging.exception("Could not write desktop status; continuing supervision.")
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def handle_desktop_command(agent, mode, paused):
