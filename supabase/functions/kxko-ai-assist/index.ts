@@ -132,7 +132,7 @@ async function modelsFor(
       });
       if (response.ok) {
         const data = await response.json();
-        const free = (data?.data ?? [])
+        const free: string[] = (data?.data ?? [])
           .filter((m: any) => typeof m?.id === "string")
           .filter((m: any) => Number(m?.pricing?.prompt ?? 1) === 0 && Number(m?.pricing?.completion ?? 1) === 0)
           .filter((m: any) => !/embedding|whisper|tts|speech|audio|image|video|guard/i.test(m.id))
@@ -157,7 +157,7 @@ async function modelsFor(
       });
       if (response.ok) {
         const data = await response.json();
-        const live = (data?.data ?? []).map((m: any) => m?.id)
+        const live: string[] = (data?.data ?? []).map((m: any) => m?.id)
           .filter((id: any) => typeof id === "string" && !/embedding|whisper|audio|image/i.test(id));
         if (live.length) return [...new Set(live)];
       }
@@ -340,7 +340,7 @@ async function modelsFor(
       });
       if (response.ok) {
         const data = await response.json();
-        const live = (data?.data ?? [])
+        const live: string[] = (data?.data ?? [])
           .filter((m: any) => typeof m?.id === "string" && m?.active !== false)
           .map((m: any) => m.id)
           // Avoid audio/TTS models and models that require separate terms acceptance.
@@ -350,9 +350,9 @@ async function modelsFor(
           // Prefer models that have already returned valid Kxko JSON. Avoid
           // gpt-oss-120b while its organisation is close to the daily token cap.
           .filter((id: string) => id !== "openai/gpt-oss-120b");
-        const proven = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+        const proven: string[] = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
           .filter((id) => live.includes(id));
-        const selected = proven.length ? proven : live.slice(0, 3);
+        const selected: string[] = proven.length ? proven : live.slice(0, 3);
         if (selected.length) {
           console.log("[KXKO_AI] groq_safe_models_selected", JSON.stringify({
             available_count: live.length,
@@ -440,7 +440,7 @@ async function modelsFor(
       });
       if (response.ok) {
         const data = await response.json();
-        const live = (data?.models ?? [])
+        const live: string[] = (data?.models ?? [])
           .filter((m: any) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
           .map((m: any) => String(m.name ?? "").replace(/^models\//, ""))
           .filter((id: string) => id && !/embedding|aqa|veo|imagen|tts|audio|robotics/i.test(id));
@@ -622,9 +622,11 @@ function extractText(provider: string, data: any): string {
     : "";
 }
 
-function requestFor(provider: string, key: string, model: string, prompt: string) {
+function requestFor(
+  provider: string, key: string, model: string, prompt: string,
+): { url: string; headers: Record<string, string>; body: string } {
   const rpdOnly = quotaPolicy(provider, model) === "rpd";
-  const bearer = {
+  const bearer: Record<string, string> = {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
   };
