@@ -6830,6 +6830,40 @@ def autonomous_cycle(run_deadline=None):
     print("Every MODEL ATTEMPT line shows provider, model, credential label, outcome, status, duration and reason.")
     print("Kxko is deciding...")
 
+    if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}:
+        try:
+            v2_result = run_kxko_v2_session(
+                context,
+                owner_task_messages,
+                active_goal,
+                budget,
+                runtime_journal,
+                runtime_task_id,
+            )
+            if v2_result is not None:
+                return bool(v2_result)
+        except Exception as v2_error:
+            safe_v2_error = redact_sensitive(str(v2_error))[:1000]
+            print("KXKO V2 SESSION FAILED:", safe_v2_error)
+            remember("v2_agent_error", safe_v2_error)
+            try:
+                diagnosis = AI.escalate_problem({
+                    "kind": "v2_host_integration_failure",
+                    "error": safe_v2_error,
+                    "task": context.get("instruction"),
+                    "recent_context": context,
+                }, budget=budget)
+                remember("nvidia_recovery", {
+                    "kind": "v2_host_integration_failure",
+                    "diagnosis": diagnosis,
+                    "created_at": now(),
+                })
+                print("NVIDIA V2 HOST RECOVERY:", json.dumps(diagnosis, ensure_ascii=False)[:5000])
+                NVIDIA_RECOVERY_AVAILABLE = True
+            except Exception as nvidia_error:
+                print("NVIDIA V2 HOST ESCALATION FAILED:", redact_sensitive(str(nvidia_error))[:500])
+            return False
+
     decision = None
     action = None
 
@@ -8391,7 +8425,10 @@ def main():
                 print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
                 break
             if succeeded and not STOP_EVENT.is_set():
-                continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
+                if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                    print("KXKO V2: completed the task inside one continuous model/tool session; legacy cycle batch skipped.")
+                else:
+                    continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
 
             completed_cycles += 1
             if succeeded:
