@@ -1,0 +1,200 @@
+import json
+import unittest
+
+from kxko_runtime.agent import ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
+
+
+def tool(name, *, parallel_safe=False):
+    return ToolSpec(
+        name=name,
+        description="Test " + name,
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        parallel_safe=parallel_safe,
+    )
+
+
+class ContinuousAgentTests(unittest.TestCase):
+    def test_same_conversation_continues_until_final_answer(self):
+        requests = []
+        executed = []
+
+        def transport(messages, tools, model):
+            requests.append(messages)
+            if len(requests) == 1:
+                return {
+                    "model": "provider/model-a",
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "I will inspect, then edit.",
+                            "tool_calls": [{
+                                "id": "call-1",
+                                "type": "function",
+                                "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"},
+                            }],
+                        }
+                    }],
+                }
+            self.assertEqual(messages[-1]["role"], "tool")
+            self.assertEqual(messages[-1]["tool_call_id"], "call-1")
+            return {"model": "provider/model-a", "message": {"role": "assistant", "content": "Done."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read")],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True, "text": "contents"},
+        )
+        result = agent.run(system_prompt="Be useful.", task="Read a file.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.content, "Done.")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(executed[0][0], "read")
+        self.assertEqual(requests[1][-1]["role"], "tool")
+
+    def test_multiple_independent_safe_tools_execute_concurrently(self):
+        executed = []
+        def transport(messages, tools, model):
+            return {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "a", "function": {"name": "read_a", "arguments": "{}"}},
+                    {"id": "b", "function": {"name": "read_b", "arguments": "{}"}},
+                ],
+            }}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("read_a", parallel_safe=True), tool("read_b", parallel_safe=True)],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            max_turns=1,
+        )
+        # The second transport-free turn limit is an emergency guard. Both tools
+        # must have completed before the session reaches it.
+        result = agent.run(system_prompt="s", task="read both")
+        self.assertEqual(set(executed), {"read_a", "read_b"})
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_state_changing_tools_preserve_model_order(self):
+        executed = []
+        def transport(messages, tools, model):
+            return {"message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "first", "function": {"name": "write_a", "arguments": "{}"}},
+                    {"id": "second", "function": {"name": "write_b", "arguments": "{}"}},
+                ],
+            }}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("write_a"), tool("write_b")],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            max_turns=1,
+        )
+        agent.run(system_prompt="s", task="write both")
+        self.assertEqual(executed, ["write_a", "write_b"])
+
+    def test_failed_tool_is_sent_to_nvidia_and_primary_model_continues(self):
+        calls = []
+        turns = 0
+        def transport(messages, tools, model):
+            nonlocal turns
+            turns += 1
+            if turns == 1:
+                return {"message": {"role": "assistant", "tool_calls": [{
+                    "id": "fail-1",
+                    "function": {"name": "build", "arguments": "{}"},
+                }]}}
+            self.assertIn("nvidia_diagnosis", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "Recovered and verified."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("build")],
+            execute_tool=lambda name, args: {"success": False, "error": "build failed"},
+            escalate_problem=lambda problem: calls.append(problem) or {"repair": "Fix missing dependency"},
+        )
+        result = agent.run(system_prompt="s", task="build it")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(calls), 1)
+        tool_result = json.loads(next(m["content"] for m in result.messages if m.get("role") == "tool"))
+        self.assertIn("nvidia_diagnosis", tool_result)
+
+    def test_repeated_identical_failure_trips_recovery_guard(self):
+        counter = 0
+        def transport(messages, tools, model):
+            nonlocal counter
+            counter += 1
+            return {"message": {"role": "assistant", "tool_calls": [{
+                "id": "same-" + str(counter),
+                "function": {"name": "broken", "arguments": "{}"},
+            }]}}
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("broken")],
+            execute_tool=lambda name, args: {"success": False, "error": "same error"},
+            escalate_problem=lambda problem: {"diagnosis": "known"},
+            repeat_failure_limit=2,
+        )
+        result = agent.run(system_prompt="s", task="try")
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_approval_request_pauses_session(self):
+        agent = ContinuousToolAgent(
+            transport=lambda messages, tools, model: {"message": {"role": "assistant", "tool_calls": [{
+                "id": "approval",
+                "function": {"name": "install", "arguments": "{}"},
+            }]}},
+            tools=[tool("install")],
+            execute_tool=lambda name, args: {"status": "approval_required", "approval_id": "p1"},
+        )
+        result = agent.run(system_prompt="s", task="install")
+        self.assertEqual(result.status, "approval_required")
+        self.assertEqual(result.reason, "owner_approval_required")
+
+    def test_cancellation_prevents_model_or_tool_work(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: self.fail("transport must not run"),
+            tools=[tool("x")],
+            execute_tool=lambda *args: executed.append(args),
+            should_stop=lambda: True,
+        )
+        result = agent.run(system_prompt="s", task="t")
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(executed, [])
+
+    def test_checkpoint_keeps_tool_transcript_and_pinned_model(self):
+        checkpoints = []
+        def transport(messages, tools, model):
+            if model is None:
+                return {"model": "provider/model-z", "message": {"role": "assistant", "content": "done"}}
+            return {"model": model, "message": {"role": "assistant", "content": "done"}}
+        agent = ContinuousToolAgent(
+            transport=transport, tools=[], execute_tool=lambda name, args: None,
+            checkpoint=checkpoints.append,
+        )
+        result = agent.run(system_prompt="s", task="t", task_id="task-1")
+        self.assertEqual(result.model, "provider/model-z")
+        self.assertEqual(checkpoints[-1]["status"], "completed")
+        self.assertEqual(checkpoints[-1]["task_id"], "task-1")
+
+    def test_action_field_schema_builder_preserves_required_arguments(self):
+        specs = tool_specs_from_action_fields(
+            {"read_file": {"path"}, "write_file": {"path", "content"}},
+            descriptions={"read_file": "Read a local file."},
+            parallel_safe={"read_file"},
+        )
+        read = next(item for item in specs if item.name == "read_file")
+        write = next(item for item in specs if item.name == "write_file")
+        self.assertTrue(read.parallel_safe)
+        self.assertEqual(read.parameters["required"], ["path"])
+        self.assertEqual(write.parameters["required"], ["content", "path"])
+        self.assertEqual(read.description, "Read a local file.")
+
+
+if __name__ == "__main__":
+    unittest.main()
