@@ -41,6 +41,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
+from kxko_runtime.journal import TaskJournal
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -6139,6 +6140,19 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
+    runtime_journal = TaskJournal(DB)
+    runtime_task_id = (
+        str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime-owner-goal:' + str(active_goal[0])))
+        if active_goal else None
+    )
+    runtime_task = runtime_journal.get(runtime_task_id) if runtime_task_id else None
+    if runtime_task and runtime_task.get('status') == 'active':
+        context['runtime_task_checkpoint'] = {
+            'current_step': runtime_task['current_step'],
+            'attempts': runtime_task['attempts'],
+            'checkpoint': runtime_task['checkpoint'],
+        }
+        print('RUNTIME TASK RESUMED:', runtime_task_id, 'step', runtime_task['current_step'])
     if phone_messages:
         context["instruction"] = (
             "CURRENT TASK: interpret the newest owner message using recent_phone_conversation. "
@@ -7120,6 +7134,16 @@ def autonomous_cycle(run_deadline=None):
 
     goal = decision.get("goal", "Unspecified goal")
     summary = decision.get("summary", "")
+    if runtime_task_id is None:
+        task_identity = str(phone_messages[-1][0]) if phone_messages else str(goal).casefold()
+        runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime-owner-goal:' + task_identity))
+    runtime_task = runtime_journal.get(runtime_task_id)
+    if runtime_task is None:
+        runtime_journal.create(str(goal), [{'summary': str(summary)}], task_id=runtime_task_id)
+        runtime_task = runtime_journal.get(runtime_task_id)
+    elif runtime_task.get('status') in {'paused', 'failed'}:
+        runtime_journal.set_status(runtime_task_id, 'active')
+        runtime_task = runtime_journal.get(runtime_task_id)
 
     print("\nGOAL:", goal)
     print("PLAN:", summary)
@@ -7263,6 +7287,28 @@ def autonomous_cycle(run_deadline=None):
     execution_time = time.perf_counter() - execution_start
     if action_result_failed(result):
         action_succeeded = False
+    try:
+        latest_task = runtime_journal.get(runtime_task_id)
+        next_step = int(latest_task['current_step']) + 1 if latest_task else 1
+        next_attempts = int(latest_task['attempts']) + 1 if latest_task else 1
+        runtime_journal.checkpoint(
+            runtime_task_id,
+            current_step=next_step,
+            attempts=next_attempts,
+            state={
+                'plan_summary': str(summary)[:1200],
+                'last_action_type': str(action.get('type', 'unknown')),
+                'last_result': redact_sensitive(str(result))[:1800],
+                'last_outcome': 'succeeded' if action_succeeded else 'failed',
+            },
+        )
+        if action.get('type') == 'complete_goal' and action_succeeded:
+            runtime_journal.set_status(runtime_task_id, 'completed')
+        elif not action_succeeded:
+            runtime_journal.set_status(runtime_task_id, 'paused', failure_signature)
+        print('RUNTIME CHECKPOINT SAVED:', runtime_task_id, 'step', next_step, 'outcome', 'succeeded' if action_succeeded else 'failed')
+    except Exception as journal_error:
+        print('RUNTIME CHECKPOINT WARNING:', redact_sensitive(str(journal_error))[:240])
     if not action_succeeded:
         failure = {
             "signature_hash": failure_signature,
@@ -7668,9 +7714,27 @@ def main():
 
             remaining = run_deadline - time.monotonic()
             if remaining <= 0:
-                print("\nRun stopped: configured runtime limit reached.")
+                print('\\nRun stopped: configured runtime limit reached.')
                 break
-            time.sleep(min(CONFIG.get("cycle_interval", 30), remaining))
+            active_goals = any(
+                isinstance(item, (list, tuple)) and len(item) >= 3 and item[2] == 'active'
+                for item in get_goals()
+            )
+            active_projects = any(
+                isinstance(project, dict)
+                and project.get('status') == 'active'
+                and any(
+                    isinstance(task, dict) and task.get('status') not in {'completed', 'cancelled'}
+                    for task in project.get('tasks', [])
+                )
+                for project in get_projects()
+            )
+            if active_goals or active_projects:
+                delay = max(0.25, float(CONFIG.get('active_work_interval', 1)))
+                print('ACTIVE WORK SCHEDULER: continuing; next decision in', round(delay, 2), 's.')
+            else:
+                delay = max(0.5, float(CONFIG.get('cycle_interval', 30)))
+            time.sleep(min(delay, remaining))
 
     except KeyboardInterrupt:
         print("\nKxko stopped. Memory preserved.")
