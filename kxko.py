@@ -44,6 +44,10 @@ from kxko_runtime.router import provider_order_for, route_profile_for
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
+from kxko_runtime.agent import (
+    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
+)
+from kxko_runtime.agent_gateway import SupabaseToolTransport
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -5657,6 +5661,495 @@ Respect privacy and the exact one-time approval rules above. Do not use the owne
 Return JSON with goal, summary, action. For an owner work message, phone_reply is required and must be your own specific response; otherwise it is optional. phone_question, phone_thought, and phone_notification are optional.
 """
 
+
+
+
+
+KXKO_V2_SYSTEM_PROMPT = """
+You are Kxko V2, a capable autonomous computer agent. Your job is to complete
+the owner's actual task, not merely describe a plan or suggest what the owner
+could do. You have native function tools for applications, browsers, files,
+PowerShell, CMD, Python, Blender, Roblox Studio, projects and desktop control.
+
+Use the tools directly. A tool call is an action, not a proposal. Continue in
+the same task conversation after receiving tool results. Combine operations
+into meaningful batches or scripts when that is faster and more reliable than
+many tiny GUI operations. Run independent read-only work in parallel when safe;
+keep dependent state changes in the correct order. Do not stop because one
+component is complete if the owner's overall task remains unfinished.
+
+Diagnose errors from their actual output. When NVIDIA diagnosis is included in
+a tool result or system message, treat it as the specialist repair report:
+apply its concrete repair using available tools, then independently verify the
+result. If the repair does not work, produce the new evidence for another
+NVIDIA escalation. Never claim a repair worked without checking its result.
+
+Use the available computer and applications broadly under the signed-in
+Windows user's permissions. Use PowerShell, CMD or Python for tasks that need
+system commands, scripts, package managers, development tools or automation.
+Do not invent application capabilities; inspect available apps or use the
+terminal to discover them. If a capability genuinely does not exist, explain
+the technical reason and try a practical alternative.
+
+Keep the owner's task and relevant project scope in mind. The active Roblox
+Studio task uses the already-open Studio session and Place1; never launch a
+replacement Studio session or create a new place. Never access the retired
+workspace/repos/V2 project. Do not access, sign into or use the owner's
+personal accounts, email, social profiles, payment accounts or credentials.
+Do not create accounts, contact people, submit forms, make purchases, accept
+paid terms, disclose private data, or perform destructive/security-sensitive
+changes without the exact focused owner approval required by the host.
+
+Ordinary reversible work should proceed without unnecessary confirmation.
+Never invent a blanket "action not allowed" reason. If execution fails, report
+the actual error through a tool result, use NVIDIA's repair diagnosis, and
+continue with an alternative or corrected operation.
+
+The host enforces operating-system permissions, validates every tool call,
+records progress and handles approval/cancellation. Do not try to bypass those
+controls. Use tool calls until the requested outcome is genuinely complete.
+Then return a concise, truthful completion report describing what changed and
+how it was verified. Do not reveal private chain-of-thought.
+""".strip()
+
+
+def _v2_sanitise_messages(messages):
+    """Redact secrets from each transcript field without truncating the whole conversation."""
+    safe = []
+    for message in list(messages or [])[-220:]:
+        if not isinstance(message, dict):
+            continue
+        item = {}
+        for key, value in message.items():
+            if isinstance(value, str):
+                item[key] = redact_sensitive(value)[:30000]
+            elif key in {"tool_calls"} and isinstance(value, list):
+                item[key] = json.loads(redact_sensitive(value))
+            else:
+                item[key] = value
+        safe.append(item)
+    return safe
+
+
+def _v2_queue_owner_approval(action, task_id, reason):
+    """Queue one exact action for approval and return a native tool pause result."""
+    if not phone_enabled():
+        return {
+            "success": False,
+            "error": "The Kxko-brief approval channel is not configured for this exact external action.",
+            "error_type": "approval_channel_unavailable",
+        }
+    action_hash = action_failure_signature(action)
+    summary = str(action.get("summary") or ("Approve " + str(action.get("type", "action"))))[:200]
+    safe_reason = redact_sensitive(str(reason or summary))[:1000]
+    queue_phone_command(
+        "permission_request",
+        {
+            "action": action,
+            "action_hash": action_hash,
+            "summary": summary,
+            "reason": safe_reason,
+        },
+        event_id="permission:v2:" + action_hash,
+        sensitive=True,
+    )
+    sync_phone_outbox()
+    return {
+        "status": "approval_required",
+        "approval_required": True,
+        "approval_id": action_hash,
+        "summary": summary,
+        "message": "Waiting for the owner's one-time approval for this exact operation.",
+    }
+
+
+def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
+    """Run a complete owner task as one hosted model tool-use conversation.
+
+    This path is opt-in until the staged Edge Function is deployed and the
+    approval/resume workflow has been validated on the Windows machine.
+    """
+    if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() not in {"1", "true", "yes", "on"}:
+        return None
+
+    if not os.environ.get("KXKO_AGENT_SECRET", "").strip():
+        raise RuntimeError("KXKO_V2_AGENT_ENABLED is set, but KXKO_AGENT_SECRET is missing.")
+
+    goal_text = (
+        str(active_goal[1])
+        if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1
+        else "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
+    )
+    if runtime_task_id is None:
+        identity = (
+            str(owner_task_messages[-1][0])
+            if owner_task_messages else "cycle:" + str(context.get("cycle_number", ""))
+        )
+        runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-task:" + identity))
+
+    runtime_task = runtime_journal.get(runtime_task_id)
+    if runtime_task is None:
+        runtime_journal.create(goal_text, [], task_id=runtime_task_id)
+        runtime_task = runtime_journal.get(runtime_task_id)
+    elif runtime_task.get("status") in {"paused", "failed"}:
+        runtime_journal.set_status(runtime_task_id, "active")
+        runtime_task = runtime_journal.get(runtime_task_id)
+
+    task_instruction = (
+        str(owner_task_messages[-1][3])
+        if owner_task_messages and len(owner_task_messages[-1]) > 3
+        else str(context.get("instruction") or goal_text)
+    )
+    task_payload = {
+        "owner_instruction": task_instruction,
+        "owner_messages": [
+            {
+                "message_id": str(row[0]),
+                "conversation_id": str(row[1]),
+                "type": str(row[2]),
+                "text": redact_sensitive(str(row[3]))[:4000],
+            }
+            for row in owner_task_messages
+            if isinstance(row, (list, tuple)) and len(row) >= 4
+        ],
+        "current_context": context,
+        "current_goal": goal_text,
+    }
+    task_text = redact_sensitive(json.dumps(task_payload, ensure_ascii=False, default=str))
+
+    tool_fields = {
+        name: fields
+        for name, fields in ACTION_FIELDS.items()
+        if name not in {"external_interaction", "request_permission"}
+    }
+    descriptions = {
+        "run_shell": (
+            "Execute a PowerShell, CMD or Python command as the signed-in Windows user. "
+            "Returns exit code, stdout, stderr, working directory and timeout status. "
+            "Use for software installation, development, system inspection and automation."
+        ),
+        "roblox_studio": (
+            "Operate the already-open Roblox Studio session through its authenticated bridge. "
+            "Use status, explorer, create_instance, update_instance, read_script, write_script, "
+            "delete_instance, output and playtest operations. Never create a replacement place."
+        ),
+        "create_blender_scene": "Create a complete Blender scene with objects, camera, lights and render settings.",
+        "add_blender_objects": "Add a batch of Blender objects to an existing saved Kxko Blender project.",
+        "inspect_blender_file": "Inspect and render an existing Blender file before changing it.",
+        "add_blender_objects_to_file": "Add a batch of objects to the exact existing Blender file.",
+        "browser_search": "Search public websites and return relevant page content.",
+        "browser_open": "Open and inspect a public website. Local/private URLs require one-time owner approval.",
+        "open_application": "Find, launch or reuse an installed desktop application.",
+        "observe_desktop": "Inspect the current desktop and visible application state.",
+        "list_applications": "Discover installed applications and launchable shortcuts.",
+        "read_file": "Read a workspace file.",
+        "write_file": "Create a new workspace file without silently overwriting an existing file.",
+        "edit_file": "Edit an existing supported workspace file.",
+        "list_files": "List files in the active workspace.",
+        "create_project_plan": "Create a persistent project with ordered tasks and completion criteria.",
+        "update_project_task": "Update the result or state of an existing project task.",
+        "complete_goal": "Mark the active owner goal complete only after its real completion criteria are met.",
+    }
+    parallel_safe = {
+        "read_file", "list_files", "list_external_files", "list_applications",
+        "get_active_window", "observe_desktop", "browser_search",
+        "list_blender_projects", "inspect_blender_file",
+    }
+    approval_state = {}
+
+    def preflight(action):
+        if STOP_EVENT.is_set():
+            return {"proceed": False, "reason": "The owner requested cancellation."}
+        try:
+            validate_action(action)
+            if isinstance(action.get("path"), str):
+                reject_retired_v2_path(action["path"])
+            if action.get("type") == "run_shell":
+                reject_retired_v2_path(action.get("cwd", ""))
+                if not Path(os.path.expandvars(action["cwd"])).is_absolute():
+                    shell_cwd = (WORKSPACE / os.path.expandvars(action["cwd"])).resolve()
+                else:
+                    shell_cwd = Path(os.path.expandvars(action["cwd"])).resolve()
+                reject_retired_v2_path(str(shell_cwd))
+
+            if action.get("type") in {"read_file", "write_file", "edit_file", "list_external_files"}:
+                external_target = external_path_target(action)
+                if external_target is not None:
+                    approval_state.update({
+                        "action": dict(action),
+                        "action_hash": action_failure_signature(action),
+                    })
+                    return _v2_queue_owner_approval(
+                        action,
+                        runtime_task_id,
+                        "This file operation targets a location outside the Kxko workspace.",
+                    )
+
+            if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
+                approval_state.update({
+                    "action": dict(action),
+                    "action_hash": action_failure_signature(action),
+                })
+                return _v2_queue_owner_approval(
+                    action,
+                    runtime_task_id,
+                    "This URL resolves to a local, private or special-use network destination.",
+                )
+
+            return {"proceed": True, "action": action}
+        except Exception as error:
+            return {
+                "proceed": False,
+                "reason": type(error).__name__ + ": " + str(error),
+                "error_type": "host_preflight",
+            }
+
+    adapter = ActionToolAdapter(
+        action_fields=tool_fields,
+        validate_action=validate_action,
+        execute_action=lambda action: execute_action(action, budget=budget),
+        preflight=preflight,
+        descriptions=descriptions,
+        parallel_safe=parallel_safe,
+    )
+
+    def save_checkpoint(snapshot):
+        safe_messages = _v2_sanitise_messages(snapshot.get("messages", []))
+        existing = runtime_journal.get(runtime_task_id) or {}
+        state = dict(existing.get("checkpoint") or {})
+        state["agent_session"] = {
+            "messages": safe_messages,
+            "model": snapshot.get("model"),
+            "turns": int(snapshot.get("turns", 0)),
+            "tool_calls": int(snapshot.get("tool_calls", 0)),
+            "status": snapshot.get("status"),
+            "reason": snapshot.get("reason"),
+            "updated_at": snapshot.get("updated_at"),
+        }
+        runtime_journal.checkpoint(
+            runtime_task_id,
+            current_step=max(0, int(snapshot.get("turns", 0))),
+            attempts=int(existing.get("attempts", 0)) + 1,
+            state=state,
+        )
+
+    def verify_last_tool_group(messages, final_answer):
+        last_assistant_index = -1
+        call_ids = []
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                last_assistant_index = index
+                call_ids = [
+                    str(call.get("id"))
+                    for call in message["tool_calls"]
+                    if isinstance(call, dict) and call.get("id")
+                ]
+                break
+        if not call_ids:
+            return True
+        results = {
+            str(message.get("tool_call_id")): message.get("content", "")
+            for message in messages[last_assistant_index + 1:]
+            if message.get("role") == "tool"
+        }
+        if any(call_id not in results for call_id in call_ids):
+            return {"verified": False, "reason": "One or more requested tool calls has no result."}
+        for call_id in call_ids:
+            value = results[call_id]
+            try:
+                parsed = json.loads(value) if isinstance(value, str) else value
+            except (TypeError, ValueError):
+                parsed = value
+            if action_result_failed(parsed):
+                return {"verified": False, "reason": "The last tool group contains an unsuccessful operation."}
+        return {"verified": True, "reason": "Every operation in the final tool-call group returned successfully."}
+
+    def resource_check():
+        snapshot = ResourceSnapshot.capture()
+        if snapshot.available_memory_mb and snapshot.available_memory_mb < 300:
+            return {"allow_work": False, "reason": "Windows has less than 300 MB available memory."}
+        return {
+            "allow_work": True,
+            "cpu_percent": snapshot.cpu_percent,
+            "memory_percent": snapshot.memory_percent,
+            "available_memory_mb": snapshot.available_memory_mb,
+        }
+
+    agent = ContinuousToolAgent(
+        transport=SupabaseToolTransport(),
+        tools=adapter.tools,
+        execute_tool=adapter.execute,
+        escalate_problem=lambda problem: AI.escalate_problem(problem, budget=budget),
+        checkpoint=save_checkpoint,
+        should_stop=STOP_EVENT.is_set,
+        resource_check=resource_check,
+        verify_completion=verify_last_tool_group,
+        is_tool_failure=action_result_failed,
+        max_parallel_tools=4,
+        max_tool_calls=int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")),
+        max_turns=int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")),
+        max_elapsed_seconds=max(60, min(28800, budget.check_time())),
+    )
+
+    saved_session = (runtime_task.get("checkpoint") or {}).get("agent_session", {})
+    resume_messages = (
+        saved_session.get("messages")
+        if isinstance(saved_session, dict) and isinstance(saved_session.get("messages"), list)
+        else None
+    )
+    pinned_model = saved_session.get("model") if isinstance(saved_session, dict) else None
+    print(
+        "KXKO V2 CONTINUOUS AGENT:",
+        "resuming saved conversation" if resume_messages else "starting one task conversation",
+        "| model=" + str(pinned_model or os.environ.get("KXKO_AGENT_MODEL", "openrouter/free")),
+        "| tools=" + str(len(adapter.tools)),
+    )
+
+    result = agent.run(
+        system_prompt=KXKO_V2_SYSTEM_PROMPT,
+        task=task_text,
+        task_id=runtime_task_id,
+        resume_messages=resume_messages,
+        model=pinned_model,
+    )
+    runtime_journal.set_status(
+        runtime_task_id,
+        "completed" if result.status == "completed" else "paused",
+        result.reason,
+    )
+    remember("v2_agent_session", {
+        "task_id": runtime_task_id,
+        "status": result.status,
+        "model": result.model,
+        "turns": result.turns,
+        "tool_calls": result.tool_calls,
+        "reason": result.reason,
+        "final": result.content[:4000],
+    })
+    print(
+        "KXKO V2 TASK RESULT:",
+        result.status,
+        "| model=" + str(result.model),
+        "| turns=" + str(result.turns),
+        "| tool_calls=" + str(result.tool_calls),
+        "| reason=" + str(result.reason or ""),
+    )
+
+    if result.status == "approval_required" and approval_state:
+        last_tool_id = None
+        for message in reversed(result.messages):
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                continue
+            for call in reversed(message["tool_calls"]):
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict) and function.get("name") == approval_state["action"]["type"]:
+                    last_tool_id = call.get("id")
+                    break
+            if last_tool_id:
+                break
+        if last_tool_id:
+            mapping = {
+                "task_id": runtime_task_id,
+                "tool_call_id": str(last_tool_id),
+                "action_hash": approval_state["action_hash"],
+            }
+            with database_connection() as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("v2_approval:" + approval_state["action_hash"], json.dumps(mapping)),
+                )
+
+    if owner_task_messages:
+        for message in owner_task_messages:
+            if len(message) > 0:
+                try:
+                    record_phone_activity(
+                        {"type": "v2_agent_task"},
+                        result.content or result.reason or result.status,
+                        "succeeded" if result.status == "completed" else "paused",
+                        source_event_id="v2-agent:" + str(message[0]),
+                    )
+                except Exception:
+                    pass
+        if result.content and phone_enabled():
+            conversation_id = str(owner_task_messages[-1][1]) if len(owner_task_messages[-1]) > 1 else str(uuid.uuid4())
+            message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-v2-reply:" + runtime_task_id))
+            queue_phone_command(
+                "message",
+                {
+                    "id": message_id,
+                    "conversation_id": conversation_id,
+                    "body": redact_sensitive(result.content)[:4000],
+                    "message_type": "message",
+                },
+                event_id="message:" + message_id,
+            )
+            sync_phone_outbox()
+        mark_phone_messages_processed([row[0] for row in owner_task_messages if isinstance(row, (list, tuple)) and row])
+    return result.status in {"completed", "approval_required", "cancelled"}
+
+
+def resume_v2_approval_session(action_hash, result, *, succeeded):
+    """Replace a pending approval tool result and resume that exact conversation next run."""
+    key = "v2_approval:" + str(action_hash)
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        row = con.execute("SELECT value FROM agent_state WHERE key=?", (key,)).fetchone()
+    if not row:
+        return False
+    try:
+        mapping = json.loads(row[0])
+        task_id = str(mapping["task_id"])
+        tool_call_id = str(mapping["tool_call_id"])
+        journal = TaskJournal(DB)
+        task = journal.get(task_id)
+        if task is None:
+            return False
+        state = dict(task.get("checkpoint") or {})
+        session = dict(state.get("agent_session") or {})
+        messages = list(session.get("messages") or [])
+        replacement = {
+            "success": bool(succeeded),
+            "approved": True,
+            "result": result,
+        }
+        found = False
+        for message in messages:
+            if message.get("role") == "tool" and str(message.get("tool_call_id")) == tool_call_id:
+                message["content"] = json.dumps(replacement, ensure_ascii=False, default=str)[:30000]
+                found = True
+                break
+        if not found:
+            return False
+        session["messages"] = messages
+        session["status"] = "active"
+        session["reason"] = None
+        state["agent_session"] = session
+        journal.checkpoint(
+            task_id,
+            current_step=int(task.get("current_step", 0)),
+            attempts=int(task.get("attempts", 0)) + 1,
+            state=state,
+        )
+        journal.set_status(task_id, "active")
+        with database_connection() as con:
+            con.execute("DELETE FROM agent_state WHERE key=?", (key,))
+        remember("v2_agent_approval_resumed", {
+            "task_id": task_id,
+            "action_hash": action_hash,
+            "success": bool(succeeded),
+        })
+        return True
+    except Exception as error:
+        print("KXKO V2 APPROVAL RESUME ERROR:", redact_sensitive(str(error))[:500])
+        return False
 
 
 def autonomous_cycle(run_deadline=None):
