@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'architecture/**']
-    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
+    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,14 @@ jobs:
           deno-version: v2.x
       - name: Type-check staged native agent Edge Function
         run: deno check supabase/functions/kxko-agent-v2/index.ts
+      - name: Type-check active AI assist Edge Function
+        run: deno check supabase/functions/kxko-ai-assist/index.ts
+      - name: Test AI gateway context compaction
+        run: python -m unittest discover -s tests -p 'test_ai_gateway_compaction.py' -v
+      - name: Test Roblox action pipeline
+        run: python -m unittest discover -s tests -p 'test_roblox_action_pipeline.py' -v
+      - name: Test Roblox game priority and recovery
+        run: python -m unittest discover -s tests -p 'test_roblox_game_priority.py' -v
       - name: Test strict free-model pricing policy
         run: deno test supabase/functions/kxko-agent-v2/pricing_test.ts
       - name: Smoke-test deployed V2 gateway authentication

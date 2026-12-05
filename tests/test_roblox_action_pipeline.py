@@ -144,6 +144,36 @@ class RobloxActionPipelineTests(unittest.TestCase):
         self.assertIn("successfully created", evaluation["assessment"].casefold())
         self.assertEqual(evaluation["usefulness"], "high")
 
+    def test_read_only_classifier_handles_json_string_arguments(self):
+        action = {
+            "type": "roblox_studio",
+            "operation": "read_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.Controller"}),
+        }
+        self.assertTrue(kxko.is_read_only_action(action))
+
+    def test_read_only_classifier_uses_top_level_roblox_operation(self):
+        explorer = {
+            "type": "roblox_studio",
+            "operation": "explorer",
+            "arguments": '{"root_path":"game.ServerScriptService","max_depth":5}',
+        }
+        mutation = {
+            "type": "roblox_studio",
+            "operation": "write_script",
+            "arguments": json.dumps({"path": "game.ServerScriptService.Controller", "source": "print('x')"}),
+        }
+        missing_operation = {"type": "roblox_studio", "arguments": "{}"}
+
+        self.assertTrue(kxko.is_read_only_action(explorer))
+        self.assertFalse(kxko.is_read_only_action(mutation))
+        self.assertFalse(kxko.is_read_only_action(missing_operation))
+
+    def test_read_only_classifier_handles_non_dictionary_actions(self):
+        self.assertFalse(kxko.is_read_only_action("not an action"))
+        self.assertTrue(kxko.is_read_only_action({"type": "read_file", "path": "notes.txt"}))
+
+
     def test_actual_bridge_failure_remains_a_failure(self):
         action = {"type": "roblox_studio", "operation": "explorer", "arguments": "{}"}
         result = json.dumps({
