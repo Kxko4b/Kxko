@@ -1441,6 +1441,19 @@ def run_approved_phone_action(permissions, budget):
         except Exception as error:
             result = "Action failed: " + str(error)
             outcome = "failed"
+        # If this exact operation belongs to a paused native tool-use session,
+        # replace its pending approval tool result so the same model conversation
+        # can continue with the actual outcome on the next host invocation.
+        try:
+            resumed_v2 = resume_v2_approval_session(
+                expected_hash,
+                result,
+                succeeded=(outcome == "succeeded"),
+            )
+            if resumed_v2:
+                print("KXKO V2: approved tool result attached to the original task conversation.")
+        except Exception as resume_error:
+            print("KXKO V2 APPROVAL RESUME FAILED:", redact_sensitive(str(resume_error))[:500])
         record_phone_activity(action, result, outcome)
         remember("result", result)
         if outcome == "failed":
