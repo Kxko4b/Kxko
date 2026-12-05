@@ -48,7 +48,7 @@ from kxko_runtime.agent import (
     ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
-from kxko_runtime.shell_policy import shell_approval_reason
+from kxko_runtime.shell_policy import shell_approval_reason, references_retired_v2_path
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -5062,6 +5062,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "run_shell":
         shell = action["shell"]
         command = action["command"]
+        if references_retired_v2_path(command):
+            raise PermissionError(
+                "Access to the retired repos/V2 project is permanently blocked."
+            )
         requested_cwd = os.path.expandvars(action["cwd"])
         cwd = Path(requested_cwd)
         if not cwd.is_absolute():
@@ -6004,6 +6008,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     )
 
             if action.get("type") == "run_shell":
+                if references_retired_v2_path(action.get("command", "")):
+                    raise PermissionError(
+                        "Access to the retired repos/V2 project is permanently blocked."
+                    )
                 shell_reason = shell_approval_reason(action, allowed_root=ROOT)
                 if shell_reason:
                     approval_state.update({
