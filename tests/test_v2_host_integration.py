@@ -398,6 +398,78 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertTrue(saved["checkpoint"]["agent_session"]["reason"].startswith("resource_guard:"))
         self.assertEqual(saved["checkpoint"]["agent_session"]["turns"], 0)
 
+
+    def test_owner_approval_result_resumes_even_if_tool_result_was_not_checkpointed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-restart-task"
+            journal.create("Continue the approved browser action", task_id=task_id)
+            messages = [
+                {"role": "system", "content": "rules"},
+                {"role": "user", "content": "Open the approved private development endpoint."},
+                {"role": "assistant", "tool_calls": [{
+                    "id": "browser-open-1",
+                    "type": "function",
+                    "function": {
+                        "name": "browser_open",
+                        "arguments": "{\"url\":\"http://192.168.1.10:8080\"}",
+                    },
+                }]},
+            ]
+            journal.checkpoint(
+                task_id,
+                current_step=1,
+                state={"agent_session": {
+                    "messages": messages,
+                    "model": "provider/free-tool-model",
+                    "turns": 1,
+                    "tool_calls": 1,
+                    "in_flight_calls": [{
+                        "id": "browser-open-1",
+                        "name": "browser_open",
+                        "arguments": {"url": "http://192.168.1.10:8080"},
+                    }],
+                    "status": "executing_tool",
+                }},
+            )
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "remember"),
+            ):
+                with sqlite3.connect(database_path) as con:
+                    con.execute(
+                        "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                    )
+                    con.execute(
+                        "INSERT INTO agent_state(key,value) VALUES(?,?)",
+                        (
+                            "v2_approval:approval-hash",
+                            json.dumps({
+                                "task_id": task_id,
+                                "tool_call_id": "browser-open-1",
+                                "action_hash": "approval-hash",
+                            }),
+                        ),
+                    )
+
+                resumed = kxko.resume_v2_approval_session(
+                    "approval-hash",
+                    {"success": True, "approved": True, "result": {"status": 200}},
+                    succeeded=True,
+                )
+                saved = TaskJournal(database_path).get(task_id)
+
+        self.assertTrue(resumed)
+        session = saved["checkpoint"]["agent_session"]
+        self.assertEqual(session["status"], "active")
+        self.assertEqual(session["in_flight_calls"], [])
+        tool_result = next(
+            item for item in session["messages"]
+            if item.get("role") == "tool" and item.get("tool_call_id") == "browser-open-1"
+        )
+        self.assertTrue(json.loads(tool_result["content"])["approved"])
+
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
             result = kxko.run_kxko_v2_session(
