@@ -1720,6 +1720,34 @@ def action_result_payload(result):
     return None
 
 
+def roblox_explorer_instance_index(explorer_snapshot):
+    """Return exact game-relative Instance paths and classes from a successful Explorer result."""
+    if not isinstance(explorer_snapshot, dict):
+        return {}
+    payload = action_result_payload(explorer_snapshot.get("result"))
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return {}
+    index = {}
+
+    def walk(node, depth=0):
+        if depth > 12:
+            return
+        if isinstance(node, dict):
+            path = node.get("path")
+            if isinstance(path, str) and path.strip():
+                index["game." + path.strip().removeprefix("game.")] = str(node.get("class_name") or "")
+            children = node.get("children", [])
+            if isinstance(children, list):
+                for child in children:
+                    walk(child, depth + 1)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child, depth + 1)
+
+    walk(payload.get("tree"))
+    return index
+
+
 def roblox_action_evaluation(action, result):
     """Evaluate the actual Roblox bridge envelope instead of its JSON-string wrapper."""
     payload = action_result_payload(result)
@@ -5189,6 +5217,7 @@ ANTI-REPETITION IS A HARD RULE:
 - OWNER QUESTIONS AND WAITING: If you genuinely cannot determine the owner's intended priority or a critical requirement, write a specific, natural-language phone_question in your own words. Do not stop working after asking. Continue with safe, independent work such as refining an existing project, testing, documentation, or balanced exploration until the owner replies. Do not ask a question just to avoid making a reasonable decision.
 - PENDING APPROVALS: pending_owner_approvals lists exact actions awaiting the owner's decision. Never repeat the same request, bypass it, or perform the blocked action. While it is pending, continue every safe preparatory or alternative step that does not require that approval; refine the project, gather allowed information, test unrelated components, or work on another useful task. Resume the exact action only after the matching approval is received.
 - OWNER-FACING MESSAGES: When processing an owner work request, phone_reply is required and must be written by you for that specific message. Do not use canned acknowledgements, preset apology templates, or generic fallback wording. If APIs fail, the local models must still attempt to author the reply. If no model can generate a reply, leave the message pending and retry later rather than sending a fabricated preset.
+- ROBLOX RECOVERY AND EVIDENCE ARE ENFORCED: a script-path/source failure creates a mandatory Explorer recovery action. Do not attempt any script operation until a successful current Explorer result proves the exact path and class. A successful create_instance, update_instance, or write_script MUST be followed by a verification operation before any further modification: Explorer at the affected object's parent for instances, or read_script of the exact path for script edits. Do not create placeholder/random Parts or invent gameplay mechanics to manufacture activity. Use the actual hierarchy and source as evidence.
 - If the same recommendation appears twice, consider it exhausted. Do not search Wix or other website builders again just because it appeared in an earlier evaluation.
 - When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
 - Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
@@ -5591,6 +5620,37 @@ def autonomous_cycle(run_deadline=None):
             pass
         pending_roblox_result = None
 
+    # Recover the latest completed Studio operation/result pair. This makes
+    # post-change verification deterministic rather than merely advisory.
+    previous_roblox_action = None
+    pending_roblox_result = None
+    for item in operational_events:
+        if len(item) < 3:
+            continue
+        if item[1] == "result":
+            if pending_roblox_result is None:
+                pending_roblox_result = item
+            continue
+        if item[1] != "decision":
+            continue
+        try:
+            recorded = json.loads(item[2])
+            recorded_action = recorded.get("action", {})
+            if (
+                isinstance(recorded_action, dict)
+                and recorded_action.get("type") == "roblox_studio"
+                and pending_roblox_result is not None
+                and pending_roblox_result[0] > item[0]
+                and isinstance(pending_roblox_result[2], str)
+            ):
+                parsed = action_result_payload(pending_roblox_result[2])
+                if isinstance(parsed, dict):
+                    previous_roblox_action = {"action": recorded_action, "result": parsed}
+                break
+        except (ValueError, TypeError, IndexError):
+            pass
+        pending_roblox_result = None
+
     # Keep the one owner-approved Rail Builder XML read independently of
     # the rolling event log. This cache is narrowly scoped to that exact file
     # and is only populated when redaction leaves the source unchanged.
@@ -5697,6 +5757,7 @@ def autonomous_cycle(run_deadline=None):
         "previous_blender_inspection": previous_blender_inspection,
         "previous_roblox_explorer": previous_roblox_explorer,
         "previous_roblox_script_read": previous_roblox_script_read,
+        "previous_roblox_action": previous_roblox_action,
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -6062,6 +6123,66 @@ def autonomous_cycle(run_deadline=None):
             roblox_explorer_recovery_forced = True
             print("ROBLOX RECOVERY GUARD: forcing Explorer inspection after script/path failure.")
 
+        # A successful mutation is never followed directly by another mutation.
+        # Require a fresh read/Explorer result first, using the exact returned path.
+        last_studio = context.get("previous_roblox_action")
+        if roblox_game_scope and isinstance(last_studio, dict):
+            last_action = last_studio.get("action", {})
+            last_result = last_studio.get("result", {})
+            last_operation = last_action.get("operation") if isinstance(last_action, dict) else None
+            if (
+                isinstance(last_result, dict)
+                and last_result.get("success") is True
+                and last_operation in {"create_instance", "update_instance", "write_script"}
+            ):
+                if last_operation == "write_script":
+                    try:
+                        last_args = json.loads(last_action.get("arguments", "{}"))
+                    except (TypeError, ValueError):
+                        last_args = {}
+                    verify_operation = "read_script"
+                    verify_args = {"path": last_args.get("path")}
+                else:
+                    created_path = last_result.get("path")
+                    if not isinstance(created_path, str) or not created_path.strip():
+                        try:
+                            last_args = json.loads(last_action.get("arguments", "{}"))
+                        except (TypeError, ValueError):
+                            last_args = {}
+                        created_path = last_args.get("path") or last_args.get("parent_path") or "Workspace"
+                    parts = str(created_path).removeprefix("game.").split(".")
+                    parent_path = ".".join(parts[:-1]) if len(parts) > 1 else parts[0]
+                    verify_operation = "explorer"
+                    verify_args = {
+                        "root_path": parent_path if parent_path.startswith("game.") else "game." + parent_path,
+                        "max_depth": 3,
+                    }
+                current_args = {}
+                try:
+                    current_args = json.loads(action.get("arguments", "{}"))
+                except (TypeError, ValueError):
+                    pass
+                already_verifying = (
+                    action.get("operation") == verify_operation
+                    and (
+                        verify_operation == "explorer"
+                        or current_args.get("path") == verify_args.get("path")
+                    )
+                )
+                if not already_verifying:
+                    action = {
+                        "type": "roblox_studio",
+                        "operation": verify_operation,
+                        "arguments": json.dumps(verify_args, separators=(",", ":")),
+                    }
+                    decision["action"] = action
+                    decision["summary"] = (
+                        "Mandatory post-change verification: inspect the affected object or re-read the edited script."
+                    )
+                    kind = "roblox_studio"
+                    roblox_explorer_recovery_forced = True
+                    print("ROBLOX VERIFICATION GUARD: forcing verification before another modification.")
+
         # Deterministic Studio preflight: script paths must be present in the
         # last successful Explorer snapshot, and write_script additionally
         # requires a successful read of that same exact script path.
@@ -6074,19 +6195,12 @@ def autonomous_cycle(run_deadline=None):
             if studio_operation in {"read_script", "write_script"}:
                 target_path = studio_args.get("path")
                 explorer_snapshot = context.get("previous_roblox_explorer")
-                explorer_text = (
-                    str(explorer_snapshot.get("result", ""))
-                    if isinstance(explorer_snapshot, dict) else ""
-                )
+                explorer_index = roblox_explorer_instance_index(explorer_snapshot)
+                target_class = explorer_index.get(target_path) if isinstance(target_path, str) else None
                 if (
                     not isinstance(target_path, str)
                     or not target_path.startswith("game.")
-                    or not explorer_text
-                    # Roblox Instance:GetFullName() omits the leading "game.".
-                    or (
-                        target_path not in explorer_text
-                        and target_path.removeprefix("game.") not in explorer_text
-                    )
+                    or target_class not in {"Script", "LocalScript", "ModuleScript"}
                 ):
                     action = {
                         "type": "roblox_studio",
@@ -6842,6 +6956,9 @@ def autonomous_cycle(run_deadline=None):
 
     evaluation_system = """
 Evaluate the action result honestly in JSON.
+For Roblox Studio, report only what the bridge result and returned hierarchy/source prove.
+A successful object or script mutation is not complete until a later read-only verification confirms it.
+Never describe an Explorer listing as a game change or infer unseen gameplay behaviour from a screenshot.
 assessment: one specific sentence about the actual result.
 usefulness: low, medium, or high.
 next_direction: one concrete next step that advances the current goal.
