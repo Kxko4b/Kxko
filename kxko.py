@@ -7143,6 +7143,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "All invoked host actions still pass through their normal validation and "
         "owner-approval checks."
     )
+    system_prompt = KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt
+    if resume_messages:
+        resume_messages = [
+            dict(message) for message in resume_messages
+            if isinstance(message, dict)
+        ]
+        if resume_messages and resume_messages[0].get("role") == "system":
+            previous_system = str(resume_messages[0].get("content") or "")
+            if "CAPABILITY DISCOVERY:" not in previous_system:
+                resume_messages[0] = {
+                    **resume_messages[0],
+                    "content": previous_system + capability_discovery_prompt,
+                }
+        else:
+            resume_messages.insert(0, {"role": "system", "content": system_prompt})
     print(
         "KXKO V2 CONTINUOUS AGENT:",
         "resuming saved conversation" if resume_messages else "starting one task conversation",
@@ -7152,7 +7167,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     )
 
     result = agent.run(
-        system_prompt=KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt,
+        system_prompt=system_prompt,
         task=task_text,
         task_id=runtime_task_id,
         resume_messages=resume_messages,
