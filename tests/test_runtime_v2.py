@@ -12,13 +12,15 @@ class RouterTests(unittest.TestCase):
     def test_owner_decisions_prefer_configured_hosted_reasoner(self):
         profile = route_profile_for('owner', {'message': 'please continue'}, ('goal', 'summary', 'action'))
         order = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=['openrouter_assist', 'ollama'], has_anthropic_key=True)
-        self.assertEqual(order[0], 'anthropic')
+        self.assertEqual(order[0], 'anthropic_fast')
         self.assertNotIn('nvidia_escalation', order)
 
     def test_engineering_uses_coding_specialist_after_hosted(self):
         profile = route_profile_for('', 'debug this Python function', ('goal', 'summary', 'action'))
         order = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=['openrouter_assist', 'ollama'], has_anthropic_key=False)
         self.assertEqual(profile, 'engineering')
+        reasoning = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=[], has_anthropic_key=True)
+        self.assertEqual(reasoning[0], 'anthropic_reasoning')
         self.assertEqual(order[:2], ['openrouter_assist', 'ollama_coder'])
 
     def test_evaluation_stays_local(self):

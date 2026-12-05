@@ -2310,6 +2310,8 @@ class AIProvider:
         self.local_timeout = fallback.get("local_timeout_seconds", 120)
         self.openai_model = fallback.get("openai_model", "gpt-6.2-sol")
         self.anthropic_model = fallback.get("anthropic_model", "claude-sonnet-4-6")
+        self.anthropic_fast_model = fallback.get("anthropic_fast_model") or os.environ.get("KXKO_ANTHROPIC_FAST_MODEL", self.anthropic_model)
+        self.anthropic_reasoning_model = fallback.get("anthropic_reasoning_model") or os.environ.get("KXKO_ANTHROPIC_REASONING_MODEL", self.anthropic_model)
         self.openrouter_assist_model = fallback.get("openrouter_assist_model", "openrouter/free")
         self.openrouter_assist_url = fallback.get(
             "openrouter_assist_url",
@@ -2662,13 +2664,13 @@ class AIProvider:
                 output_text = output_text[:-3].strip()
         return self._validate_result(json.loads(output_text), required_fields)
 
-    def _call_anthropic(self, system, user, budget, required_fields):
+    def _call_anthropic(self, system, user, budget, required_fields, model=None):
         key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         if not key:
             raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
         timeout = self._timeout(budget, "anthropic")
         payload = {
-            "model": self.anthropic_model,
+            "model": model or self.anthropic_model,
             "max_tokens": self.max_tokens,
             "system": system,
             "messages": [{
@@ -2708,6 +2710,8 @@ class AIProvider:
             "nvidia_escalation": lambda system, user, budget, fields: self._call_openrouter_assist(system, user, budget, fields, "problem_escalation"),
             "openai": self._call_openai,
             "anthropic": self._call_anthropic,
+            "anthropic_fast": lambda system, user, budget, fields: self._call_anthropic(system, user, budget, fields, self.anthropic_fast_model),
+            "anthropic_reasoning": lambda system, user, budget, fields: self._call_anthropic(system, user, budget, fields, self.anthropic_reasoning_model),
             "openrouter_assist": self._call_openrouter_assist,
         }
         profile = route_profile_for(system, user, required_fields)
@@ -2759,6 +2763,8 @@ class AIProvider:
                 self.decision_model if provider == "ollama_decision" else
                 self.coding_model if provider == "ollama_coder" else
                 self.model if provider == "ollama" else
+                self.anthropic_fast_model if provider == "anthropic_fast" else
+                self.anthropic_reasoning_model if provider == "anthropic_reasoning" else
                 "nvidia_problem_solver" if provider == "nvidia_escalation" else
                 "supabase_gateway" if provider in ("openrouter_assist", "openrouter_decision") else
                 self.openai_model if provider == "openai" else
@@ -2796,6 +2802,8 @@ class AIProvider:
                         self.model if provider == "ollama" else
                         self.coding_model if provider == "ollama_coder" else
                         self.decision_model if provider == "ollama_decision" else
+                        self.anthropic_fast_model if provider == "anthropic_fast" else
+                        self.anthropic_reasoning_model if provider == "anthropic_reasoning" else
                         "supabase_gateway" if provider in ("openrouter_assist", "openrouter_decision") else
                         self.openai_model if provider == "openai" else
                         self.anthropic_model if provider == "anthropic" else

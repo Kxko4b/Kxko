@@ -50,16 +50,19 @@ def provider_order_for(
     """Return a short, capability-matched route with no safety-model detour."""
     local_decision = ["ollama_decision", "ollama"]
     local_engineering = ["ollama_coder", "ollama"]
-    hosted = ["anthropic"] if has_anthropic_key else []
+    fast_hosted = ["anthropic_fast"] if has_anthropic_key else []
+    reasoning_hosted = ["anthropic_reasoning"] if has_anthropic_key else []
 
     if profile == "evaluation":
         preferred = local_decision
     elif profile == "engineering":
-        preferred = hosted + ["openrouter_assist"] + local_engineering
-    elif profile in {"research", "owner_decision", "fast"}:
-        preferred = hosted + ["openrouter_assist"] + local_decision
+        preferred = reasoning_hosted + ["openrouter_assist"] + local_engineering
+    elif profile == "research":
+        preferred = reasoning_hosted + ["openrouter_assist"] + local_decision
+    elif profile in {"owner_decision", "fast"}:
+        preferred = fast_hosted + ["openrouter_assist"] + local_decision
     else:
-        preferred = hosted + ["openrouter_assist"] + local_decision
+        preferred = fast_hosted + ["openrouter_assist"] + local_decision
 
     # Honour an explicitly configured local primary without allowing it to
     # displace a configured hosted reasoning provider on complex work.
