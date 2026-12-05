@@ -26,9 +26,28 @@ The session engine is intentionally transport- and executor-agnostic. The
 Windows host integration is wired behind `KXKO_V2_AGENT_ENABLED=true` and
 binds the session engine to the existing action registry and its preflight
 checks. The deployed Supabase Edge Function `kxko-agent-v2` is active at
-version 2; the deployed URL uses the existing server-side `KXKO_AGENT_SECRET`
-and `OPENROUTER_API_KEY` configuration. The Windows feature flag remains off
-until the live host and approval flow have been validated.
+version 5; it uses the existing server-side `KXKO_AGENT_SECRET` and
+`OPENROUTER_API_KEY` configuration. Capability profiles rank live free
+tool-capable models differently for fast, engineering and research tasks.
+The Windows feature flag remains off until the authenticated live host and
+approval flow have been validated.
+
+## Restart and approval recovery
+
+Every native tool call is journaled before its side effect begins and after its
+result is recorded. If Kxko restarts, calls that had not started are reported as
+not started; calls that were in flight are marked uncertain and are never
+blindly replayed. NVIDIA is asked to diagnose uncertain side effects, and the
+primary agent must inspect the real application/file/project state before
+deciding whether to retry.
+
+A one-time owner approval is bound to the exact native tool-call ID before the
+permission request is sent to Kxko-brief. If the Windows process restarts while
+approval is pending, the original task remains paused; it cannot switch to an
+alternative tool or continue making progress until the owner approves or
+rejects that exact operation. The result is inserted into the same saved model
+conversation, including recovery when the process restarted before the result
+was checkpointed.
 
 ## Available execution capability
 
@@ -44,7 +63,10 @@ scoped elevation broker.
 
 The native tool-use engine and host integration are in the feature branch.
 The new Edge Function has been deployed to Supabase as `kxko-agent-v2`
-version 2. The live Windows agent still runs the legacy planner because the
-feature flag is off; no production cutover has occurred. The hosted gateway
-passed Deno type-check and CI, but a live Windows/Roblox/permission end-to-end
-smoke test remains outstanding.
+version 5. CI covers native tool-turn continuation, long-context compaction,
+restart reconciliation, exact approval resumption, shell policy, resource
+pressure, the free-model selection policy and Windows EXE packaging. The
+deployed endpoint also passed an unauthenticated request test (HTTP 401).
+The live Windows agent still runs the legacy planner because the feature flag
+is off; no production cutover has occurred. An authenticated Windows,
+Roblox Studio and Kxko-brief approval end-to-end smoke test remains outstanding.
