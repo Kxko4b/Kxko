@@ -5849,11 +5849,8 @@ def _v2_queue_owner_approval(action, task_id, reason):
 
 
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
-    """Run a complete owner task as one hosted model tool-use conversation.
-
-    This path is opt-in until the staged Edge Function is deployed and the
-    approval/resume workflow has been validated on the Windows machine.
-    """
+    """Run a complete owner task as one hosted model tool-use conversation."""
+    global NVIDIA_RECOVERY_AVAILABLE
     if os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold() not in {"1", "true", "yes", "on"}:
         return None
 
@@ -6230,6 +6227,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "completed" if result.status == "completed" else "paused",
         result.reason,
     )
+    # A diagnosis consumed inside this session must not leak into a later,
+    # unrelated autonomous cycle and mask its failure.
+    if result.status in {"completed", "approval_required", "cancelled"}:
+        NVIDIA_RECOVERY_AVAILABLE = False
     if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
         with database_connection() as con:
             con.execute(
