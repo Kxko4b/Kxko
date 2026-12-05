@@ -346,8 +346,10 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIn("LIVE EXPLORER EVIDENCE", payload["current_context"]["previous_roblox_explorer"])
         self.assertIn("ROBLOX SOURCE EVIDENCE", payload["current_context"]["previous_roblox_script_read"])
         self.assertIn("approval-1", json.dumps(payload["current_context"]))
+        self.assertEqual(payload["current_context"]["current_time"]["local"], "2026-12-05")
         self.assertIn("conversation-entry-nine", json.dumps(payload["current_context"]["recent_phone_conversation"]))
-        self.assertNotIn("history-0", serialized)
+        self.assertIn("history-0", serialized)
+        self.assertNotIn("history-1999", serialized)
 
 
     def test_resource_guard_pause_is_resumable_without_counting_as_failure(self):
