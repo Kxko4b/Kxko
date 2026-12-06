@@ -6681,12 +6681,15 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
 
 def _v2_owner_status_reply(result, goal_text):
     """Return an honest owner-facing update when a V2 session has no final text."""
-    content = getattr(result, "content", "")
+    def value(name, default=""):
+        return result.get(name, default) if isinstance(result, dict) else getattr(result, name, default)
+
+    content = value("content", "")
     if isinstance(content, str) and content.strip():
         return redact_sensitive(content).strip()[:4000]
 
-    status = str(getattr(result, "status", "paused") or "paused")
-    reason = redact_sensitive(str(getattr(result, "reason", "") or "")).strip()[:500]
+    status = str(value("status", "paused") or "paused")
+    reason = redact_sensitive(str(value("reason", "") or "")).strip()[:500]
     goal = str(goal_text or "the active task").strip()[:240]
     if status == "approval_required":
         return (
@@ -6756,6 +6759,64 @@ def _v2_record_session_diary(task_id, goal_text, result):
         body,
         "session:" + str(task_id) + ":" + status + ":" + str(turns) + ":" + hashlib.sha256(update.encode("utf-8")).hexdigest(),
     )
+
+
+
+def _v2_deliver_owner_status_reply(task_id, owner_task_messages, goal_text, status, reason=""):
+    """Reply to inbound task messages even when approval recovery exits early."""
+    if not owner_task_messages or not phone_enabled():
+        return False
+    owner_ids = [
+        str(row[0]) for row in owner_task_messages
+        if isinstance(row, (list, tuple)) and row
+    ]
+    if not owner_ids:
+        return False
+    last_message = owner_task_messages[-1]
+    conversation_id = (
+        str(last_message[1])
+        if isinstance(last_message, (list, tuple)) and len(last_message) > 1
+        else str(uuid.uuid4())
+    )
+    reply_body = _v2_owner_status_reply(
+        {"status": status, "content": "", "reason": reason},
+        goal_text,
+    )
+    reply_key = hashlib.sha256(
+        (str(task_id) + ":" + ",".join(owner_ids) + ":" + str(status) + ":" + reply_body).encode("utf-8")
+    ).hexdigest()
+    event_id = "message:v2-reply:" + reply_key
+    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, event_id))
+    try:
+        queue_phone_command(
+            "message",
+            {
+                "id": message_id,
+                "conversation_id": conversation_id,
+                "body": reply_body,
+                "message_type": "message",
+            },
+            event_id=event_id,
+        )
+        sync_phone_outbox()
+        with database_connection() as con:
+            delivery = con.execute(
+                "SELECT sent_at FROM phone_outbox WHERE id=?",
+                (event_id,),
+            ).fetchone()
+        if delivery and delivery[0]:
+            mark_phone_messages_processed(owner_ids)
+            return True
+        print(
+            "OWNER MESSAGE: approval-status reply remains queued; inbound message stays pending.",
+            "| task=" + str(task_id),
+        )
+    except Exception as error:
+        print(
+            "OWNER MESSAGE: could not deliver approval-status reply:",
+            redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
+        )
+    return False
 
 
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
@@ -7488,6 +7549,42 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
                     )
             last_checked_at = time.time()
+
+        if owner_task_messages:
+            if remote_status in {"pending", "approved"}:
+                owner_status = "approval_required"
+                owner_reason = (
+                    "The exact owner-permission request is still " + remote_status
+                    + ". The protected operation has not been repeated."
+                )
+            elif remote_status == "unavailable":
+                owner_status = "paused"
+                owner_reason = (
+                    "I cannot verify the permission service right now. The protected operation "
+                    "remains blocked and I have not assumed approval."
+                )
+            elif remote_status == "consumed":
+                owner_status = "paused"
+                owner_reason = (
+                    "The exact one-time permission was already consumed. I will not repeat the "
+                    "protected operation; I am resuming from its saved result."
+                )
+            elif remote_status == "rejected":
+                owner_status = "paused"
+                owner_reason = "The owner rejected this exact operation; it will not be run."
+            else:
+                owner_status = "paused"
+                owner_reason = (
+                    "No live permission request remains for this exact operation. It was not "
+                    "replayed; I am resolving the saved task safely."
+                )
+            _v2_deliver_owner_status_reply(
+                runtime_task_id,
+                owner_task_messages,
+                goal_text,
+                owner_status,
+                owner_reason,
+            )
 
         if remote_status in {"pending", "approved"}:
             if not tool_call_id:

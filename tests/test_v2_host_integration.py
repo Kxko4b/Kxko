@@ -42,6 +42,64 @@ class FakePhone:
 
 
 class V2HostIntegrationTests(unittest.TestCase):
+    def test_approval_wait_replies_to_owner_before_early_return(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            owner_messages = [("owner-message-1", "conversation-1", "message", "Please continue.")]
+
+            def deliver_outbox():
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    con.execute(
+                        "UPDATE phone_outbox SET sent_at=? WHERE sent_at IS NULL",
+                        ("delivered",),
+                    )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "sync_phone_outbox", side_effect=deliver_outbox),
+                patch.object(kxko, "mark_phone_messages_processed") as mark_processed,
+            ):
+                delivered = kxko._v2_deliver_owner_status_reply(
+                    "task-1", owner_messages, "Roblox game development in Place1",
+                    "approval_required", "The exact permission is still pending.",
+                )
+                with closing(sqlite3.connect(database_path)) as con:
+                    row = con.execute(
+                        "SELECT command,payload,sent_at FROM phone_outbox"
+                    ).fetchone()
+
+            self.assertTrue(delivered)
+            self.assertEqual(row[0], "message")
+            self.assertIn("permission", json.loads(row[1])["body"].lower())
+            self.assertEqual(row[2], "delivered")
+            mark_processed.assert_called_once_with(["owner-message-1"])
+
+    def test_approval_status_reply_keeps_owner_message_pending_if_delivery_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            owner_messages = [("owner-message-2", "conversation-1", "message", "Please continue.")]
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "sync_phone_outbox"),
+                patch.object(kxko, "mark_phone_messages_processed") as mark_processed,
+            ):
+                delivered = kxko._v2_deliver_owner_status_reply(
+                    "task-2", owner_messages, "Roblox game development in Place1",
+                    "paused", "The saved task is safely paused.",
+                )
+                with closing(sqlite3.connect(database_path)) as con:
+                    row = con.execute(
+                        "SELECT command,sent_at FROM phone_outbox"
+                    ).fetchone()
+
+            self.assertFalse(delivered)
+            self.assertEqual(row[0], "message")
+            self.assertIsNone(row[1])
+            mark_processed.assert_not_called()
+
     def test_paused_v2_session_without_final_text_still_has_an_owner_reply(self):
         result = SimpleNamespace(
             status="approval_required",
