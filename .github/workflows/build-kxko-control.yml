@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check runtime
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py', 'kxko_repair_engine.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - name: Install test dependencies
         run: python -m pip install playwright pillow
       - uses: denoland/setup-deno@v2
@@ -79,6 +79,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_external_listing_policy.py' -v
       - name: Test NVIDIA repair engine
         run: python -m unittest discover -s tests -p 'test_nvidia_repair_engine.py' -v
+      - name: Test recovery Git publishing
+        run: python -m unittest discover -s tests -p 'test_repair_engine_publish.py' -v
       - name: Test NVIDIA recovery supervisor
         run: python -m unittest discover -s tests -p 'test_recovery_supervisor.py' -v
       - name: Test verified NVIDIA recovery handoffs
