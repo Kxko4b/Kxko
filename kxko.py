@@ -45,7 +45,7 @@ from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 from kxko_runtime.agent import (
-    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
+    ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields,
     filter_action_tools_for_task_scope,
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
@@ -7799,7 +7799,49 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         source="phone_bridge",
     )
 
+    owner_reply_tool = ToolSpec(
+        name="phone_reply",
+        description=(
+            "Send a specific reply to the owner in the supplied conversation. "
+            "When replying to an injected owner_messages item, include its message_id "
+            "in message_ids. The inbox item is marked processed only after delivery."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string", "minLength": 1, "maxLength": 100},
+                "message_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+                "body": {"type": "string", "minLength": 1, "maxLength": 4000},
+            },
+            "required": ["conversation_id", "message_ids", "body"],
+            "additionalProperties": False,
+        },
+        parallel_safe=False,
+    )
+    agent_tools = list(adapter.tools) + [owner_reply_tool]
+
     def execute_agent_tool(name, arguments):
+        if name == "phone_reply":
+            conversation_id = str(arguments.get("conversation_id") or "").strip()
+            body = redact_sensitive(str(arguments.get("body") or "")).strip()[:4000]
+            message_ids = [
+                str(item)[:100] for item in arguments.get("message_ids", [])
+                if isinstance(item, str) and item.strip()
+            ]
+            if not conversation_id or not body:
+                raise ValueError("phone_reply requires a conversation_id and non-empty body.")
+            reply_id = str(uuid.uuid4())
+            queue_phone_command(
+                "message",
+                {"id": reply_id, "conversation_id": conversation_id,
+                 "body": body, "message_type": "message"},
+                event_id="message:agent-owner-reply:" + reply_id,
+            )
+            flush_phone_outbox(limit=5)
+            if message_ids:
+                mark_phone_messages_processed(message_ids)
+            return {"success": True, "delivered_or_queued": True,
+                    "conversation_id": conversation_id, "message_ids_processed": message_ids}
         if name == "discover_capabilities":
             return capabilities.discover(
                 query=arguments.get("query", ""),
@@ -8656,7 +8698,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "KXKO V2 CONTINUOUS AGENT:",
         "resuming saved conversation" if resume_messages else "starting one task conversation",
         "| profile=" + profile + "| model=" + str(pinned_model or selected_model),
-        "| tools=" + str(len(adapter.tools)),
+        "| tools=" + str(len(agent_tools)),
         "| registered_capabilities=" + str(len(capabilities)),
     )
 
