@@ -5537,7 +5537,19 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 target_title = selected_window.get("window_title", selected_app_name)
                 target_application = selected_window.get("executable", selected_app_name)
             else:
-                foreground = get_foreground_application()
+                # A Roblox goal is itself a clear work context. If no explicit
+                # screenshot target was saved, locate the already-open Studio
+                # window by executable instead of requiring it to be foreground.
+                if roblox_game_mode_active():
+                    for studio_name in ("RobloxStudioBeta", "RobloxStudio"):
+                        studio_window = application_manager.find_running_application(studio_name)
+                        if studio_window and studio_window.get("hwnd") is not None:
+                            target_window = studio_window["hwnd"]
+                            target_title = studio_window.get("window_title", "Roblox Studio")
+                            target_application = studio_window.get("executable", studio_name)
+                            break
+                if target_window is None:
+                    foreground = get_foreground_application()
                 if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
                     return {"success": False, "error": "No Kxko-selected or Kxko-owned application window is available for a progress screenshot."}
                 target_title = active_window()
