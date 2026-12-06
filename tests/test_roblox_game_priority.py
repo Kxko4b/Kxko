@@ -395,6 +395,29 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertEqual(kxko.validate_action(fallback), None)
 
+    def test_rail_builder_subtask_persists_without_a_new_owner_message(self):
+        message = self.owner_message(
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
+        )
+        self.assertTrue(kxko.roblox_plugin_repair_requested(message, []))
+        self.assertFalse(kxko.roblox_plugin_repair_explicitly_paused(message))
+        # Once the message has been processed, an empty owner inbox must not
+        # itself be interpreted as a cancellation of the saved subtask.
+        self.assertFalse(kxko.roblox_plugin_repair_explicitly_paused([]))
+
+    def test_explicit_new_owner_instruction_cancels_rail_builder_subtask(self):
+        message = self.owner_message(
+            "Stop the Rail Builder repair for now and focus on Place1 game development instead."
+        )
+        self.assertTrue(kxko.roblox_plugin_repair_explicitly_paused(message))
+        self.assertFalse(kxko.roblox_plugin_repair_requested(message, []))
+
+    def test_ordinary_followup_does_not_cancel_rail_builder_subtask(self):
+        message = self.owner_message(
+            "The plugin is still missing after restarting Studio."
+        )
+        self.assertFalse(kxko.roblox_plugin_repair_explicitly_paused(message))
+
     def test_rail_builder_phone_reply_requires_exact_owner_message_id(self):
         owner_rows = [(
             "owner-msg-17", "owner-conversation-4", "message",
