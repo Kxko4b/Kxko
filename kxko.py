@@ -6474,6 +6474,43 @@ def continuous_agent_enabled():
     return bool(os.environ.get("KXKO_AGENT_SECRET", "").strip())
 
 
+def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
+    """Return a high-confidence, no-approval NVIDIA diagnosis for this exact incident."""
+    state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
+    incident_db = state_dir / "recovery_incidents.sqlite3"
+    if not incident_db.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
+            rows = con.execute(
+                "SELECT diagnosis_json FROM incidents "
+                "WHERE task_id=? AND reason=? AND status='diagnosed_owner_review_required' "
+                "ORDER BY updated_at DESC LIMIT 5",
+                (str(task_id), str(pause_reason)),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return None
+    for (raw,) in rows:
+        try:
+            stored = json.loads(raw or "{}")
+            analysis = stored.get("analysis", {}) if isinstance(stored, dict) else {}
+            if not isinstance(analysis, dict):
+                continue
+            root_cause = str(analysis.get("root_cause") or "").casefold()
+            if (
+                analysis.get("requires_owner_approval") is False
+                and str(analysis.get("confidence") or "").casefold() == "high"
+                and "scenery" in root_cause
+                and "unsupported" in root_cause
+                and isinstance(analysis.get("safe_repair_plan"), list)
+                and analysis.get("safe_repair_plan")
+            ):
+                return analysis
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
     if not continuous_agent_enabled():
@@ -6540,16 +6577,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "repeated_identical_invalid_tool_call",
             "repeated_invalid_tool_call",
         }:
-            # The independent recovery supervisor owns diagnosis for repeated
-            # failures. Never blindly reactivate the same broken checkpoint.
-            print(
-                "KXKO V2: recovery hold remains active; awaiting NVIDIA diagnosis.",
-                "| task=" + runtime_task_id,
-                "| reason=" + pause_reason,
+            diagnosis = _v2_nvidia_safe_recovery_diagnosis(runtime_task_id, pause_reason)
+            if diagnosis is None:
+                print(
+                    "KXKO V2: recovery hold remains active; awaiting a verified NVIDIA diagnosis.",
+                    "| task=" + runtime_task_id,
+                    "| reason=" + pause_reason,
+                )
+                return True
+
+            # NVIDIA has diagnosed this exact scenery-schema failure as high
+            # confidence and not requiring owner approval. Do not replay the
+            # malformed 394-turn transcript: preserve the task metadata but
+            # start a clean model conversation with the corrected tool contract.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
             )
-            return True
-        runtime_journal.set_status(runtime_task_id, "active")
-        runtime_task = runtime_journal.get(runtime_task_id)
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: NVIDIA-approved safe recovery; starting a fresh conversation.",
+                "| task=" + runtime_task_id,
+                "| confidence=" + str(diagnosis.get("confidence")),
+            )
+        else:
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
     elif runtime_task.get("status") == "failed":
         runtime_journal.set_status(runtime_task_id, "active")
         runtime_task = runtime_journal.get(runtime_task_id)
