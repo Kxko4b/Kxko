@@ -110,6 +110,38 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertEqual(second, [])
         self.assertIsNotNone(marker)
 
+    def test_saved_wrong_updater_attempt_keeps_rail_builder_repair_active(self):
+        messages = [
+            {"role": "system", "content": "Rail Builder is separate from KxkoBridge."},
+            {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "wrong-updater",
+                    "type": "function",
+                    "function": {
+                        "name": "update_roblox_studio_plugin",
+                        "arguments": "{}",
+                    },
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "wrong-updater",
+                "content": "Kxko Roblox Studio plugin is already up to date.",
+            },
+        ]
+        self.assertTrue(kxko.rail_builder_repair_evident_in_saved_session(messages))
+
+    def test_updater_name_in_prompt_alone_does_not_activate_rail_builder_repair(self):
+        messages = [{
+            "role": "system",
+            "content": (
+                "Rail Builder is separate from KxkoBridge. "
+                "Do not call update_roblox_studio_plugin for Rail Builder."
+            ),
+        }]
+        self.assertFalse(kxko.rail_builder_repair_evident_in_saved_session(messages))
+
     def test_direct_rail_builder_repair_is_still_classified_as_plugin_repair(self):
         messages = self.owner_message(
             "Fix the duplicate Rail Builder toolbar button in the installed Roblox Studio plugin."
