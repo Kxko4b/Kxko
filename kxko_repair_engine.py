@@ -206,12 +206,18 @@ def apply_nvidia_repair(
     task_id: str,
     diagnosis: dict[str, Any],
     request_patch: Any,
+    *,
+    owner_approval_active: bool = False,
 ) -> dict[str, Any]:
     """Request, validate, test, and push one NVIDIA patch. Never merge or deploy."""
     analysis = diagnosis.get("analysis", {})
     if not isinstance(analysis, dict):
         raise RepairRejected("Diagnosis is not structured JSON.")
-    if analysis.get("confidence") != "high" or analysis.get("requires_owner_approval") is not False:
+    if owner_approval_active:
+        score = analysis.get("confidence_score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not 25 <= score <= 100:
+            raise RepairRejected("Dashboard approval is active, but NVIDIA confidence is below 25% or missing.")
+    elif analysis.get("confidence") != "high" or analysis.get("requires_owner_approval") is not False:
         raise RepairRejected("Diagnosis does not meet the high-confidence, no-approval gate.")
     patch_payload = request_patch(diagnosis)
     diff = _extract_diff(patch_payload)
