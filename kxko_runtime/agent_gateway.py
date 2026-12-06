@@ -29,6 +29,9 @@ class SupabaseToolTransport:
         profile: str = "fast",
         timeout_seconds: int = 180,
         fallback_timeout_seconds: int = 90,
+        local_url: str | None = None,
+        local_model: str | None = None,
+        local_timeout_seconds: int = 90,
     ):
         self.url = (
             url
@@ -55,6 +58,15 @@ class SupabaseToolTransport:
         self.profile = profile if profile in {"fast", "owner_decision", "engineering", "research", "evaluation"} else "fast"
         self.timeout_seconds = max(10, min(900, int(timeout_seconds)))
         self.fallback_timeout_seconds = max(10, min(180, int(fallback_timeout_seconds)))
+        self.local_url = (
+            local_url
+            or os.environ.get("KXKO_LOCAL_OLLAMA_URL", "http://127.0.0.1:11434")
+        ).strip().rstrip("/")
+        self.local_model = (
+            local_model
+            or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "nemotron-3.5-bolt:e4b")
+        ).strip()
+        self.local_timeout_seconds = max(10, min(300, int(local_timeout_seconds)))
         self._assist_only = False
         self._fallback_turns = 0
 
@@ -100,6 +112,126 @@ class SupabaseToolTransport:
                 "Multi-provider fallback context is too large after safe compaction."
             )
         return render()
+
+    @staticmethod
+    def _conversation_text(messages: list[dict[str, Any]]) -> str:
+        """Extract user-authored task text from plain and JSON-wrapped transcripts."""
+        parts: list[str] = []
+        def visit(value: Any, depth: int = 0) -> None:
+            if depth > 5 or len(parts) >= 80:
+                return
+            if isinstance(value, str):
+                candidate = value.strip()
+                if candidate.startswith(("{", "[")):
+                    try:
+                        decoded = json.loads(candidate)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    if isinstance(decoded, (dict, list)):
+                        visit(decoded, depth + 1)
+                        return
+                if candidate:
+                    parts.append(candidate[:3000])
+            elif isinstance(value, dict):
+                for key, child in value.items():
+                    if key in {"content", "instruction", "goal", "summary", "text", "body", "message", "description"}:
+                        visit(child, depth + 1)
+                    elif isinstance(child, (dict, list)):
+                        visit(child, depth + 1)
+            elif isinstance(value, list):
+                for child in value[-30:]:
+                    visit(child, depth + 1)
+        for message in messages[-12:]:
+            if isinstance(message, dict) and message.get("role") in {"user", "system"}:
+                visit(message.get("content", ""))
+        return "\\n".join(parts).casefold()
+
+    @classmethod
+    def _is_local_file_maintenance(cls, messages: list[dict[str, Any]]) -> bool:
+        """Route clearly local file/desktop housekeeping away from paid APIs."""
+        text = cls._conversation_text(messages)
+        local_intent = (
+            "file explorer", "windows explorer", "organize my files", "organise my files",
+            "sort my files", "sort files", "rename my files", "rename files",
+            "move my files", "move files", "clean up my files", "clean up files",
+            "organize folders", "organise folders", "folder organization",
+            "folder organisation", "desktop cleanup", "downloads folder",
+            "documents folder", "local file management", "local files",
+        )
+        online_intent = (
+            "search the web", "web search", "internet", "online research",
+            "latest news", "current prices", "github", "browser_search",
+            "browser_open", "api integration", "remote server",
+        )
+        return any(marker in text for marker in local_intent) and not any(
+            marker in text for marker in online_intent
+        )
+
+    def _local_ollama_decision(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run a local-only tool decision; this method never contacts a hosted API."""
+        allowed_local_tools = {
+            "list_files", "read_file", "write_file", "edit_file",
+            "list_applications", "get_active_window", "observe_desktop",
+            "open_application",
+        }
+        local_tools = [
+            item for item in tools
+            if isinstance(item, dict)
+            and isinstance(item.get("function"), dict)
+            and item["function"].get("name") in allowed_local_tools
+        ]
+        if not local_tools:
+            raise RuntimeError(
+                "Local-only task selected, but no approved local file/desktop tools are registered."
+            )
+        payload = {
+            "model": self.local_model,
+            "messages": messages,
+            "tools": local_tools,
+            "stream": False,
+            "keep_alive": "10m",
+            "options": {
+                "temperature": 0.1,
+                "num_ctx": 8192,
+                "num_predict": 1200,
+            },
+        }
+        request = urllib.request.Request(
+            self.local_url + "/api/chat",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
+            ) from error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise RuntimeError(
+                "Local Ollama unavailable (" + type(error).__name__ + "): " + str(error)[:700]
+            ) from error
+        message = result.get("message") if isinstance(result, dict) else None
+        if not isinstance(message, dict):
+            raise RuntimeError("Local Ollama returned no assistant message.")
+        returned_model = str(result.get("model") or self.local_model)
+        print(
+            "KXKO LOCAL-ONLY ROUTE | provider=ollama | model=" + returned_model
+            + " | hosted_api_calls=0"
+        )
+        return {
+            "message": message,
+            "model": returned_model,
+            "provider": "ollama_local",
+            "local_only": True,
+        }
 
     def _multi_provider_fallback(
         self,
@@ -270,6 +402,11 @@ class SupabaseToolTransport:
         tools: list[dict[str, Any]],
         model: str | None = None,
     ) -> dict[str, Any]:
+        if self._is_local_file_maintenance(messages):
+            # A local-only maintenance task must not consume hosted API quota.
+            # If Ollama is unavailable, pause with a visible error instead of
+            # silently sending private filesystem work to a cloud provider.
+            return self._local_ollama_decision(messages, tools)
         if not self.url:
             raise RuntimeError("KXKO_AGENT_V2_URL is not configured.")
         if not self.agent_secret:
