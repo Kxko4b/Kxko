@@ -7464,6 +7464,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )[:2000]
         else:
             goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
+    rail_builder_plugin_issue = roblox_plugin_repair_requested(
+        owner_task_messages,
+        [active_goal] if isinstance(active_goal, (list, tuple)) else [],
+    )
     if runtime_task_id is None:
         project_focus = next(
             (
@@ -7505,7 +7509,34 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
             )
             return True
-        if pause_reason in {
+        if (
+            rail_builder_plugin_issue
+            and pause_reason in {
+                "repeated_identical_tool_failure",
+                "repeated_identical_invalid_tool_call",
+                "repeated_invalid_tool_call",
+            }
+        ):
+            # A fresh, explicit owner priority subtask supersedes the stale
+            # transcript that was trapped in repeated Studio checks. Preserve
+            # the parent goal/checkpoint metadata, but start a clean conversation
+            # so the old failure loop cannot drown out the Rail Builder request.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: fresh owner-priority Rail Builder repair session; "
+                "discarded the repeated Studio-check transcript but preserved the parent goal.",
+                "| task=" + runtime_task_id,
+            )
+        elif pause_reason in {
             "repeated_identical_tool_failure",
             "repeated_identical_invalid_tool_call",
             "repeated_invalid_tool_call",
@@ -7549,10 +7580,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         str(owner_task_messages[-1][3])
         if owner_task_messages and len(owner_task_messages[-1]) > 3
         else str(context.get("instruction") or goal_text)
-    )
-    rail_builder_plugin_issue = roblox_plugin_repair_requested(
-        owner_task_messages,
-        [active_goal] if isinstance(active_goal, (list, tuple)) else [],
     )
     rail_builder_plugin_directive = ""
     if rail_builder_plugin_issue:
