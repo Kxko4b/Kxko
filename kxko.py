@@ -8240,7 +8240,7 @@ def autonomous_cycle(run_deadline=None):
             'attempts': runtime_task['attempts'],
             'checkpoint': runtime_task['checkpoint'],
         }
-        print('RUNTIME TASK RESUMED:', runtime_task_id, 'step', runtime_task['current_step'])
+        print('RUNTIME TASK CHECKPOINT FOUND:', runtime_task_id, 'step', runtime_task['current_step'], '| status', runtime_task['status'])
     if phone_messages:
         context["instruction"] = (
             "CURRENT TASK: interpret the newest owner message using recent_phone_conversation. "
