@@ -6490,6 +6490,8 @@ KxkoBridge connection does not fix or verify Rail Builder. Inspect Studio's
 Plugins/Manage Plugins UI first; use the approved local plugin-file inventory
 and exact-file permissions only when needed. Keep the parent game goal active
 and return to it after the Rail Builder visibility issue is resolved.
+A newer explicit owner message that stops this repair or reprioritises another
+task always overrides this interrupt rule.
 
 ROBLOX ENVIRONMENT ART QUALITY:
 When the owner asks for village/environment modelling, treat it as proper
@@ -7663,6 +7665,8 @@ Important distinctions:
   visibly present or its working plugin entry is otherwise verified.
 - Once diagnosed, tell the owner precisely what was found, what was changed,
   and whether another Studio restart is actually required.
+- A newer explicit owner instruction to stop/cancel this repair or switch tasks
+  is authoritative and overrides this subtask.
 """
         print("RAIL BUILDER PRIORITY SUBTASK: overriding Place1 modelling until plugin visibility is restored.")
 
