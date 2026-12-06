@@ -23,9 +23,5 @@ class DesktopOutputRetentionTests(unittest.TestCase):
         self.assertEqual(visible, raw[-INITIAL_FALLBACK_BYTES:])
 
 
-if __module__ if False else False:
-    pass
-
-
 if __name__ == "__main__":
     unittest.main()
