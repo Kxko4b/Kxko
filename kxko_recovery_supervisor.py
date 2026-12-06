@@ -516,6 +516,27 @@ def repair_gate(analysis: Any, owner_approval_active: bool) -> tuple[bool, str]:
     return False, "strict_gate_not_met"
 
 
+def reset_cycle_recovery_state_after_verified_repair(task_id: str) -> None:
+    """Clear the exhausted-cycle counter only after a tested patch is pushed."""
+    path = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync" / "cycle_recovery_state.json"
+    payload = {
+        "recovery_rounds": 0,
+        "status": "verified_repair_pushed_pending_task_verification",
+        "reason": "A tested NVIDIA or approved fallback-provider repair was pushed; the task must still verify its next action.",
+        "repaired_task_id": str(task_id)[:200],
+        "updated_at": time.time(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+    LOG.warning(
+        "Persistent recovery counter reset after isolated tests passed and repair was pushed; "
+        "the primary agent must still verify task progress | task=%s | state=%s",
+        task_id, path,
+    )
+
+
 def process_incidents() -> None:
     logs = recent_log_context()
     paused = read_paused_tasks()
@@ -623,6 +644,7 @@ def process_incidents() -> None:
                     )
                     diagnosis["repair"] = repair
                     record_incident(item, fingerprint, "verified_main_push_owner_review", diagnosis)
+                    reset_cycle_recovery_state_after_verified_repair(item["task_id"])
                     LOG.warning(
                         "NVIDIA REPAIR VERIFIED AND PUSHED TO MAIN | task=%s | branch=main | files=%s | force_pushed=false | deployed=false",
                         item["task_id"], ",".join(repair["changed_files"]),
