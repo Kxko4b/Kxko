@@ -51,7 +51,7 @@ ALLOWED_CLASSES = {
 
 SCENERY_MATERIALS = {
     "Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks",
-    "Slate", "Brick", "Glass", "Mud", "Sand",
+    "Slate", "Brick", "Glass", "Mud", "Sand", "Neon",
 }
 SCENERY_SHAPES = {"Block", "Ball", "Cylinder"}
 SCENERY_PROPERTIES = {
