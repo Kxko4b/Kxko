@@ -5022,6 +5022,9 @@ def validate_action(action):
             )
 
     if kind == "run_shell":
+        # Models may use display casing such as PowerShell or CMD.
+        if isinstance(action.get("shell"), str):
+            action["shell"] = action["shell"].strip().casefold()
         if action["shell"] not in {"powershell", "cmd", "python"}:
             raise ValueError("Shell must be powershell, cmd, or python.")
         if not 1 <= action["timeout_seconds"] <= 3600:
