@@ -587,11 +587,16 @@ class V2HostIntegrationTests(unittest.TestCase):
                     "SELECT value FROM agent_state WHERE key=?",
                     ("v2_approval:" + expected_hash,),
                 ).fetchone()
+                queued = con.execute(
+                    "SELECT COUNT(*) FROM phone_outbox WHERE id=?",
+                    (event_id,),
+                ).fetchone()[0]
 
         self.assertEqual(result["status"], "approval_delivery_failed")
         self.assertFalse(result["approval_required"])
         self.assertFalse(result["success"])
         self.assertIsNone(mapping)
+        self.assertEqual(queued, 0)
 
     def _create_pending_approval_task(self, database_path, journal, task_id, approval_hash):
         journal.create("Continue after approval", task_id=task_id)
