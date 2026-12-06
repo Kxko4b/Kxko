@@ -44,6 +44,25 @@ class RobloxStudioBridgeTests(unittest.TestCase):
             urllib.request.urlopen(request, timeout=2)
         self.assertEqual(caught.exception.code, 401)
 
+    def test_authenticated_plugin_hello_reports_compatible_plugin_version(self):
+        request = urllib.request.Request(
+            self.base + "/v1/plugin/hello",
+            headers={
+                "X-Kxko-Token": self.bridge.token,
+                "X-Kxko-Plugin-Version": "2026.12.06.2",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(payload["plugin_compatible"])
+        self.assertEqual(self.bridge.health()["plugin_version"], "2026.12.06.2")
+
+    def test_connected_legacy_plugin_is_rejected_before_commands_are_queued(self):
+        self.bridge.plugin_last_seen = __import__("time").time()
+        self.bridge.plugin_version = None
+        with self.assertRaisesRegex(RuntimeError, "plugin is outdated or unverified"):
+            self.bridge.execute("status", {})
+
     def test_authenticated_plugin_hello_marks_connected(self):
         request = urllib.request.Request(
             self.base + "/v1/plugin/hello",
