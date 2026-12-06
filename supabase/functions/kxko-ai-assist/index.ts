@@ -1476,7 +1476,7 @@ Deno.serve(async (req) => {
     });
   }
 
-  // Dedicated NVIDIA escalation: never part of routine provider sweeps.
+  // Dedicated owner-authorized recovery escalation: NVIDIA first, then approved free-tier fallbacks; never part of routine provider sweeps.
   if (task === "problem_escalation") {
     if (body?.explicit_owner_request !== true) {
       return json(403, {
