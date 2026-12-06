@@ -847,8 +847,8 @@ def stop_managed_process(process: subprocess.Popen | None, label: str) -> None:
 
 
 def should_reload_recovery_supervisor_after_sync(updated: bool, paused: bool) -> bool:
-    """Reload supervisor code after pulls without unpausing/restarting the owner agent."""
-    return bool(updated and paused)
+    """Reload changed supervisor code after every pull without controlling agent pause state."""
+    return bool(updated)
 
 
 def recovery_supervisor_is_stale(
