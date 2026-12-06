@@ -7179,6 +7179,47 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 + " | result=" + readable_result[:1400]
             )
             print(line)
+
+            # Publish each actual agent tool result to the V2 Activity board.
+            # The continuous agent previously wrote only to the local diary,
+            # leaving the owner-facing activity feed empty or stale.
+            activity_kind = "roblox_studio" if tool_name == "roblox_studio" else tool_name
+            activity_outcome = (
+                "failed" if outcome == "FAILED"
+                else "running" if outcome == "WAITING_FOR_APPROVAL"
+                else "succeeded"
+            )
+            activity_summary = (
+                ("Roblox Studio" if tool_name == "roblox_studio" else tool_name.replace("_", " ").capitalize())
+                + (" · " + operation.replace("_", " ") if operation else "")
+                + " — " + ("Failed" if outcome == "FAILED" else
+                           "Waiting for approval" if outcome == "WAITING_FOR_APPROVAL" else
+                           "Deferred" if outcome == "DEFERRED" else "Completed")
+                + (": " + readable_result[:500] if readable_result else "")
+            )
+            queue_phone_command(
+                "activity",
+                {
+                    "source_event_id": "v2-tool:" + call_id,
+                    "kind": activity_kind,
+                    "summary": activity_summary[:900],
+                    "outcome": activity_outcome,
+                    "details": {
+                        "task_id": str(task_id),
+                        "tool": tool_name,
+                        "operation": operation,
+                        "arguments": safe_arguments,
+                        "result": safe_detail,
+                        "agent_outcome": outcome,
+                    },
+                },
+                event_id="v2-activity:" + call_id,
+            )
+            try:
+                sync_phone_outbox()
+            except Exception as activity_error:
+                print("V2 ACTIVITY DELIVERY DEFERRED:", type(activity_error).__name__, str(activity_error)[:200])
+
             body = (
                 "Completed host operation: " + tool_name
                 + (" (" + operation + ")" if operation else "")
