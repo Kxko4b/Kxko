@@ -1395,8 +1395,8 @@ def record_ai_api_activity(stage, provider, model, outcome, details=None, source
 
 def sync_phone_outbox():
     if not phone_enabled():
-        return
-    flush_phone_outbox(limit=5)
+        return 0
+    return flush_phone_outbox(limit=5)
 
 
 def _v2_has_pending_approval(action_hash):
@@ -6326,7 +6326,7 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
             )
     summary = str(action.get("summary") or ("Approve " + str(action.get("type", "action"))))[:200]
     safe_reason = redact_sensitive(str(reason or summary))[:1000]
-    queue_phone_command(
+    event_id = queue_phone_command(
         "permission_request",
         {
             "action": action,
@@ -6337,13 +6337,24 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
         event_id="permission:v2:" + action_hash,
         sensitive=True,
     )
-    sync_phone_outbox()
+    delivered = sync_phone_outbox()
+    if not event_id or not delivered:
+        return {
+            "status": "approval_delivery_failed",
+            "approval_required": False,
+            "approval_id": action_hash,
+            "summary": summary,
+            "message": (
+                "The approval request could not be delivered to the owner's phone. "
+                "The operation remains blocked; no approval prompt was created or confirmed."
+            ),
+        }
     return {
         "status": "approval_required",
         "approval_required": True,
         "approval_id": action_hash,
         "summary": summary,
-        "message": "Waiting for the owner's one-time approval for this exact operation.",
+        "message": "The one-time approval request was delivered to the owner's phone.",
     }
 
 
