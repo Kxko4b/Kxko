@@ -1157,10 +1157,55 @@ def activate_replacement_owner_task(messages):
     return True
 
 
+def rail_builder_plugin_visibility_issue(messages):
+    """Recognise owner reports that the Rail Builder Studio plugin has disappeared."""
+    if not messages:
+        return False
+    latest = messages[-1]
+    if not isinstance(latest, (list, tuple)) or len(latest) < 4:
+        return False
+    body = re.sub(r"\\s+", " ", str(latest[3] or "").strip().casefold())
+    if not body:
+        return False
+    identifies_plugin = any(term in body for term in (
+        "rail builder", "rail-builder", "railbuilder",
+    ))
+    if not identifies_plugin:
+        return False
+
+    visibility_phrases = (
+        "not showing", "isn't showing", "isnt showing", "wasn't showing", "wasnt showing",
+        "not appearing", "isn't appearing", "isnt appearing", "no longer appears",
+        "no longer shows", "not visible", "isn't visible", "isnt visible",
+        "disappeared", "vanished", "missing", "is gone", "was gone",
+        "not loading", "isn't loading", "isnt loading", "won't load", "wont load",
+        "not listed", "can't see", "cannot see", "can't find", "cannot find",
+        "toolbar is gone", "toolbar disappeared", "button disappeared",
+    )
+    if any(phrase in body for phrase in visibility_phrases):
+        return True
+
+    # Accept a short status report such as "the Rail Builder plugin isn't there
+    # anymore", including common typing errors in "showing".
+    negative_state = re.search(
+        r"\\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\\b",
+        body,
+    )
+    missing_state = re.search(
+        r"\\b(?:show\\w*|shwo\\w*|appear\\w*|visible|load\\w*|listed|there|available)\\b",
+        body,
+    )
+    return bool(negative_state and missing_state and any(
+        term in body for term in ("plugin", "toolbar", "button")
+    ))
+
+
 def owner_message_requires_action(messages):
     """Detect work requests, including conversational phrasing and shorthand."""
     if not messages:
         return False
+    if rail_builder_plugin_visibility_issue(messages):
+        return True
     body = str(messages[-1][3] or "").strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
     if not body:
@@ -2188,6 +2233,10 @@ def roblox_action_evaluation(action, result):
 
 def roblox_game_development_requested(messages, goals=None):
     """Recognise an explicit Roblox game-building task, separate from plugin maintenance."""
+    # A concrete report that the Rail Builder plugin has disappeared takes
+    # priority over the persistent Place1 goal until the plugin issue is resolved.
+    if rail_builder_plugin_visibility_issue(messages):
+        return False
     message_text = " ".join(
         str(row[3]) for row in (messages or [])
         if isinstance(row, (list, tuple)) and len(row) > 3
@@ -2513,30 +2562,39 @@ def block_roblox_scenery_focus(error):
 
 
 def roblox_plugin_repair_requested(messages, goals=None):
-    """Distinguish an active Rail Builder repair from ordinary game development."""
-    if roblox_game_development_requested(messages, goals):
-        return False
-
-    message_text = " ".join(
-        str(row[3]) for row in (messages or []) if isinstance(row, (list, tuple)) and len(row) > 3
-    ).casefold()
-    goal_text = " ".join(
-        str(goal[1]) for goal in (goals or [])
-        if isinstance(goal, (list, tuple)) and len(goal) > 1
-    ).casefold()
-
+    """Recognise a focused Rail Builder repair even while Place1 remains active."""
+    rows = [
+        row for row in (messages or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ]
+    latest_text = str(rows[-1][3] or "").casefold() if rows else ""
     explicitly_paused = (
-        ("rail builder" in message_text or "plugin" in message_text)
-        and any(marker in message_text for marker in (
-            "stop", "pause", "for now", "no longer", "do not resume", "don't resume",
+        ("rail builder" in latest_text or "rail-builder" in latest_text or "plugin" in latest_text)
+        and any(marker in latest_text for marker in (
+            "stop", "pause", "for now", "do not resume", "don't resume", "dont resume",
         ))
     )
     if explicitly_paused:
         return False
 
+    # Do this before checking the persistent game-development goal. Otherwise
+    # "Roblox game development in existing Place1" masks a later report that
+    # the separate Rail Builder Studio plugin has vanished.
+    if rail_builder_plugin_visibility_issue(messages):
+        return True
+
+    if roblox_game_development_requested(messages, goals):
+        return False
+
+    message_text = " ".join(str(row[3]) for row in rows).casefold()
+    goal_text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+
     scope_text = message_text + " " + goal_text
     return (
-        "roblox" in scope_text
+        ("roblox" in scope_text or "rail builder" in message_text)
         and any(marker in scope_text for marker in (
             "rail builder", "localscript.rbxmx", "raw.githubusercontent.com",
             "10366079803", "duplicate toolbar", "duplicate button",
@@ -7479,6 +7537,66 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if owner_task_messages and len(owner_task_messages[-1]) > 3
         else str(context.get("instruction") or goal_text)
     )
+    rail_builder_plugin_issue = roblox_plugin_repair_requested(
+        owner_task_messages,
+        [active_goal] if isinstance(active_goal, (list, tuple)) else [],
+    )
+    rail_builder_plugin_directive = ""
+    if rail_builder_plugin_issue:
+        task_instruction = (
+            "PRIORITY OWNER SUBTASK: Diagnose and restore the separate Roblox Studio "
+            "Rail Builder plugin, which the owner reports is no longer visible after "
+            "Roblox Studio was restarted. This temporarily takes priority over Place1 "
+            "game modelling; keep the parent game-development goal active. Do not merely "
+            "acknowledge the report. Identify whether the plugin is installed, enabled, "
+            "and loading; use evidence from Studio's Plugins/Manage Plugins UI and the "
+            "specific installed plugin files. The KxkoBridge plugin is a different plugin "
+            "and its bridge status does not prove Rail Builder is present. Do not replace "
+            "Rail Builder with KxkoBridge or edit Place1 to solve this. Owner's exact report: "
+            + task_instruction[:3000]
+        )
+        rail_builder_plugin_directive = """
+
+PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY
+The latest owner message reports that the separate third-party Rail Builder plugin
+stopped appearing after Roblox Studio was restarted. This is a concrete repair task,
+not small talk and not a request to continue Place1 modelling. Keep the parent
+Roblox game-development goal active, but suspend game modelling until this subtask
+has been diagnosed and the plugin is visible again.
+
+Important distinctions:
+- Rail Builder is NOT KxkoBridge. The update_roblox_studio_plugin tool updates only
+  KxkoBridge; do not call it as a fix for Rail Builder.
+- roblox_studio status, Explorer, and bridge_health only describe KxkoBridge/live
+  place connectivity. They do not establish whether Rail Builder is installed,
+  enabled, or visible in Studio's Plugins toolbar.
+- Start by sending a specific phone_reply to the latest injected owner message.
+- Inspect the active Studio window and the Plugins / Manage Plugins interface.
+  Check whether Rail Builder is listed and enabled. Do not assume it is missing
+  just because its toolbar button is absent.
+- If the UI does not establish the cause, use list_external_files on the Roblox
+  data folder with the supported plugin patterns (*.rbxmx, *.rbxm*, *.lua) to
+  locate only relevant Rail Builder files. The host may require one-time owner
+  approval. After a specific installed file is identified, request/obtain the
+  separate exact-file read approval before reading it. Reuse an already supplied
+  previous_file_read rather than requesting the same read again.
+- The previous investigation associated Rail Builder with LocalScript.rbxmx and
+  Creator asset ID 10366079803. Treat these only as search clues: verify the file
+  contents, plugin name, toolbar code, asset title and publisher before deciding
+  what is installed. Never assume a similarly named plugin is the same one.
+- If it is installed but disabled, enable the exact Rail Builder entry through
+  Studio's normal UI and verify that it appears. If it is absent or corrupted,
+  locate its official Roblox Creator Store page and explain the exact reinstall
+  route. Do not download unknown code, create a replacement plugin, overwrite
+  external files, or delete anything without the required exact owner approval.
+- Do not repeat identical status/Explorer checks, do not launch another Studio
+  instance, and do not claim success until the Rail Builder toolbar/menu is
+  visibly present or its working plugin entry is otherwise verified.
+- Once diagnosed, tell the owner precisely what was found, what was changed,
+  and whether another Studio restart is actually required.
+"""
+        print("RAIL BUILDER PRIORITY SUBTASK: overriding Place1 modelling until plugin visibility is restored.")
+
     task_payload = _v2_build_task_payload(
         context,
         owner_task_messages,
@@ -7517,7 +7635,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if roblox_game_development_requested(
             owner_task_messages,
             [(None, goal_text, "active")],
-        )
+        ) and not rail_builder_plugin_issue
         else None
     )
     tool_fields = filter_action_tools_for_task_scope(
@@ -8829,7 +8947,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "cannot be advanced without specific current external information. Complete one "
             "coherent independent work chunk, verify it, and then stop."
         )
-    system_prompt = KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt
+    system_prompt = (
+        KXKO_V2_SYSTEM_PROMPT
+        + capability_discovery_prompt
+        + rail_builder_plugin_directive
+    )
     if resume_messages:
         resume_messages = [
             dict(message) for message in resume_messages
@@ -8837,10 +8959,18 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         ]
         if resume_messages and resume_messages[0].get("role") == "system":
             previous_system = str(resume_messages[0].get("content") or "")
+            additions = ""
             if "CAPABILITY DISCOVERY:" not in previous_system:
+                additions += capability_discovery_prompt
+            if (
+                rail_builder_plugin_directive
+                and "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" not in previous_system
+            ):
+                additions += rail_builder_plugin_directive
+            if additions:
                 resume_messages[0] = {
                     **resume_messages[0],
-                    "content": previous_system + capability_discovery_prompt,
+                    "content": previous_system + additions,
                 }
         else:
             resume_messages.insert(0, {"role": "system", "content": system_prompt})
@@ -10098,8 +10228,12 @@ def autonomous_cycle(run_deadline=None):
             roblox_scope_text += " " + " ".join(
                 str(row[3]) for row in owner_task_messages if len(row) > 3
             ).casefold()
-        roblox_game_scope = roblox_game_development_requested(owner_task_messages, goals)
-        roblox_plugin_scope = (
+        roblox_plugin_scope = roblox_plugin_repair_requested(owner_task_messages, goals)
+        roblox_game_scope = (
+            roblox_game_development_requested(owner_task_messages, goals)
+            and not roblox_plugin_scope
+        )
+        roblox_plugin_scope = roblox_plugin_scope or (
             not roblox_game_scope
             and "roblox" in roblox_scope_text
             and any(term in roblox_scope_text for term in ("studio", "plugin", "bridge", "integration"))
