@@ -6697,6 +6697,21 @@ and return to it after the Rail Builder visibility issue is resolved.
 A newer explicit owner message that stops this repair or reprioritises another
 task always overrides this interrupt rule.
 
+PERSISTENT GOAL-DEPENDENCY RULE:
+Read the active goal description as an instruction, including any stated
+prerequisite or pause. If it says Roblox game development is paused until the
+Rail Builder plugin is completed, the parent Place1 development goal remains
+paused: work on Rail Builder first even when no new phone message arrived in
+this cycle. Do not resume scenery modelling, search for unrelated assets,
+inspect unrelated game scripts, or mark the parent goal complete while that
+prerequisite remains unresolved. Do not repeatedly rewrite the parent goal
+with the same blocker description. Inspect the plugin's actual availability
+through the supported Roblox Studio plugin/management interface, and verify
+that Rail Builder is visible and usable before resuming Place1. If the current
+Studio integration exposes no way to inspect or operate the plugin manager,
+report that exact capability gap and ask one concise question; do not pretend
+Explorer inspection proves plugin health.
+
 ROBLOX ENVIRONMENT ART QUALITY:
 When the owner asks for village/environment modelling, treat it as proper
 environment art rather than a quick prop dump. Survey the existing map and
