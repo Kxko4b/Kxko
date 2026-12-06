@@ -2781,13 +2781,25 @@ def rail_builder_repair_evident_in_saved_session(messages):
     if reported_missing:
         return True
 
-    # Migration path for the corrupted session: update_roblox_studio_plugin
-    # only reinstalls KxkoBridge. If a saved transcript contains both a Rail
-    # Builder issue and an attempted call to that updater, the actual plugin
-    # repair is still unresolved. "Already up to date" is not evidence about
-    # Rail Builder, and must never clear this subtask.
+    # Migration path for the corrupted session: identify a real assistant
+    # tool call, not merely the updater name mentioned in a system prompt.
+    # This updater only reinstalls KxkoBridge. Its success cannot verify the
+    # separate Rail Builder plugin.
+    attempted_wrong_updater = False
+    for message in messages or []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls", []) or []:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function", {})
+            if isinstance(function, dict) and str(function.get("name") or "").casefold() == "update_roblox_studio_plugin":
+                attempted_wrong_updater = True
+                break
+        if attempted_wrong_updater:
+            break
     wrong_updater_loop = (
-        "update_roblox_studio_plugin" in transcript
+        attempted_wrong_updater
         and any(marker in transcript for marker in (
             "rail builder", "rail-builder", "railbuilder",
         ))
