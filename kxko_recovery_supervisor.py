@@ -537,8 +537,12 @@ def process_incidents() -> None:
                 "source": "tool_notification",
                 "tool": item.get("tool"),
                 "operation": item.get("operation"),
-                "arguments": item.get("arguments"),
-                "result": item.get("result"),
+                "arguments": (
+                    "" if item.get("reason") == "read_only_no_progress_loop"
+                    else item.get("arguments")
+                ),
+                "result": item.get("reason") if item.get("reason") == "read_only_no_progress_loop"
+                    else item.get("result"),
             }
         else:
             fingerprint_context = {
