@@ -8109,6 +8109,36 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "discarded the repeated Studio-check transcript but preserved the parent goal.",
                 "| task=" + runtime_task_id,
             )
+        elif (
+            bool(saved.get("owner_review_hold_reported"))
+            and not bool(saved.get("owner_goal_resume_attempted"))
+            and not owner_task_messages
+            and active_goal
+        ):
+            # The owner-facing cycle brief explicitly says to continue the active
+            # goal. Allow one clean retry of that goal after the repeated-tool
+            # failure hold, even when the instruction came from the desktop
+            # owner view rather than the phone inbox. Limit this to one retry per
+            # checkpoint so a broken tool contract cannot create an infinite loop.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            recovery_state.pop("owner_review_hold_reported", None)
+            recovery_state["owner_goal_resume_attempted"] = True
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: resumed the active owner goal for one clean retry; "
+                "cleared the failed model transcript. Further identical failures "
+                "will return to owner review.",
+                "| task=" + runtime_task_id,
+                "| goal=" + str(active_goal)[:180],
+            )
         elif pause_reason in {
             "repeated_identical_tool_failure",
             "repeated_identical_invalid_tool_call",
