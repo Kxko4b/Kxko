@@ -6693,9 +6693,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     v2_limits["max_action_attempts_per_cycle"] = max(
         1000, min(10000, int(os.environ.get("KXKO_V2_MAX_TOOL_CALLS", "5000")))
     )
-    v2_limits["max_model_calls_per_cycle"] = max(
-        1000, min(4096, int(os.environ.get("KXKO_V2_MAX_TURNS", "2048")))
-    )
+    try:
+        v2_max_turns = int(os.environ.get("KXKO_V2_MAX_TURNS", "2048"))
+    except (TypeError, ValueError):
+        v2_max_turns = 2048
+    v2_max_turns = max(1, min(4096, v2_max_turns))
+    v2_limits["max_model_calls_per_cycle"] = v2_max_turns
     v2_budget = ExecutionBudget(v2_limits, run_deadline=budget.run_deadline)
 
     adapter = ActionToolAdapter(
@@ -7081,8 +7084,24 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             or default_model
         )
 
+    v2_transport = SupabaseToolTransport(model=selected_model, profile=profile)
+
+    def budgeted_v2_transport(messages, tools, model=None):
+        # Count one logical agent decision. Provider/model fallbacks happen
+        # inside this transport call and must not consume extra agent turns.
+        timeout_seconds = v2_budget.begin_model_call()
+        for attribute in ("timeout_seconds", "fallback_timeout_seconds"):
+            configured_timeout = getattr(v2_transport, attribute, None)
+            if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool):
+                setattr(
+                    v2_transport,
+                    attribute,
+                    max(1, min(configured_timeout, int(timeout_seconds))),
+                )
+        return v2_transport(messages, tools, model)
+
     agent = ContinuousToolAgent(
-        transport=SupabaseToolTransport(model=selected_model, profile=profile),
+        transport=budgeted_v2_transport,
         tools=adapter.tools,
         execute_tool=execute_agent_tool,
         checkpoint=save_checkpoint,
@@ -7098,11 +7117,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # serialized input small enough to leave room for schemas and outputs.
         max_conversation_chars=64000,
         result_char_limit=10000,
-        # No arbitrary task-level tool-call, model-turn, or wall-clock cap.
-        # Owner cancellation, resource pressure, provider timeouts/quotas and
-        # explicit approval gates remain authoritative.
+        # Keep tool-call and wall-clock behaviour task-driven, but enforce a
+        # generous configurable model-turn ceiling to stop unproductive loops.
+        # Owner cancellation, resource pressure and approval gates remain authoritative.
         max_tool_calls=None,
-        max_turns=None,
+        max_turns=v2_max_turns,
         max_elapsed_seconds=None,
     )
 
