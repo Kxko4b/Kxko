@@ -51,6 +51,53 @@ class TaskScopeToolFilteringTests(unittest.TestCase):
         )
 
 
+class RobloxToolContractTests(unittest.TestCase):
+    def make_adapter(self, captured):
+        return ActionToolAdapter(
+            action_fields={"roblox_studio": {"operation", "arguments"}},
+            validate_action=lambda action: None,
+            execute_action=lambda action: captured.append(action) or {"success": True},
+        )
+
+    def test_nested_operation_is_rejected_instead_of_overriding_top_level(self):
+        captured = []
+        result = self.make_adapter(captured).execute("roblox_studio", {
+            "operation": "scenery_batch",
+            "arguments": {"operation": "complete_status"},
+        })
+        self.assertIs(result.get("success"), False)
+        self.assertEqual(result.get("error_type"), "roblox_argument_contract")
+        self.assertEqual(captured, [])
+
+    def test_read_script_rejects_explorer_arguments_with_correction(self):
+        captured = []
+        result = self.make_adapter(captured).execute("roblox_studio", {
+            "operation": "read_script",
+            "arguments": {"root_path": "game.ServerScriptService", "max_depth": 5},
+        })
+        self.assertIs(result.get("success"), False)
+        self.assertIn("operation='explorer'", result.get("error", ""))
+        self.assertEqual(captured, [])
+
+    def test_status_accepts_only_the_legacy_complete_status_alias(self):
+        captured = []
+        result = self.make_adapter(captured).execute("roblox_studio", {
+            "operation": "status",
+            "arguments": {"operation": "complete_status"},
+        })
+        self.assertIs(result.get("success"), True)
+        self.assertEqual(json.loads(captured[0]["arguments"]), {})
+
+    def test_status_rejects_instance_creation_alias(self):
+        captured = []
+        result = self.make_adapter(captured).execute("roblox_studio", {
+            "operation": "status",
+            "arguments": {"operation": "instance_creation"},
+        })
+        self.assertIs(result.get("success"), False)
+        self.assertEqual(captured, [])
+
+
 class ContinuousAgentTests(unittest.TestCase):
 
     def test_repeated_roblox_observation_reuses_the_successful_result(self):
