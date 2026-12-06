@@ -6403,7 +6403,12 @@ defaults and refine them after visual inspection.
 Use the tools directly. A tool call is an action, not a proposal. Continue in
 the same task conversation after receiving tool results. Combine operations
 into meaningful batches or scripts when that is faster and more reliable than
-many tiny GUI operations. Run independent read-only work in parallel when safe;
+many tiny GUI operations. For Roblox scenery, a successful scenery_batch is a
+complete write for this task run: never issue another scenery_batch merely with
+a renamed group or shifted coordinates. After one succeeds, inspect existing
+scenery and move to a genuinely different task; do not generate endless
+fence-only groups or scatter repeated geometry far from the intended scene.
+Run independent read-only work in parallel when safe;
 keep dependent state changes in the correct order. Do not stop because one
 component is complete if the owner's overall task remains unfinished.
 
