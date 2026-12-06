@@ -808,11 +808,12 @@ def handle_desktop_command(agent, mode, paused):
 
 def start_recovery_supervisor() -> subprocess.Popen:
     """Launch the independent read-only NVIDIA incident monitor."""
-    command = [sys.executable, str(ROOT / "kxko_recovery_supervisor.py")]
+    command = [sys.executable, "-X", "faulthandler", str(ROOT / "kxko_recovery_supervisor.py")]
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     log_handle = open(SUPERVISOR_LOG_FILE, "a", encoding="utf-8", buffering=1)
     child_env = os.environ.copy()
     child_env["PYTHONUNBUFFERED"] = "1"
+    child_env["PYTHONFAULTHANDLER"] = "1"
     process = subprocess.Popen(
         command, cwd=ROOT, creationflags=flags, env=child_env,
         stdout=log_handle, stderr=subprocess.STDOUT,
