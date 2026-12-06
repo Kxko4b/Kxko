@@ -1756,6 +1756,49 @@ class ActionToolAdapter:
                 if isinstance(parsed_arguments, dict):
                     raw_arguments = parsed_arguments
 
+            if raw_arguments is None:
+                raw_arguments = {}
+            if not isinstance(raw_arguments, dict):
+                return {
+                    "success": False,
+                    "error_type": "roblox_argument_contract",
+                    "error": (
+                        "Roblox Studio 'arguments' must be an object. Put operation-specific "
+                        "fields inside arguments and keep operation only at the top level."
+                    ),
+                }
+            if "operation" in raw_arguments:
+                nested_operation = raw_arguments.get("operation")
+                # One historical status alias is harmless and can be removed.
+                if operation == "status" and nested_operation == "complete_status" and set(raw_arguments) == {"operation"}:
+                    raw_arguments = {}
+                else:
+                    return {
+                        "success": False,
+                        "error_type": "roblox_argument_contract",
+                        "error": (
+                            "Do not put an 'operation' key inside Roblox Studio arguments. "
+                            "The top-level operation is authoritative. Select the intended "
+                            "operation at the top level and provide only that operation's fields."
+                        ),
+                    }
+            if (
+                operation == "read_script"
+                and "path" not in raw_arguments
+                and ("root_path" in raw_arguments or "max_depth" in raw_arguments)
+            ):
+                return {
+                    "success": False,
+                    "error_type": "roblox_argument_contract",
+                    "error": (
+                        "These are Explorer arguments, not read_script arguments. "
+                        "If you intend to inspect a hierarchy, call roblox_studio with "
+                        "operation='explorer' and arguments={root_path, max_depth}. "
+                        "If you intend to read a script, call operation='read_script' "
+                        "with arguments={path: 'game.Service.ScriptName'}."
+                    ),
+                }
+
             if isinstance(raw_arguments, dict):
                 # Correct one narrowly defined model alias: some models describe
                 # the child scenery collection as the root model. The bridge
