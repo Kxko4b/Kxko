@@ -10,6 +10,18 @@ import kxko_recovery_supervisor as supervisor
 
 
 class RecoverySupervisorTests(unittest.TestCase):
+    def test_watchdog_runs_one_recovery_cycle(self):
+        with patch.object(supervisor, "process_incidents") as process:
+            supervisor.run_supervisor_cycle_with_watchdog()
+        process.assert_called_once_with()
+
+    def test_watchdog_propagates_cycle_errors(self):
+        with patch.object(
+            supervisor, "process_incidents", side_effect=RuntimeError("cycle failed")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "cycle failed"):
+                supervisor.run_supervisor_cycle_with_watchdog()
+
     def test_only_repeated_failure_pauses_become_incidents(self):
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "runtime.sqlite3"
