@@ -67,6 +67,49 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertTrue(kxko.roblox_game_development_requested(messages, []))
         self.assertFalse(kxko.roblox_plugin_repair_requested(messages, []))
 
+    def test_previously_dismissed_rail_builder_report_is_recovered_once(self):
+        message_body = (
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "memory.db")
+            connection.execute(
+                "CREATE TABLE phone_inbox (id TEXT, conversation_id TEXT, message_type TEXT, "
+                "body TEXT, processed_at TEXT, created_at TEXT)"
+            )
+            connection.execute(
+                "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, ?, ?)",
+                ("rail-msg", "conversation", "message", message_body, "already-processed", "2026-12-06"),
+            )
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                try:
+                    yield connection
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            with patch.object(kxko, "database_connection", fake_database_connection), \
+                 patch.object(kxko, "now", return_value="now"):
+                first = kxko.recover_unactivated_replacement_task()
+                second = kxko.recover_unactivated_replacement_task()
+
+            marker = connection.execute(
+                "SELECT value FROM agent_state WHERE key='priority_owner_subtask:rail-msg'"
+            ).fetchone()
+            connection.close()
+
+        self.assertEqual(first[0][0], "rail-msg")
+        self.assertEqual(first[0][3], message_body)
+        self.assertEqual(second, [])
+        self.assertIsNotNone(marker)
+
     def test_direct_rail_builder_repair_is_still_classified_as_plugin_repair(self):
         messages = self.owner_message(
             "Fix the duplicate Rail Builder toolbar button in the installed Roblox Studio plugin."
