@@ -209,6 +209,56 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
     }
 
 
+def relevant_source_context(item: dict[str, Any], limit: int = 18000) -> str:
+    """Collect bounded source excerpts around incident vocabulary; never read env/config files."""
+    haystack = (str(item.get("goal", "")) + " " + str(item.get("reason", "")) + " " +
+                str(item.get("evidence", ""))).lower()
+    tokens = {
+        token for token in re.findall(r"[a-z_]{5,}", haystack)
+        if token not in {"false", "true", "error", "valueerror", "success", "failed",
+                         "failure", "tool", "tools", "arguments", "properties"}
+    }
+    candidates = [
+        ROOT / "kxko.py",
+        ROOT / "roblox_studio_bridge.py",
+        ROOT / "roblox_visual_loop.py",
+        ROOT / "kxko_runtime" / "agent.py",
+        ROOT / "kxko_runtime" / "agent_gateway.py",
+        ROOT / "kxko_recovery_supervisor.py",
+        ROOT / "kxko_repair_engine.py",
+    ]
+    excerpts = []
+    used = 0
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        selected = set()
+        for index, line in enumerate(lines):
+            lowered = line.lower()
+            if any(token in lowered for token in tokens):
+                selected.update(range(max(0, index - 5), min(len(lines), index + 9)))
+        if not selected:
+            continue
+        chunks = []
+        last = -2
+        for index in sorted(selected):
+            if index > last + 1:
+                chunks.append("...")
+            chunks.append(f"{index + 1}: {lines[index]}")
+            last = index
+        block = f"\n--- {path.relative_to(ROOT).as_posix()} ---\n" + "\n".join(chunks)
+        block = redact(block)
+        if used + len(block) > limit:
+            block = block[:max(0, limit - used)]
+        excerpts.append(block)
+        used += len(block)
+        if used >= limit:
+            break
+    return "\n".join(excerpts) if excerpts else "[No matching source excerpts found; do not guess a patch.]"
+
+
 def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_context: str) -> dict[str, Any]:
     """Ask NVIDIA for a minimal unified diff; never accept shell commands."""
     secret = load_agent_secret()
