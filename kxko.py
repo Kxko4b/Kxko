@@ -45,7 +45,8 @@ from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 from kxko_runtime.agent import (
-    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,\n    filter_action_tools_for_task_scope,
+    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
+    filter_action_tools_for_task_scope,
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
 from kxko_runtime.shell_policy import shell_approval_reason, references_retired_v2_path
