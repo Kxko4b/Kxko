@@ -101,6 +101,28 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
 
+    def test_scenery_batch_supports_wedge_roof_geometry(self):
+        arguments = {
+            "name": "Kxko_Scenery",
+            "parent_path": "game.Workspace",
+            "groups": [{
+                "name": "Cottage",
+                "parts": [{
+                    "name": "RoofSlope",
+                    "class_name": "WedgePart",
+                    "properties": {
+                        "Anchored": True, "CanCollide": False,
+                        "Material": "Slate", "Color": "#5A3E2B",
+                        "Position": [0, 8, 0], "Size": [12, 4, 10],
+                    },
+                }],
+            }],
+        }
+        self.assertEqual(validate_scenery_batch_arguments(arguments), 1)
+        arguments["groups"][0]["parts"][0]["properties"]["Shape"] = "Block"
+        with self.assertRaisesRegex(ValueError, "do not support the Shape"):
+            validate_scenery_batch_arguments(arguments)
+
     def test_scenery_batch_rejects_non_workspace_parent_and_unsafe_material(self):
         arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
         invalid_parent = dict(arguments, parent_path="game.ServerScriptService")
