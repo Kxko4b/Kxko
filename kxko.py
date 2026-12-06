@@ -6929,7 +6929,7 @@ def _v2_provider_retry_remaining(runtime_task, current_time=None):
 
 
 def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
-    """Return a high-confidence, no-approval NVIDIA diagnosis for this exact incident."""
+    """Return NVIDIA's diagnosis only after its verified repair reached main."""
     state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
     incident_db = state_dir / "recovery_incidents.sqlite3"
     if not incident_db.exists():
@@ -6938,7 +6938,7 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
         with closing(sqlite3.connect(f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
             rows = con.execute(
                 "SELECT diagnosis_json FROM incidents "
-                "WHERE task_id=? AND reason=? AND status='diagnosed_owner_review_required' "
+                "WHERE task_id=? AND reason=? AND status='verified_main_push_owner_review' "
                 "ORDER BY updated_at DESC LIMIT 5",
                 (str(task_id), str(pause_reason)),
             ).fetchall()
@@ -6947,19 +6947,28 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
     for (raw,) in rows:
         try:
             stored = json.loads(raw or "{}")
-            analysis = stored.get("analysis", {}) if isinstance(stored, dict) else {}
-            if not isinstance(analysis, dict):
+            if not isinstance(stored, dict):
                 continue
-            root_cause = str(analysis.get("root_cause") or "").casefold()
+            analysis = stored.get("analysis", {})
+            repair = stored.get("repair", {})
+            if not isinstance(analysis, dict) or not isinstance(repair, dict):
+                continue
             if (
                 analysis.get("requires_owner_approval") is False
                 and str(analysis.get("confidence") or "").casefold() == "high"
-                and "scenery" in root_cause
-                and "unsupported" in root_cause
                 and isinstance(analysis.get("safe_repair_plan"), list)
-                and analysis.get("safe_repair_plan")
+                and bool(analysis.get("safe_repair_plan"))
+                and repair.get("pushed_to_main") is True
+                and repair.get("force_pushed") is False
             ):
-                return analysis
+                return {
+                    **analysis,
+                    "verified_repair": {
+                        "branch": "main",
+                        "changed_files": repair.get("changed_files", []),
+                        "verification": repair.get("verification"),
+                    },
+                }
         except (TypeError, ValueError):
             continue
     return None
