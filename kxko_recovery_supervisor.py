@@ -528,7 +528,14 @@ def process_incidents() -> None:
         )
         report_supabase_event(
             "incident_detected", "awaiting_nvidia_diagnosis", item=item,
-            details={"turns": item["turns"], "tool_calls": item["tool_calls"]},
+            details={
+                "source": item.get("source", "paused_runtime_task"),
+                "turns": item["turns"],
+                "tool_calls": item["tool_calls"],
+                "authorization_mode": item.get("authorization_mode", "normal"),
+                "authorization_expires_at": item.get("authorization_expires_at"),
+                "evidence": item.get("evidence", "")[:9000],
+            },
         )
         try:
             diagnosis = ask_nvidia(item, logs)
