@@ -118,6 +118,76 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
 
+    def test_scenery_batch_accepts_static_face_decals(self):
+        payload = {
+            "name": "Kxko_Scenery",
+            "parent_path": "game.Workspace",
+            "groups": [{
+                "name": "House01",
+                "parts": [{
+                    "name": "FrontFacade",
+                    "properties": {
+                        "Anchored": True, "CanCollide": True, "Material": "Brick",
+                        "Color": "#B9A58A", "Shape": "Block",
+                        "Position": [10, 5, 0], "Size": [12, 10, 1],
+                    },
+                    "decals": [{"face": "Front", "image_id": "rbxassetid://123456", "transparency": 0}],
+                }],
+            }],
+        }
+        self.assertEqual(validate_scenery_batch_arguments(payload), 1)
+        payload["groups"][0]["parts"][0]["decals"][0]["image_id"] = "https://example.com/house.jpg"
+        with self.assertRaisesRegex(ValueError, "external URLs are not supported"):
+            validate_scenery_batch_arguments(payload)
+
+    def test_tiny_fence_batches_and_origin_placeholder_props_are_rejected(self):
+        fence_parts = []
+        for index in range(8):
+            fence_parts.append({
+                "name": "FieldFencePost_{}".format(index),
+                "properties": {
+                    "Anchored": True, "CanCollide": True, "Material": "Wood",
+                    "Color": "#6B3A2A", "Shape": "Block",
+                    "Position": [index * 2, 0.5, 0], "Size": [0.2, 1, 0.2],
+                },
+            })
+        payload = {"name": "Kxko_Scenery", "parent_path": "game.Workspace",
+                   "groups": [{"name": "VillageDetails144", "parts": fence_parts}]}
+        with self.assertRaisesRegex(ValueError, "tiny fence-only batch"):
+            validate_scenery_batch_arguments(payload)
+
+        payload["groups"] = [{
+            "name": "VillageProps",
+            "parts": [{
+                "name": name,
+                "properties": {
+                    "Anchored": True, "CanCollide": False, "Material": "Wood",
+                    "Color": "#6B513A", "Shape": "Block",
+                    "Position": [0, 0, 0], "Size": [1, 1, 1],
+                },
+            } for name in ("VillageWell", "VillageSign", "VillageBench", "VillageBarrel", "VillageLampPost")],
+        }]
+        with self.assertRaisesRegex(ValueError, "same position"):
+            validate_scenery_batch_arguments(payload)
+
+    def test_reserved_scenery_root_cannot_be_reused_as_a_child_group(self):
+        payload = {
+            "name": "Kxko_Scenery", "parent_path": "game.Workspace",
+            "groups": [{
+                "name": "Kxko_Scenery",
+                "parts": [{
+                    "name": "Wall",
+                    "properties": {
+                        "Anchored": True, "CanCollide": True, "Material": "Brick",
+                        "Color": "#C4A882", "Shape": "Block",
+                        "Position": [0, 5, 0], "Size": [8, 10, 1],
+                    },
+                }],
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "fixed root model"):
+            validate_scenery_batch_arguments(payload)
+
     def test_scenery_batch_fills_fixed_root_for_incomplete_model_payload(self):
         normalized = normalize_scenery_batch_arguments({
             "arguments": {
