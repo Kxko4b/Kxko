@@ -6388,6 +6388,40 @@ For substantial design, modelling, coding or repair work, inspect the existing
 state, form a coherent plan, check constraints, then execute in meaningful
 stages. Use the available model-call time when quality requires it; speed is
 not more important than a correct, polished result.
+
+ROBLOX ENVIRONMENT ART QUALITY:
+When the owner asks for village/environment modelling, treat it as proper
+environment art rather than a quick prop dump. Survey the existing map and
+track alignment, establish scale and safe build footprints, and plan the layout
+before placing geometry. For a three-house brief, build three clearly separated,
+visually distinct houses with coherent yards and paths rather than one dense
+cluster. Each house should be a complete model with a foundation, varied wall
+sections, a shaped roof with ridge/eaves/gables, door and steps, framed windows,
+trim, chimney or other silhouette details, and appropriate exterior materials.
+Aim for roughly 25-60 meaningfully placed parts per house where the design
+needs them; vary proportions and details so the houses do not look copied.
+Place every part at its intended world position; never stack a prop collection
+at the origin. Use up to eight meaningful scenery batches in a task session for
+staged building and refinement, but never resend an identical batch or create
+endless fence-only snippets. The host rejects tiny fence-only batches, root-name
+as child-group mistakes, and groups whose parts all occupy the same position.
+After each successful stage, inspect the resulting Explorer state and continue
+with a different useful modelling step instead of repeating geometry.
+
+For exterior images, prefer Roblox Creator Store assets whose IDs and usage
+permissions have been checked. Use repeating Texture instances for brick/wood
+patterns and Decals for one photo-like image stretched over a single face.
+Roblox Parts cannot load an arbitrary public web URL directly: the image must
+already be a Roblox asset, or the owner must upload it through Studio. Do not
+invent IDs or claim an unuploaded internet image has been applied.
+
+For trains, inspect the actual train model and spawn/controller scripts before
+adding audio. Find a verified Roblox audio asset, attach a spatial 3D Sound to
+the locomotive body or another moving BasePart, and add one server-side sound
+controller. Start a suitable loop when the train spawns, smoothly vary its
+pitch/playback speed and volume with actual train speed or throttle, and fade
+it at standstill. Avoid stacking duplicate sound instances or scripts. Never
+invent SoundIds or use ordinary external audio URLs.
 The phone inbox is polled between model turns. Read every newly injected owner
 message before the next tool call. A dedicated phone_reply tool is available:
 call it FIRST, before any project action, using the exact conversation_id and
@@ -7518,18 +7552,29 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "IMPORTANT scenery_batch contract: operation must be exactly scenery_batch and arguments must be "
             "an object with exactly {name, parent_path, groups}; name must be Kxko_Scenery and parent_path "
             "must be game.Workspace. groups is an array of 1-40 objects, each exactly {name, parts}; each "
-            "part is {name, properties} with optional class_name (Part, WedgePart or CornerWedgePart). "
+            "part is {name, properties} with optional class_name (Part, WedgePart or CornerWedgePart), "
+            "textures and decals. NEVER name a child group Kxko_Scenery; that name is reserved for the root. "
             "NEVER put size/material/position directly on the part. properties must use Roblox PascalCase "
-            "keys and include Anchored:true, CanCollide:boolean, Material (Ground, Grass, LeafyGrass, Wood, "
-            "WoodPlanks, Slate, Brick, Glass, Mud or Sand), Color:#RRGGBB, Position:[x,y,z] and Size:[x,y,z]. "
-            "Part requires Shape (Block, Ball or Cylinder); WedgePart and CornerWedgePart must omit Shape. "
-            "Optional properties are CastShadow:boolean, Orientation:[x,y,z], and MaterialVariant:string. "
-            "For real image textures, add textures:[{face,texture_id,studs_per_tile_u,studs_per_tile_v}] "
-            "to a part; face is Front/Back/Top/Bottom/Left/Right and texture_id must be rbxassetid://<id>. "
-            "Use browser_search to find suitable public Roblox Creator Store texture assets, verify the asset "
-            "page and ID, and prefer Creator Store assets with clear reuse permissions. Ordinary external "
-            "image URLs cannot be assigned directly to Roblox Parts: use a Roblox asset ID or ask the owner "
-            "to upload an image through Studio. Never invent asset IDs or bypass Roblox moderation/permissions. "
+            "keys and include Anchored:true, CanCollide:boolean, a valid Roblox Enum.Material name, "
+            "Color:#RRGGBB, Position:[x,y,z] and Size:[x,y,z]. Part requires Shape (Block, Ball or Cylinder); "
+            "WedgePart and CornerWedgePart must omit Shape. Optional properties are CastShadow:boolean, "
+            "Orientation:[x,y,z], and MaterialVariant:string. Repeating patterns use textures:[{face,texture_id,"
+            "studs_per_tile_u,studs_per_tile_v}]; photo-like, non-repeating facade images use "
+            "decals:[{face,image_id,transparency}]. Both require a numeric rbxassetid://<id> and a valid "
+            "Front/Back/Top/Bottom/Left/Right face. Use browser_search to find suitable public Roblox Creator "
+            "Store assets and verify the asset page, ID and permissions. Arbitrary external image URLs cannot "
+            "be assigned directly: the image must already be a Roblox asset, or the owner must upload it "
+            "through Studio. Never invent IDs or bypass moderation/permissions. Tiny fence-only batches and "
+            "groups with every part at [0,0,0] are rejected. Build coherent features, not renamed 8-part "
+            "fence snippets. Do not use lowercase property names, Enum.Material.* strings, {x,y,z} objects, "
+            "or omit required properties. "
+            "For train audio, Sound is an allowed create_instance class. Parent a 3D Sound to a BasePart or "
+            "Attachment in the train, set SoundId to a verified numeric Roblox audio asset ID, and configure "
+            "Looped, Volume, PlaybackSpeed, RollOffMinDistance and RollOffMaxDistance. Inspect the existing "
+            "train spawn/controller scripts first; add one server-side audio controller that starts the loop "
+            "when the train spawns, smoothly maps train speed or throttle to PlaybackSpeed/Volume, and fades "
+            "at standstill. Search public Roblox Creator Store audio via browser_search and verify permission; "
+            "never guess an audio ID or use an external audio URL. "
             "Do not use lowercase property names, Enum.Material.* strings, {x,y,z} objects, or omit required properties. Example part: "
             "{\"name\":\"TreeTrunk_1\",\"properties\":{\"Anchored\":true,"
             "\"CanCollide\":false,\"Material\":\"Wood\",\"Color\":\"#76502F\","
@@ -7838,26 +7883,42 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if name == "phone_reply":
             conversation_id = str(arguments.get("conversation_id") or "").strip()
             body = redact_sensitive(str(arguments.get("body") or "")).strip()[:4000]
-            message_ids = [
+            message_ids = sorted({
                 str(item)[:100] for item in arguments.get("message_ids", [])
                 if isinstance(item, str) and item.strip()
-            ]
+            })
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
             if not phone_enabled():
                 raise RuntimeError("Phone messaging is disabled; the owner message will remain pending.")
-            reply_id = str(uuid.uuid4())
+            # Make retries for the same inbox IDs idempotent and only acknowledge
+            # the inbox after this exact outbound event has actually been sent.
+            reply_id = (
+                uuid.uuid5(uuid.NAMESPACE_URL, conversation_id + ":" + ",".join(message_ids))
+                if message_ids else uuid.uuid4()
+            )
+            reply_event_id = "message:agent-owner-reply:" + str(reply_id)
             queue_phone_command(
                 "message",
-                {"id": reply_id, "conversation_id": conversation_id,
+                {"id": str(reply_id), "conversation_id": conversation_id,
                  "body": body, "message_type": "message"},
-                event_id="message:agent-owner-reply:" + reply_id,
+                event_id=reply_event_id,
             )
-            flush_phone_outbox(limit=5)
+            flush_phone_outbox(limit=10)
+            with database_connection() as con:
+                sent_row = con.execute(
+                    "SELECT sent_at FROM phone_outbox WHERE id=?",
+                    (reply_event_id,),
+                ).fetchone()
+            if not sent_row or not sent_row[0]:
+                raise RuntimeError(
+                    "The reply is still queued and has not been delivered. "
+                    "The owner inbox message remains pending for retry."
+                )
             if message_ids:
                 mark_phone_messages_processed(message_ids)
-            return {"success": True, "delivered_or_queued": True,
-                    "conversation_id": conversation_id, "message_ids_processed": message_ids}
+            return {"success": True, "delivered": True, "conversation_id": conversation_id,
+                    "message_ids_processed": message_ids}
         if name == "discover_capabilities":
             return capabilities.discover(
                 query=arguments.get("query", ""),
@@ -8538,7 +8599,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
 
     agent = ContinuousToolAgent(
         transport=budgeted_v2_transport,
-        tools=adapter.tools,
+        tools=agent_tools,
         execute_tool=execute_agent_tool,
         checkpoint=save_checkpoint,
         should_stop=STOP_EVENT.is_set,
