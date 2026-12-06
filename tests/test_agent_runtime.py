@@ -1119,6 +1119,62 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertTrue(agent._has_unseen_buffered_owner_messages([]))
 
+    def test_project_actions_are_deferred_until_owner_reply_is_delivered(self):
+        requests = []
+        executed = []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {"message": {"role": "assistant", "tool_calls": [
+                    {"id": "early-step", "type": "function",
+                     "function": {"name": "step", "arguments": "{}"}},
+                ]}}
+            if len(requests) == 2:
+                return {"message": {"role": "assistant", "tool_calls": [
+                    {"id": "reply-first", "type": "function", "function": {
+                        "name": "phone_reply",
+                        "arguments": json.dumps({
+                            "conversation_id": "chat-1",
+                            "message_ids": ["owner-1"],
+                            "body": "Understood. I will prioritise the houses and stop adding fence fragments.",
+                        }),
+                    }},
+                    {"id": "after-reply", "type": "function",
+                     "function": {"name": "step", "arguments": "{}"}},
+                ]}}
+            return {"message": {"role": "assistant", "content": "The owner's correction has been applied."}}
+
+        def execute(name, args):
+            executed.append(name)
+            if name == "phone_reply":
+                return {"success": True, "delivered": True,
+                        "message_ids_processed": args["message_ids"]}
+            return {"success": True}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[
+                ToolSpec("phone_reply", "Reply to owner", {"type": "object"}),
+                ToolSpec("step", "Project action", {"type": "object"}),
+            ],
+            execute_tool=execute,
+        )
+        task = json.dumps({
+            "owner_messages": [{
+                "message_id": "owner-1",
+                "conversation_id": "chat-1",
+                "text": "Stop building fence fragments and prioritise the houses.",
+            }],
+        })
+        result = agent.run(system_prompt="rules", task=task)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, ["phone_reply", "step"])
+        self.assertTrue(any(
+            "owner_reply_required" in str(message.get("content"))
+            for message in result.messages
+        ))
+
     def test_owner_message_received_during_provider_call_defers_its_tool_calls(self):
         requests = []
         executed = []
