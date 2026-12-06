@@ -1222,7 +1222,8 @@ Deno.serve(async (req) => {
     "complex_work,blender_planning,research_summary",
   ).split(",").map((item) => item.trim()).filter(Boolean);
   const allowedTasks = new Set([
-    "complex_work", "decision_eval", "nvidia_dev_test", "problem_escalation", ...configuredTasks,
+    "complex_work", "decision_eval", "agent_tool_decision",
+    "nvidia_dev_test", "problem_escalation", ...configuredTasks,
   ]);
 
   if (!allowedTasks.has(task)) return json(403, { error: "task not allowed" });
