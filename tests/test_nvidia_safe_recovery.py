@@ -39,6 +39,30 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
                 ),
             )
 
+    def test_verified_diagnosis_interrupts_long_recovery_cooldown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_incident(folder, "verified_diagnosis_safe_to_resume", {
+                "confidence": "high",
+                "requires_owner_approval": False,
+                "code_change_required": False,
+                "safe_repair_plan": ["Use a distinct targeted Studio inspection."],
+                "verification_plan": ["Confirm a fresh Studio result."],
+            })
+            with patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                self.assertTrue(kxko._v2_nvidia_verified_recovery_waiting())
+
+    def test_unverified_or_owner_review_incident_does_not_interrupt_cooldown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_incident(folder, "diagnosed_owner_review_required", {
+                "confidence": "high",
+                "requires_owner_approval": True,
+                "code_change_required": False,
+                "safe_repair_plan": ["Wait for owner approval."],
+                "verification_plan": ["Verify after approval."],
+            })
+            with patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                self.assertFalse(kxko._v2_nvidia_verified_recovery_waiting())
+
     def test_accepts_verified_diagnosis_only_handoff(self):
         with tempfile.TemporaryDirectory() as folder:
             self._write_incident(folder, "verified_diagnosis_safe_to_resume", {
