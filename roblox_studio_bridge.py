@@ -49,14 +49,10 @@ ALLOWED_CLASSES = {
     "UIAspectRatioConstraint", "UIScale", "UICorner", "UIStroke", "UIGradient",
 }
 
-SCENERY_MATERIALS = {
-    "Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks",
-    "Slate", "Brick", "Glass", "Mud", "Sand", "Neon",
-}
 SCENERY_SHAPES = {"Block", "Ball", "Cylinder"}
 SCENERY_PROPERTIES = {
     "Anchored", "CanCollide", "CastShadow", "Material", "Color",
-    "Shape", "Position", "Size", "Orientation",
+    "Shape", "Position", "Size", "Orientation", "MaterialVariant",
 }
 
 
@@ -124,9 +120,11 @@ def validate_scenery_batch_arguments(arguments):
         total_parts += len(parts)
         for part in parts:
             if not isinstance(part, dict) or set(part) not in (
-                {"name", "properties"}, {"name", "properties", "class_name"}
+                {"name", "properties"}, {"name", "properties", "class_name"},
+                {"name", "properties", "textures"},
+                {"name", "properties", "class_name", "textures"},
             ):
-                raise ValueError("Each scenery part must contain name, properties and optional class_name.")
+                raise ValueError("Each scenery part must contain name, properties and optional class_name/textures.")
             class_name = part.get("class_name", "Part")
             if class_name not in {"Part", "WedgePart", "CornerWedgePart"}:
                 raise ValueError("Scenery class_name must be Part, WedgePart or CornerWedgePart.")
@@ -145,8 +143,27 @@ def validate_scenery_batch_arguments(arguments):
                 raise ValueError("Scenery part is missing required geometry/material properties.")
             if properties["Anchored"] is not True or not isinstance(properties["CanCollide"], bool):
                 raise ValueError("Scenery parts must be anchored and have an explicit collision setting.")
-            if properties["Material"] not in SCENERY_MATERIALS:
-                raise ValueError("Scenery material is not allowlisted.")
+            material = properties["Material"]
+            if not isinstance(material, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", material):
+                raise ValueError("Scenery material must be a Roblox Enum.Material name.")
+            textures = part.get("textures", [])
+            if not isinstance(textures, list) or len(textures) > 6:
+                raise ValueError("Each scenery part may define up to six face textures.")
+            for texture in textures:
+                if not isinstance(texture, dict) or set(texture) - {"face", "texture_id", "studs_per_tile_u", "studs_per_tile_v", "transparency"}:
+                    raise ValueError("Invalid scenery texture definition.")
+                if texture.get("face") not in {"Front", "Back", "Top", "Bottom", "Left", "Right"}:
+                    raise ValueError("Texture face must be a Roblox NormalId.")
+                texture_id = texture.get("texture_id")
+                if not isinstance(texture_id, str) or not re.fullmatch(r"rbxassetid://[0-9]+", texture_id):
+                    raise ValueError("Texture IDs must use rbxassetid://<numeric asset id>.")
+                for field in ("studs_per_tile_u", "studs_per_tile_v"):
+                    value = texture.get(field, 4)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or not 0.1 <= float(value) <= 128:
+                        raise ValueError("Texture tiling must be between 0.1 and 128 studs.")
+                transparency = texture.get("transparency", 0)
+                if isinstance(transparency, bool) or not isinstance(transparency, (int, float)) or not 0 <= float(transparency) <= 1:
+                    raise ValueError("Texture transparency must be between 0 and 1.")
             if class_name == "Part" and properties["Shape"] not in SCENERY_SHAPES:
                 raise ValueError("Scenery shape is not allowlisted.")
             color = properties["Color"]
