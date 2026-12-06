@@ -53,6 +53,32 @@ class TaskScopeToolFilteringTests(unittest.TestCase):
 
 class ContinuousAgentTests(unittest.TestCase):
 
+    def test_repeated_roblox_observation_reuses_the_successful_result(self):
+        calls = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
+            tools=[tool("roblox_studio")],
+            execute_tool=lambda name, args: calls.append((name, args)) or {
+                "success": True,
+                "tree": {"name": "game", "children": [{"name": "Workspace"}]},
+            },
+        )
+        call = {
+            "id": "explorer-1",
+            "name": "roblox_studio",
+            "arguments": {"operation": "explorer", "root_path": "game"},
+        }
+
+        _, first = agent._execute_one(call)
+        _, second = agent._execute_one({**call, "id": "explorer-2"})
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(first["tree"], second["tree"])
+        self.assertTrue(second["success"])
+        self.assertTrue(second["cached_observation"])
+        self.assertTrue(second["duplicate_suppressed"])
+        self.assertIn("successful result", second["note"])
+
     def test_default_session_has_no_arbitrary_call_turn_or_wall_clock_ceiling(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
