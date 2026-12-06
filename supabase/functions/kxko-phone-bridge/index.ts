@@ -225,6 +225,32 @@ async function notification(b: any) {
   return {};
 }
 
+async function automaticPermissionReason(action: any, actionHash: string): Promise<string | null> {
+  // External interactions always require a separate, exact, one-time decision.
+  // Temporary mode and saved rules never authorize account creation or messages
+  // to real people.
+  if (action?.type === "external_interaction") return null;
+
+  const rules = await rest("GET", "kxko_permission_rules",
+    "?select=id&owner_id=eq." + OWNER_ID +
+    "&action_hash=eq." + encodeURIComponent(actionHash) + "&limit=1");
+  if ((rules ?? []).length) return "always_allowed";
+
+  const now = Date.now();
+  const nowFilter = encodeURIComponent(new Date(now).toISOString());
+  const modes = await rest("GET", "kxko_permission_mode",
+    "?select=allow_until&owner_id=eq." + OWNER_ID +
+    "&allow_until=gt." + nowFilter + "&limit=1");
+  const allowUntil = Date.parse(modes?.[0]?.allow_until || "");
+  const remaining = allowUntil - now;
+  // Treat unexpectedly long/future-dated values as invalid rather than
+  // accidentally turning a temporary window into a permanent permission.
+  if (remaining > 0 && remaining <= 10 * 60 * 60 * 1000 + 60_000) {
+    return "temporary_10h";
+  }
+  return null;
+}
+
 async function permissionRequest(b: any) {
   const hash = text(b.action_hash, 200);
   const action = b.action;
@@ -234,8 +260,10 @@ async function permissionRequest(b: any) {
 
   const summary = text(b.summary, 500) || "Kxko requests one-time permission";
   const reason = text(b.reason, 1000);
+  const automaticReason = await automaticPermissionReason(action, hash);
   const filter = encodeURIComponent(JSON.stringify({ hash }));
-  const nowFilter = encodeURIComponent(new Date().toISOString());
+  const now = new Date();
+  const nowFilter = encodeURIComponent(now.toISOString());
 
   // A one-time approval remains authoritative for this exact action until it
   // expires. Do not create a fresh prompt each time the agent re-plans the same
@@ -247,6 +275,20 @@ async function permissionRequest(b: any) {
 
   const pending = (existing ?? []).find((row: any) => row.status === "pending");
   if (pending) {
+    if (automaticReason) {
+      await rest("PATCH", "kxko_permission_requests",
+        "?owner_id=eq." + OWNER_ID + "&id=eq." + pending.id +
+        "&status=eq.pending&expires_at=gt." + nowFilter,
+        {
+          status: "approved",
+          decided_at: now.toISOString(),
+          action: { action, hash, authorization_mode: automaticReason },
+        }, "return=minimal");
+      console.log("[KXKO_BRIDGE] permission_auto_approved", JSON.stringify({
+        action_hash: hash, mode: automaticReason, request_id: pending.id,
+      }));
+      return { created: false, auto_approved: true, authorization_mode: automaticReason, request_id: pending.id };
+    }
     console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
       action_hash: hash, status: "pending", request_id: pending.id,
     }));
@@ -258,23 +300,53 @@ async function permissionRequest(b: any) {
     const ids = approved.map((row: any) => row.id).filter(isUuid);
     const audits = ids.length
       ? await rest("GET", "kxko_permission_audit",
-          "?select=request_id&owner_id=eq." + OWNER_ID +
+          "?select=request_id,to_status,created_at&owner_id=eq." + OWNER_ID +
           "&actor=eq.kxko&request_id=in.(" + ids.join(",") + ")")
       : [];
-    const consumed = new Set((audits ?? []).map((row: any) => row.request_id));
-    const unclaimed = approved.find((row: any) => !consumed.has(row.id));
-    const existingRequest = unclaimed ?? approved[0];
-    const state = unclaimed ? "already_approved" : "already_consumed";
-    console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
-      action_hash: hash, status: state, request_id: existingRequest.id,
-    }));
-    return { created: false, [state]: true, request_id: existingRequest.id };
+    const historyByRequest = new Map<string, any>();
+    for (const audit of audits ?? []) {
+      const previous = historyByRequest.get(audit.request_id);
+      if (!previous || Date.parse(audit.created_at || "") > Date.parse(previous.created_at || "")) {
+        historyByRequest.set(audit.request_id, audit);
+      }
+    }
+    const unclaimed = approved.find((row: any) => !historyByRequest.has(row.id));
+    if (unclaimed) {
+      console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
+        action_hash: hash, status: "already_approved", request_id: unclaimed.id,
+      }));
+      return { created: false, already_approved: true, request_id: unclaimed.id };
+    }
+    const unfinishedClaim = approved.find((row: any) =>
+      historyByRequest.has(row.id) && historyByRequest.get(row.id).to_status !== "completed");
+    if (unfinishedClaim || !automaticReason) {
+      const existingRequest = unfinishedClaim ?? approved[0];
+      console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
+        action_hash: hash, status: "already_consumed", request_id: existingRequest.id,
+      }));
+      return { created: false, already_consumed: true, request_id: existingRequest.id };
+    }
+    // A previous identical action completed. An active allow rule/window may
+    // authorize a new occurrence, but never replay a request still in flight.
   }
 
+  const approvedNow = Boolean(automaticReason);
   await rest("POST", "kxko_permission_requests", "", {
-    owner_id: OWNER_ID, summary, reason,
-    action: { action, hash },
+    owner_id: OWNER_ID,
+    summary,
+    reason,
+    action: automaticReason ? { action, hash, authorization_mode: automaticReason } : { action, hash },
+    status: approvedNow ? "approved" : "pending",
+    ...(approvedNow ? { decided_at: now.toISOString() } : {}),
   }, "return=minimal");
+
+  if (approvedNow) {
+    console.log("[KXKO_BRIDGE] permission_auto_approved", JSON.stringify({
+      action_hash: hash, mode: automaticReason,
+    }));
+    return { created: true, auto_approved: true, authorization_mode: automaticReason };
+  }
+
   await pushKxkoNotification(
     "Kxko needs your permission",
     (summary + (reason ? "\\n" + reason : "")).slice(0, 500)
