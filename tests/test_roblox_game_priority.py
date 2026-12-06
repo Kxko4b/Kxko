@@ -455,6 +455,26 @@ class RobloxGamePriorityTests(unittest.TestCase):
             )
             connection.close()
 
+    def test_saved_session_recovers_missing_rail_builder_report_without_inbox_history(self):
+        saved_messages = [
+            {"role": "user", "content": "{\\"owner_messages\\":[{\\"text\\":\\"I restarted Studio but the Rail Builder plugin wasn't showing anymore.\\"}]}"},
+        ]
+        self.assertTrue(kxko.rail_builder_repair_evident_in_saved_session(saved_messages))
+
+    def test_saved_wrong_updater_loop_recovers_rail_builder_subtask(self):
+        saved_messages = [
+            {"role": "assistant", "content": "Calling update_roblox_studio_plugin."},
+            {"role": "tool", "content": "The Rail Builder plugin is now installed and active in Roblox Studio. The previous conflicting Track-Builder plugin has been removed."},
+        ]
+        self.assertTrue(kxko.rail_builder_repair_evident_in_saved_session(saved_messages))
+
+    def test_saved_session_without_rail_builder_evidence_does_not_trigger_repair(self):
+        saved_messages = [
+            {"role": "assistant", "content": "Continue modelling the existing Place1 game."},
+            {"role": "tool", "content": "Roblox Studio bridge is connected."},
+        ]
+        self.assertFalse(kxko.rail_builder_repair_evident_in_saved_session(saved_messages))
+
     def test_recent_history_restores_rail_builder_subtask_after_inbox_ack(self):
         state = kxko.rail_builder_plugin_issue_from_message_history([
             "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
