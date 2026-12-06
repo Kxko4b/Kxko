@@ -8040,6 +8040,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             return True
         if (
+            owner_task_messages
+            and pause_reason in {
+                "repeated_identical_tool_failure",
+                "repeated_identical_invalid_tool_call",
+                "repeated_invalid_tool_call",
+            }
+        ):
+            # A new, unprocessed owner instruction is an explicit request to
+            # intervene in the paused task. Do not leave the task permanently
+            # inert behind the one-shot owner-review marker: discard only the
+            # failed model transcript, preserve the task/checkpoint metadata,
+            # and let the fresh instruction drive a new session. Normal tool
+            # approvals and safety guards remain in force.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            recovery_state.pop("owner_review_hold_reported", None)
+            recovery_state["owner_resumed_after_fresh_instruction"] = True
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: fresh owner instruction received; discarded the failed model transcript and resumed the paused task.",
+                "| task=" + runtime_task_id,
+                "| previous_reason=" + pause_reason,
+            )
+        elif (
             rail_builder_plugin_issue
             and pause_reason in {
                 "repeated_identical_tool_failure",
