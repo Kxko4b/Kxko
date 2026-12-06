@@ -106,6 +106,10 @@ class ContinuousToolAgent:
         # Suppress duplicate diary writes and cache identical read-only Roblox
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
+        # The Studio plugin updater only installs/updates KxkoBridge. It is
+        # not a general Roblox plugin manager, and repeating it cannot repair
+        # unrelated plugins or advance a game-development task.
+        self._roblox_bridge_update_result: Any | None = None
         # Cache successful read-only Roblox observations so repeated model
         # requests receive the actual prior data instead of a synthetic failure.
         self._observation_results: dict[str, Any] = {}
@@ -546,6 +550,22 @@ class ContinuousToolAgent:
                         "a different diagnostic or a concrete development action."
                     )
                 return call, cached_observation
+        # update_roblox_studio_plugin updates KxkoBridge only. Permit one
+        # successful update per agent run; return the recorded result for any
+        # subsequent identical request instead of repeatedly restarting Studio
+        # or presenting the bridge updater as progress on another plugin.
+        if name == "update_roblox_studio_plugin" and self._roblox_bridge_update_result is not None:
+            cached_update = self._roblox_bridge_update_result
+            if isinstance(cached_update, Mapping):
+                cached_update = dict(cached_update)
+                cached_update["duplicate_suppressed"] = True
+                cached_update["note"] = (
+                    "KxkoBridge updater already completed in this task session. "
+                    "Do not call it again. It does not install or verify Rail Builder. "
+                    "Continue with the actual task's relevant inspection/action."
+                )
+            return call, cached_update
+
         # Diary writes are idempotent and may reuse their exact prior result.
         cacheable = name == "diary"
         if cacheable:
@@ -587,6 +607,8 @@ class ContinuousToolAgent:
         except Exception:
             failed = self._is_failure(result)
         if not failed:
+            if name == "update_roblox_studio_plugin":
+                self._roblox_bridge_update_result = result
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
             if observation and isinstance(result, Mapping) and result.get("success") is not False:
