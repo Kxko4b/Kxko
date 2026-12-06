@@ -988,6 +988,8 @@ def main() -> int:
                         help="Allow safe source/documentation changes to be committed and pushed")
     parser.add_argument("--manage-agent", action="store_true",
                         help="Launch Kxko and restart it after successfully pulling GitHub updates")
+    parser.add_argument("--start-paused", action="store_true",
+                        help="Start the manager and recovery supervisor without resuming the primary agent")
     parser.add_argument("--interval", type=int, default=INTERVAL_SECONDS,
                         help="Polling interval in seconds (default: 60)")
     args = parser.parse_args()
@@ -1066,8 +1068,9 @@ def main() -> int:
     if args.manage_agent:
         ensure_recovery_supervisor()
     log_offsets: dict[str, int] = {}
-    mode, paused = "full", False
-    last_action, sync_label = "manager started", "waiting for first check"
+    mode, paused = "full", bool(args.start_paused)
+    last_action = "manager started paused" if paused else "manager started"
+    sync_label = "waiting for first check"
     try:
         while True:
             agent, mode, paused, last_action = handle_desktop_command(agent, mode, paused)
@@ -1108,24 +1111,28 @@ def main() -> int:
                             "the recovery supervisor without resuming the primary agent."
                         )
                         ensure_recovery_supervisor()
-                    if updated and not paused:
+                    if updated:
                         if agent is not None:
                             stop_agent(agent)
                             agent = None
                         stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
                         recovery_supervisor = None
-                        logging.info("GitHub update pulled; restarting the sync manager.")
-                        # os.execv is unreliable on Windows and can fail with
-                        # OSError(12, "Not enough space") even when disk space is
-                        # available. Start a replacement interpreter explicitly,
-                        # then let this process exit through its normal cleanup.
-                        # Release the mutex first so the child can acquire it.
+                        logging.info(
+                            "GitHub update pulled; restarting the sync manager%s.",
+                            " while preserving the paused primary agent" if paused else "",
+                        )
+                        # Restart the manager itself so updates to its watchdog
+                        # and lifecycle code take effect. Preserve pause explicitly:
+                        # the new manager starts the recovery supervisor but must
+                        # not launch/resume the primary agent.
                         release_single_instance()
                         restart_command = [
                             sys.executable,
                             str(ROOT / "sync_service.py"),
                             *sys.argv[1:],
                         ]
+                        if paused and "--start-paused" not in restart_command:
+                            restart_command.append("--start-paused")
                         subprocess.Popen(
                             restart_command,
                             cwd=str(ROOT),
