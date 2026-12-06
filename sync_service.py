@@ -32,6 +32,7 @@ STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 BACKUP_DIR = STATE_DIR / "backups"
 LOG_FILE = STATE_DIR / "sync_service.log"
 AGENT_LOG_FILE = STATE_DIR / "kxko_console.log"
+SUPERVISOR_LOG_FILE = STATE_DIR / "recovery_supervisor.log"
 MAX_LOG_FILE_BYTES = 5 * 1024 * 1024
 CONTROL_FILE = STATE_DIR / "desktop_command.json"
 STATUS_FILE = STATE_DIR / "desktop_status.json"
@@ -790,6 +791,45 @@ def handle_desktop_command(agent, mode, paused):
     return agent, mode, paused, "ignored command"
 
 
+def start_recovery_supervisor() -> subprocess.Popen:
+    """Launch the independent read-only NVIDIA incident monitor."""
+    command = [sys.executable, str(ROOT / "kxko_recovery_supervisor.py")]
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    log_handle = open(SUPERVISOR_LOG_FILE, "a", encoding="utf-8", buffering=1)
+    child_env = os.environ.copy()
+    child_env["PYTHONUNBUFFERED"] = "1"
+    process = subprocess.Popen(
+        command, cwd=ROOT, creationflags=flags, env=child_env,
+        stdout=log_handle, stderr=subprocess.STDOUT,
+    )
+    process._kxko_log_handle = log_handle
+    logging.info("Started independent NVIDIA recovery supervisor (PID %s).", process.pid)
+    return process
+
+
+def stop_managed_process(process: subprocess.Popen | None, label: str) -> None:
+    if process is None:
+        return
+    if process.poll() is None:
+        logging.info("Stopping %s (PID %s).", label, process.pid)
+        try:
+            if os.name == "nt":
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                process.send_signal(signal.SIGINT)
+            process.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+    handle = getattr(process, "_kxko_log_handle", None)
+    if handle:
+        handle.close()
+
+
 def start_agent(mode: str = "full") -> subprocess.Popen:
     """Start Kxko and persist its stdout/stderr for remote diagnostics."""
     _rotate_agent_log()
@@ -915,9 +955,12 @@ def main() -> int:
     # Sync every configured repository before starting Kxko so the first workspace
     # listing already contains the connected owner repositories.
     agent = None
+    recovery_supervisor = None
     bridge = PhoneBridge()
     logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
     logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
+    if args.manage_agent:
+        recovery_supervisor = start_recovery_supervisor()
     log_offsets: dict[str, int] = {}
     mode, paused = "full", False
     last_action, sync_label = "manager started", "waiting for first check"
@@ -949,10 +992,17 @@ def main() -> int:
                 forward_console_logs(bridge, log_offsets)
             try:
                 if args.manage_agent:
+                    if recovery_supervisor is None or recovery_supervisor.poll() is not None:
+                        if recovery_supervisor is not None:
+                            logging.error("NVIDIA recovery supervisor exited (exit code %s); restarting.", recovery_supervisor.poll())
+                            stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
+                        recovery_supervisor = start_recovery_supervisor()
                     if updated and not paused:
                         if agent is not None:
                             stop_agent(agent)
                             agent = None
+                        stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
+                        recovery_supervisor = None
                         logging.info("GitHub update pulled; restarting the sync manager in-place.")
                         # Replace this process rather than spawning a second manager.
                         os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
@@ -973,6 +1023,11 @@ def main() -> int:
                 time.sleep(1)
                 agent, mode, paused, cmd_action = handle_desktop_command(agent, mode, paused)
                 if cmd_action != "none": last_action = cmd_action
+                if args.manage_agent and (recovery_supervisor is None or recovery_supervisor.poll() is not None):
+                    if recovery_supervisor is not None:
+                        logging.error("NVIDIA recovery supervisor exited (exit code %s); restarting.", recovery_supervisor.poll())
+                        stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
+                    recovery_supervisor = start_recovery_supervisor()
                 if args.manage_agent and not paused and managed_agent_needs_start(agent):
                     if agent is not None:
                         logging.error("Managed Kxko exited unexpectedly (exit code %s). Last output is in %s.", agent.poll(), AGENT_LOG_FILE)
@@ -985,6 +1040,7 @@ def main() -> int:
     finally:
         if agent is not None and agent.poll() is None:
             stop_agent(agent)
+        stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
         release_single_instance()
     return 0
 
