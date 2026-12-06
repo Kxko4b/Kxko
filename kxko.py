@@ -7385,9 +7385,19 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
     if restricted is not None:
         return restricted
 
-    common_gate = (
+    strict_gate = (
         analysis.get("requires_owner_approval") is False
         and str(analysis.get("confidence") or "").casefold() == "high"
+    )
+    approved_repair_gate = (
+        incident.get("status") == "verified_main_push_owner_review"
+        and stored.get("owner_approval_active") is True
+        and isinstance(analysis.get("confidence_score"), (int, float))
+        and not isinstance(analysis.get("confidence_score"), bool)
+        and 25 <= analysis.get("confidence_score") <= 100
+    )
+    common_gate = (
+        (strict_gate or approved_repair_gate)
         and isinstance(analysis.get("safe_repair_plan"), list)
         and bool(analysis.get("safe_repair_plan"))
         and bool(analysis.get("verification_plan"))
