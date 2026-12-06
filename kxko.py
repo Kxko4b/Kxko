@@ -1521,6 +1521,12 @@ def run_approved_phone_action(permissions, budget):
             print("KXKO V2 APPROVAL RESUME FAILED:", redact_sensitive(str(resume_error))[:500])
         record_phone_activity(action, result, outcome)
         remember("result", result)
+        # Mark the approval completed only after the action result has been
+        # captured and attached to its original agent conversation.
+        try:
+            PHONE.request("ack_permissions", ids=[request_id])
+        except (PhoneBridgeError, TypeError, ValueError, OSError) as ack_error:
+            print("APPROVED ACTION ACK FAILED:", redact_sensitive(str(ack_error))[:300])
         if outcome == "failed":
             queue_phone_notification(
                 "problem", "Kxko could not complete an approved action.",

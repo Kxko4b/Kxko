@@ -82,19 +82,36 @@ async function pushKxkoNotification(title: string, body: string) {
 }
 
 async function poll() {
-  const claimed = await rest("GET", "kxko_permission_audit",
-    "?select=request_id&owner_id=eq." + OWNER_ID + "&actor=eq.kxko");
-  const claimedIds = new Set((claimed ?? []).map((r: any) => r.request_id));
+  const audits = await rest("GET", "kxko_permission_audit",
+    "?select=request_id,to_status,created_at&owner_id=eq." + OWNER_ID + "&actor=eq.kxko");
 
   const messages = await rest("GET", "kxko_messages",
     "?select=id,conversation_id,message_type,body&owner_id=eq." + OWNER_ID +
     "&sender=eq.user&status=eq.sent&order=created_at.asc&limit=30");
 
-  const nowFilter = encodeURIComponent(new Date().toISOString());
+  const now = Date.now();
+  const nowFilter = encodeURIComponent(new Date(now).toISOString());
   const permissions = await rest("GET", "kxko_permission_requests",
     "?select=id,action,decided_at,status&owner_id=eq." + OWNER_ID +
     "&status=eq.approved&expires_at=gt." + nowFilter +
     "&order=decided_at.asc&limit=30");
+
+  const auditRows = audits ?? [];
+  const visiblePermissions = (permissions ?? []).filter((p: any) => {
+    const history = auditRows.filter((a: any) => a.request_id === p.id);
+    if (!history.length) return true;
+    if (history.some((a: any) => a.to_status === "completed")) return false;
+
+    const actionType = p.action?.action?.type;
+    const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionType);
+    if (!retrySafe) return true;
+
+    // Legacy claims used to be permanent. Only retry a read-only operation
+    // after its claim has gone stale; never replay a write or interaction.
+    const latest = history.reduce((a: any, b: any) =>
+      Date.parse(a.created_at || "") > Date.parse(b.created_at || "") ? a : b);
+    return now - Date.parse(latest.created_at || "") >= 120_000;
+  });
 
   return {
     messages: (messages ?? []).map((m: any) => ({
@@ -103,7 +120,7 @@ async function poll() {
       type: m.message_type,
       text: m.body,
     })),
-    permissions: (permissions ?? []).filter((p: any) => !claimedIds.has(p.id)),
+    permissions: visiblePermissions,
   };
 }
 
@@ -123,7 +140,7 @@ async function auditPermission(requestId: string, actor: string) {
   if (!row) return { error: "permission request not found" };
   await rest("POST", "kxko_permission_audit", "", {
     owner_id: OWNER_ID, request_id: requestId,
-    from_status: row.status, to_status: row.status, actor,
+    from_status: row.status, to_status: actor === "kxko" ? "completed" : row.status, actor,
   }, "return=minimal");
   return { status: row.status };
 }
@@ -267,9 +284,10 @@ async function permissionStatus(b: any) {
   if (!hash) return { error: "action_hash is required" };
 
   const filter = encodeURIComponent(JSON.stringify({ hash }));
-  const nowFilter = encodeURIComponent(new Date().toISOString());
+  const now = Date.now();
+  const nowFilter = encodeURIComponent(new Date(now).toISOString());
   const rows = await rest("GET", "kxko_permission_requests",
-    "?select=id,status&owner_id=eq." + OWNER_ID +
+    "?select=id,status,action&owner_id=eq." + OWNER_ID +
     "&status=in.(pending,approved,rejected)&expires_at=gt." + nowFilter +
     "&action=cs." + filter + "&order=requested_at.desc&limit=20");
 
@@ -284,12 +302,30 @@ async function permissionStatus(b: any) {
     const ids = approved.map((row: any) => row.id).filter(isUuid);
     const audits = ids.length
       ? await rest("GET", "kxko_permission_audit",
-          "?select=request_id&owner_id=eq." + OWNER_ID +
+          "?select=request_id,to_status,created_at&owner_id=eq." + OWNER_ID +
           "&actor=eq.kxko&request_id=in.(" + ids.join(",") + ")")
       : [];
-    const consumed = new Set((audits ?? []).map((row: any) => row.request_id));
-    const unclaimed = approved.find((row: any) => !consumed.has(row.id));
+    const auditRows = audits ?? [];
+    const unclaimed = approved.find((row: any) =>
+      !auditRows.some((a: any) => a.request_id === row.id));
     if (unclaimed) return { status: "approved", request_id: unclaimed.id };
+
+    const latestClaim = approved.map((row: any) => {
+      const history = auditRows.filter((a: any) => a.request_id === row.id);
+      const latest = history.reduce((a: any, b: any) =>
+        Date.parse(a.created_at || "") > Date.parse(b.created_at || "") ? a : b, null);
+      return { row, latest };
+    }).find((item: any) => item.latest && item.latest.to_status !== "completed");
+
+    if (latestClaim) {
+      const actionType = latestClaim.row.action?.action?.type;
+      const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionType);
+      const age = now - Date.parse(latestClaim.latest.created_at || "");
+      if (retrySafe && age >= 120_000) {
+        return { status: "approved", request_id: latestClaim.row.id };
+      }
+      return { status: "approved", request_id: latestClaim.row.id };
+    }
     return { status: "consumed", request_id: approved[0].id };
   }
 
@@ -302,19 +338,26 @@ async function claimPermission(requestId: string) {
     "&status=eq.approved&expires_at=gt." + encodeURIComponent(new Date().toISOString()) + "&limit=1");
   const row = rows?.[0];
   if (!row) return { claimed: false };
-  const audits = await rest("GET", "kxko_permission_audit",
-    "?select=id&owner_id=eq." + OWNER_ID + "&request_id=eq." + requestId +
-    "&actor=eq.kxko&limit=1");
-  if (audits?.length) return { claimed: false };
   const actionData = row.action;
   if (!actionData || typeof actionData !== "object" || Array.isArray(actionData) ||
       !actionData.action || typeof actionData.action !== "object" ||
       typeof actionData.hash !== "string") {
     return { claimed: false, error: "stored permission action has an invalid shape" };
   }
+  const audits = await rest("GET", "kxko_permission_audit",
+    "?select=id,to_status,created_at&owner_id=eq." + OWNER_ID + "&request_id=eq." + requestId +
+    "&actor=eq.kxko&order=created_at.desc&limit=20");
+  const history = audits ?? [];
+  if (history.some((a: any) => a.to_status === "completed")) return { claimed: false };
+  if (history.length) {
+    const latest = history[0];
+    const age = Date.now() - Date.parse(latest.created_at || "");
+    const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionData.action.type);
+    if (!retrySafe || age < 120_000) return { claimed: false };
+  }
   await rest("POST", "kxko_permission_audit", "", {
     owner_id: OWNER_ID, request_id: requestId,
-    from_status: "approved", to_status: "approved", actor: "kxko",
+    from_status: "approved", to_status: "claimed", actor: "kxko",
   }, "return=minimal");
   return { claimed: true, action: actionData.action, action_hash: actionData.hash };
 }
