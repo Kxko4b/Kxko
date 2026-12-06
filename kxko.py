@@ -1008,7 +1008,36 @@ def recover_unactivated_replacement_task():
         ).fetchall()
     for row in rows:
         candidate = [row]
-        if owner_message_requires_action(candidate) and owner_task_replaces_active_work(candidate):
+        rail_builder_subtask = rail_builder_plugin_visibility_issue(candidate)
+        if not owner_message_requires_action(candidate):
+            continue
+
+        # Older builds classified a declarative "Rail Builder isn't showing"
+        # report as small talk and marked it processed after a generic reply.
+        # Recover that exact message once so the new task router can act on it.
+        if rail_builder_subtask:
+            state_key = "priority_owner_subtask:" + str(row[0])
+            with database_connection() as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                exists = con.execute(
+                    "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
+                ).fetchone()
+                if not exists:
+                    con.execute(
+                        "INSERT INTO agent_state(key,value) VALUES(?,?)",
+                        (state_key, json.dumps({
+                            "status": "recovered",
+                            "created_at": now(),
+                            "reason": "rail_builder_plugin_visibility_report",
+                        }, ensure_ascii=False)),
+                    )
+            if not exists:
+                return candidate
+            continue
+
+        if owner_task_replaces_active_work(candidate):
             state_key = "replacement_owner_task:" + str(row[0])
             with database_connection() as con:
                 con.execute(
