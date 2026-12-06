@@ -76,6 +76,25 @@ print('different')
         with self.assertRaises(ValueError):
             kxko.deduplicate_rail_builder_plugin_xml(xml)
 
+    def test_visibility_report_under_active_game_goal_enters_plugin_repair(self):
+        message = [(
+            "message-id",
+            "conversation",
+            "message",
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore.",
+        )]
+        active_game_goal = [
+            (21, "Roblox game development in existing Place1", "active")
+        ]
+        with patch.object(kxko, "database_connection", memory_agent_state):
+            decision = kxko.owner_task_model_failure_fallback(
+                message, active_game_goal, {}
+            )
+
+        self.assertEqual(decision["goal"], "Inspect the installed Roblox Studio plugin")
+        self.assertEqual(decision["action"]["type"], "list_external_files")
+        self.assertEqual(decision["action"]["path"], "%LOCALAPPDATA%\\Roblox")
+
     def test_model_failure_requests_filename_only_listing(self):
         with patch.object(kxko, "database_connection", memory_agent_state):
             decision = kxko.owner_task_model_failure_fallback([], self.goals)
