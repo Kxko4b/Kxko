@@ -162,8 +162,6 @@ def validate_scenery_batch_arguments(arguments):
             material = properties["Material"]
             if not isinstance(material, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", material):
                 raise ValueError("Scenery material must be a Roblox Enum.Material name.")
-            position_values = properties["Position"]
-            distinct_positions.add(tuple(round(float(value), 3) for value in position_values))
             textures = part.get("textures", [])
             if not isinstance(textures, list) or len(textures) > 6:
                 raise ValueError("Each scenery part may define up to six repeating face textures.")
@@ -215,6 +213,7 @@ def validate_scenery_batch_arguments(arguments):
                         raise ValueError(field + " value is outside the scenery bounds.")
                     if positive and (float(value) <= 0 or float(value) > 250):
                         raise ValueError("Scenery part sizes must be positive and no larger than 250 studs.")
+            distinct_positions.add(tuple(round(float(value), 3) for value in properties["Position"]))
             orientation = properties.get("Orientation", [0, 0, 0])
             if not isinstance(orientation, list) or len(orientation) != 3 or any(
                 isinstance(value, bool) or not isinstance(value, (int, float))
