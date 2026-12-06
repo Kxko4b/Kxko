@@ -272,6 +272,66 @@ class ToolGatewayClientTests(unittest.TestCase):
                     [{"type": "function", "function": {"name": "roblox_studio"}}],
                 )
 
+    def test_ollama_fallback_converts_tool_arguments_to_objects_and_drops_truncated_calls(self):
+        messages = [
+            {"role": "user", "content": "Continue the Studio task."},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_valid",
+                        "type": "function",
+                        "function": {
+                            "name": "roblox_studio",
+                            "arguments": "{\\"operation\\":\\"status\\",\\"arguments\\":{}}",
+                        },
+                    },
+                    {
+                        "id": "call_broken",
+                        "type": "function",
+                        "function": {
+                            "name": "roblox_studio",
+                            "arguments": "{\\"operation\\":\\"edit\\",",
+                        },
+                    },
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_valid", "content": "{\\"ok\\":true}"},
+            {"role": "tool", "tool_call_id": "call_broken", "content": "bad result"},
+        ]
+        response = {"model": "qwen3:1.7b", "message": {"role": "assistant", "content": "Continue."}}
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "roblox_studio",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid",
+                agent_secret="secret",
+                local_url="http://ollama.invalid",
+                local_model="qwen3:1.7b",
+            )
+            result = client._local_ollama_decision(messages, [tool])
+
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        self.assertIsInstance(
+            sent["messages"][1]["tool_calls"][0]["function"]["arguments"], dict
+        )
+        self.assertEqual(
+            sent["messages"][1]["tool_calls"][0]["function"]["arguments"],
+            {"operation": "status", "arguments": {}},
+        )
+        self.assertEqual(len(sent["messages"][1]["tool_calls"]), 1)
+        self.assertEqual(len([m for m in sent["messages"] if m.get("role") == "tool"]), 1)
+        self.assertEqual(result["provider"], "ollama_local")
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
