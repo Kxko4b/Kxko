@@ -2079,13 +2079,52 @@ def roblox_action_evaluation(action, result):
             "usefulness": "high",
             "next_direction": "Inspect Output and run a playtest to verify the script change.",
         }
-    if operation in {"output", "playtest"}:
+    if operation == "playtest":
+        try:
+            error_count = int(payload.get("errors", 0) or 0)
+        except (TypeError, ValueError):
+            error_count = 0
+        try:
+            warning_count = int(payload.get("warnings", 0) or 0)
+        except (TypeError, ValueError):
+            warning_count = 0
+        if error_count:
+            return {
+                "assessment": (
+                    "The playtest operation returned, but Studio reported "
+                    + str(error_count) + " error(s) and "
+                    + str(warning_count) + " warning(s); the test is not verified as passing."
+                ),
+                "usefulness": "low",
+                "next_direction": (
+                    "Inspect the returned entries and identify the exact error-severity messages. "
+                    "Ignore third-party plugin HttpService warnings unless the owner asks for plugin repair. "
+                    "Fix only a confirmed Place1 game error, then run one new playtest to verify."
+                ),
+            }
+        if payload.get("is_playing") is False:
+            return {
+                "assessment": (
+                    "Studio returned the playtest diagnostics, but is_playing is false; "
+                    "this result does not prove that a live playtest is currently running."
+                ),
+                "usefulness": "medium",
+                "next_direction": (
+                    "Check the exact playtest operation response and Studio state before claiming the game "
+                    "was tested. Start or resume a playtest only through the supported Roblox Studio action."
+                ),
+            }
         return {
-            "assessment": "The Roblox Studio " + operation + " operation completed successfully.",
+            "assessment": "The Roblox Studio playtest returned with no reported errors.",
+            "usefulness": "medium",
+            "next_direction": "Continue with the next concrete game-development improvement.",
+        }
+    if operation == "output":
+        return {
+            "assessment": "Studio Output was retrieved successfully.",
             "usefulness": "medium",
             "next_direction": (
-                "Use the returned diagnostics to fix any remaining issue, or continue with the next "
-                "concrete game-development improvement."
+                "Inspect only game-related error entries; ignore unrelated third-party plugin warnings."
             ),
         }
     return {
