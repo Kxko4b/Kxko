@@ -59,11 +59,17 @@ def _run(args: list[str], cwd: Path, timeout: int = 120) -> str:
 
 def _configure_git_identity(repo: Path) -> None:
     """Ensure isolated repair clones can create commits even without global Git identity."""
-    configured_name = _run(["git", "config", "--get", "user.name"], repo, 10).strip()
-    configured_email = _run(["git", "config", "--get", "user.email"], repo, 10).strip()
-    if not configured_name:
+    def configured(key: str) -> str:
+        result = subprocess.run(
+            ["git", "config", "--get", key], cwd=repo,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    if not configured("user.name"):
         _run(["git", "config", "user.name", "Kxko Recovery Supervisor"], repo, 10)
-    if not configured_email:
+    if not configured("user.email"):
         _run(["git", "config", "user.email", "kxko-recovery@users.noreply.github.com"], repo, 10)
 
 
