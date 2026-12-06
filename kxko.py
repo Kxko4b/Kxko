@@ -7771,6 +7771,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" in saved_system_prompt
     )
 
+    # When the owner's message has already been acknowledged,
+    # _v2_build_task_payload normally leaves recent_phone_conversation empty.
+    # Reload the durable phone transcript for this task's conversation ID
+    # (the current task ID is also the phone conversation ID) so the pending
+    # subtask can be reconstructed after the inbox row is marked processed.
+    if not context.get("recent_phone_conversation") and runtime_task_id:
+        try:
+            context["recent_phone_conversation"] = recent_phone_conversation(
+                runtime_task_id, limit=16
+            )
+        except Exception as error:
+            print(
+                "RAIL BUILDER HISTORY RECOVERY: unable to read recent owner conversation:",
+                redact_sensitive(str(error))[:240],
+            )
+
     # The saved tool-use transcript may omit the system message, so recover
     # the subtask from recent owner chat as well. A later explicit cancellation
     # clears the state; an unrelated follow-up leaves it unchanged.
@@ -7778,7 +7794,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         str(entry.get("text") or "")
         for entry in context.get("recent_phone_conversation", [])
         if isinstance(entry, dict)
-        and str(entry.get("speaker", "")).casefold() == "user"
+        and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
     ]
     if not recent_owner_bodies:
         for saved_message in saved_agent_messages:
@@ -7799,7 +7815,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     str(entry.get("text") or "")
                     for entry in saved_context.get("recent_phone_conversation", [])
                     if isinstance(entry, dict)
-                    and str(entry.get("speaker", "")).casefold() == "user"
+                    and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
                 )
     recent_history_issue_state = rail_builder_plugin_issue_from_message_history(
         recent_owner_bodies
