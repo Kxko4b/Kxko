@@ -989,6 +989,32 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertFalse(duplicate["success"])
         self.assertEqual(duplicate["error_type"], "duplicate_scenery_batch")
 
+    def test_scenery_batch_guard_detects_stringified_nested_operation(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
+            execute_tool=lambda name, args: executed.append(dict(args)) or {"success": True},
+            max_scenery_batches=1,
+        )
+        first = agent._execute_one({
+            "id": "wrapped-1", "name": "roblox_studio",
+            "arguments": {"arguments": json.dumps({
+                "operation": "scenery_batch",
+                "groups": [{"name": "House01", "parts": []}],
+            })},
+        })[1]
+        blocked = agent._execute_one({
+            "id": "wrapped-2", "name": "roblox_studio",
+            "arguments": {"arguments": json.dumps({
+                "operation": "scenery_batch",
+                "groups": [{"name": "House02", "parts": []}],
+            })},
+        })[1]
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(first["success"])
+        self.assertEqual(blocked["error_type"], "scenery_batch_limit")
+
     def test_resumed_task_restores_scenery_batch_budget(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
