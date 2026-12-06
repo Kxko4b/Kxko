@@ -170,6 +170,58 @@ class SupabaseToolTransport:
             marker in text for marker in online_intent
         )
 
+    @staticmethod
+    def _ollama_compatible_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert OpenAI-style tool-call history into Ollama's object arguments format."""
+        try:
+            copied = json.loads(json.dumps(messages, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            copied = [dict(item) for item in messages if isinstance(item, dict)]
+
+        cleaned: list[dict[str, Any]] = []
+        valid_call_ids: set[str] = set()
+        for item in copied:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            if role == "assistant" and isinstance(item.get("tool_calls"), list):
+                valid_calls = []
+                for call in item["tool_calls"]:
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get("function")
+                    if not isinstance(function, dict):
+                        continue
+                    arguments = function.get("arguments", {})
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except (TypeError, ValueError):
+                            # A truncated historical call must not poison the
+                            # emergency local request; its orphan tool result is
+                            # removed below as well.
+                            continue
+                    if not isinstance(arguments, dict):
+                        continue
+                    call["function"]["arguments"] = arguments
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and call_id:
+                        valid_call_ids.add(call_id)
+                    valid_calls.append(call)
+                item["tool_calls"] = valid_calls
+                if not valid_calls:
+                    item.pop("tool_calls", None)
+                    if item.get("content") is None:
+                        item["content"] = (
+                            "[A malformed earlier tool call was omitted during local fallback.]"
+                        )
+            elif role == "tool":
+                call_id = item.get("tool_call_id")
+                if call_id and call_id not in valid_call_ids:
+                    continue
+            cleaned.append(item)
+        return cleaned
+
     def _local_ollama_decision(
         self,
         messages: list[dict[str, Any]],
@@ -196,7 +248,7 @@ class SupabaseToolTransport:
             )
         payload = {
             "model": self.local_model,
-            "messages": messages,
+            "messages": self._ollama_compatible_messages(messages),
             "tools": local_tools,
             "stream": False,
             "keep_alive": "10m",
