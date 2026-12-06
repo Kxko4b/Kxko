@@ -2698,20 +2698,20 @@ def roblox_plugin_repair_explicitly_paused(messages):
     # Only treat an imperative aimed at the repair task as a cancellation.
     # Substring checks for "stop" incorrectly classified "the plugin stopped
     # showing" as an instruction to stop the repair.
-    repair_targets = r"(?:rail[\\s-]*builder|plugin repair|plugin work|plugin task)"
+    repair_targets = r"(?:rail[\s-]*builder|plugin repair|plugin work|plugin task)"
     action_before_target = re.search(
-        r"\\b(?:stop|pause|cancel|hold off on|put on hold)\\b"
-        r".{0,80}\\b" + repair_targets + r"\\b",
+        r"\b(?:stop|pause|cancel|hold off on|put on hold)\b"
+        r".{0,80}\b" + repair_targets + r"\b",
         latest_text,
     )
     action_after_target = re.search(
-        r"\\b" + repair_targets
-        + r"\\b.{0,80}\\b(?:stop working on|pause|cancel|put on hold)\\b",
+        r"\b" + repair_targets
+        + r"\b.{0,80}\b(?:stop working on|pause|cancel|put on hold)\b",
         latest_text,
     )
     refusal_before_target = re.search(
-        r"\\b(?:do not|don't|dont)\\s+(?:continue|resume|repair|work on)\\b"
-        r".{0,80}\\b" + repair_targets + r"\\b",
+        r"\b(?:do not|don't|dont)\s+(?:continue|resume|repair|work on)\b"
+        r".{0,80}\b" + repair_targets + r"\b",
         latest_text,
     )
     explicit_pause = mentions_plugin_task and bool(
