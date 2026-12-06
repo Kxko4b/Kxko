@@ -527,12 +527,15 @@ class ContinuousToolAgent:
             signature = self._failure_signature(name, canonical_observation, "observation")
             if signature in self._observation_signatures:
                 return call, {
-                    "success": True,
+                    "success": False,
+                    "status": "blocked",
                     "duplicate_suppressed": True,
-                    "note": (
-                        "This identical read-only Studio observation was already performed "
-                        "in this task. No cached data was reused. Do not repeat it; use the "
-                        "previous result and proceed to a different useful action."
+                    "error_type": "duplicate_observation",
+                    "error": (
+                        "Repeated identical read-only Studio observation blocked. "
+                        "No fresh status/Explorer request was sent. Use the earlier result, "
+                        "or choose a genuinely different diagnostic/action. Repeating this "
+                        "blocked request counts as a tool failure and will pause the task."
                     ),
                 }
             self._observation_signatures.add(signature)
