@@ -386,11 +386,10 @@ class ContinuousToolAgent:
         cache_key = None
         name = call["name"]
         arguments = call["arguments"]
-        cacheable = name == "diary" or (
-            name == "roblox_studio"
-            and isinstance(arguments, Mapping)
-            and arguments.get("operation") in {"status", "explorer", "read_script", "output"}
-        )
+        # Only diary writes are deduplicated. Roblox observations must always
+        # hit Studio: stale cached Explorer/status results can trap the model
+        # in a loop and hide changes made by the owner or other tools.
+        cacheable = name == "diary"
         if cacheable:
             cache_key = self._failure_signature(name, arguments, "idempotent-result")
             if cache_key in self._idempotent_results:
@@ -432,10 +431,6 @@ class ContinuousToolAgent:
         if not failed:
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
-            if name == "roblox_studio" and isinstance(arguments, Mapping) and arguments.get("operation") in {
-                "create_instance", "scenery_batch", "update_instance", "delete_instance", "write_script"
-            }:
-                self._idempotent_results.clear()
         if failed:
             signature_arguments = call["arguments"]
             if (
