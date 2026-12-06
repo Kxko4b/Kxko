@@ -1841,26 +1841,14 @@ def tool_specs_from_action_fields(
 
 
 def filter_action_tools_for_task_scope(action_fields, *, active_scope=None, explicit_scope_request=False):
-    """Hide tools belonging to an unrelated application from the model's tool list.
+    """Keep the full capability set visible across task scopes.
 
-    This is a usability guard only; the host dispatcher must enforce the same
-    scope independently before any action can execute.
+    Task scope is planning context, not a cage: a Roblox task may require
+    Windows Explorer, repository files, browser research, or another app to
+    diagnose a blocker. Actual permissions remain enforced by the host
+    dispatcher and each tool's own policy.
     """
-    filtered = dict(action_fields)
-    if str(active_scope or "").casefold() == "roblox" and not explicit_scope_request:
-        studio_only_exclusions = {
-            "list_files", "read_file", "write_file", "edit_file",
-            "search_files", "list_external_files",
-        }
-        for name in list(filtered):
-            normalized = str(name).casefold()
-            if (
-                "blender" in normalized
-                or normalized == "list_blender_projects"
-                or normalized in studio_only_exclusions
-            ):
-                filtered.pop(name, None)
-    return filtered
+    return dict(action_fields)
 
 
 class ActionToolAdapter:
