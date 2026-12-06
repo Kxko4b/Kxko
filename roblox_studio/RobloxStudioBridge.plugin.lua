@@ -439,7 +439,12 @@ local function execute(command)
                         or type(item.properties) ~= "table" then
                         error("Invalid scenery part definition")
                     end
-                    local part = Instance.new("Part")
+                    local className = item.class_name or "Part"
+                    if className ~= "Part" and className ~= "WedgePart"
+                        and className ~= "CornerWedgePart" then
+                        error("Unsupported scenery class: " .. tostring(className))
+                    end
+                    local part = Instance.new(className)
                     part.Name = item.name
                     applyProperties(part, item.properties)
                     if part.Anchored ~= true then error("Scenery parts must be anchored") end
