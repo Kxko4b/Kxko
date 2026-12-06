@@ -2,7 +2,7 @@ name: Build Kxko Control EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'architecture/**']
+    branches: [main, 'architecture/**', 'feat/**']
     paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
@@ -69,6 +69,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_shell_policy.py' -v
       - name: Test V2 host integration
         run: python -m unittest discover -s tests -p 'test_v2_host_integration.py' -v
+      - name: Test NVIDIA repair engine
+        run: python -m unittest discover -s tests -p 'test_nvidia_repair_engine.py' -v
       - name: Test runtime v2 primitives
         run: python -m unittest discover -s tests -p 'test_runtime_v2.py' -v
       - name: Test AI provider routing

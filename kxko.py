@@ -1395,8 +1395,8 @@ def record_ai_api_activity(stage, provider, model, outcome, details=None, source
 
 def sync_phone_outbox():
     if not phone_enabled():
-        return
-    flush_phone_outbox(limit=5)
+        return 0
+    return flush_phone_outbox(limit=5)
 
 
 def _v2_has_pending_approval(action_hash):
@@ -6296,7 +6296,7 @@ def _v2_sanitise_messages(messages):
 
 
 def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
-    """Queue one exact action for approval and return a native tool pause result."""
+    """Queue one exact action and pause only after its phone request is confirmed delivered."""
     if not phone_enabled():
         return {
             "success": False,
@@ -6326,7 +6326,7 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
             )
     summary = str(action.get("summary") or ("Approve " + str(action.get("type", "action"))))[:200]
     safe_reason = redact_sensitive(str(reason or summary))[:1000]
-    queue_phone_command(
+    event_id = queue_phone_command(
         "permission_request",
         {
             "action": action,
@@ -6338,12 +6338,49 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
         sensitive=True,
     )
     sync_phone_outbox()
+
+    # Do not infer delivery from a generic batch count: another queued event
+    # might have been sent while this exact permission request is still pending.
+    delivered = False
+    if event_id:
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT sent_at FROM phone_outbox WHERE id=?",
+                (event_id,),
+            ).fetchone()
+        delivered = bool(row and row[0])
+
+    if not delivered:
+        with database_connection() as con:
+            if event_id:
+                # Do not let a failed request surface later as an orphan prompt.
+                con.execute(
+                    "DELETE FROM phone_outbox WHERE id=? AND sent_at IS NULL",
+                    (event_id,),
+                )
+            if isinstance(tool_call_id, str) and tool_call_id:
+                con.execute(
+                    "DELETE FROM agent_state WHERE key=?",
+                    ("v2_approval:" + action_hash,),
+                )
+        return {
+            "success": False,
+            "error": (
+                "The approval request was not confirmed delivered to the owner's phone. "
+                "The protected operation remains blocked and no approval prompt is assumed."
+            ),
+            "status": "approval_delivery_failed",
+            "approval_required": False,
+            "approval_id": action_hash,
+            "summary": summary,
+            "error_type": "approval_delivery_failed",
+        }
     return {
         "status": "approval_required",
         "approval_required": True,
         "approval_id": action_hash,
         "summary": summary,
-        "message": "Waiting for the owner's one-time approval for this exact operation.",
+        "message": "The one-time approval request was delivered to the owner's phone.",
     }
 
 
@@ -6519,7 +6556,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if not os.environ.get("KXKO_AGENT_SECRET", "").strip():
         raise RuntimeError("The continuous agent requires KXKO_AGENT_SECRET.")
 
-    if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
+    if context.get("_approval_wait_sidecar"):
+        goal_text = str(
+            context.get("approval_wait_goal")
+            or "Independent project progress while an owner approval is pending"
+        )[:2000]
+    elif isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
         goal_text = str(active_goal[1])
     else:
         project_focus = next(
@@ -6636,6 +6678,14 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "discover_capabilities": {"query", "category"},
         "invoke_capability": {"name", "arguments"},
     })
+    if context.get("_approval_wait_sidecar"):
+        # A helper task may work on the project, but it cannot rewrite the
+        # owner's goal/project plan or perform destructive Roblox deletions.
+        for protected_tool in (
+            "complete_goal", "update_goal", "create_goal", "register_project",
+            "create_project_plan", "update_project_task",
+        ):
+            tool_fields.pop(protected_tool, None)
     descriptions = {
         "run_shell": (
             "Execute a PowerShell, CMD or Python command as the signed-in Windows user. "
@@ -6702,6 +6752,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
             validate_action(action)
+            if (
+                context.get("_approval_wait_sidecar")
+                and action.get("type") == "roblox_studio"
+                and action.get("operation") == "delete_instance"
+            ):
+                return {
+                    "proceed": False,
+                    "reason": "Approval-wait helper tasks cannot delete existing Roblox instances.",
+                    "error_type": "approval_wait_mode",
+                }
             if isinstance(action.get("path"), str):
                 reject_retired_v2_path(action["path"])
             if action.get("type") == "run_shell":
@@ -6715,6 +6775,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             if action.get("type") in {"read_file", "write_file", "edit_file", "list_external_files"}:
                 external_target = external_path_target(action)
                 if external_target is not None:
+                    if context.get("_approval_wait_sidecar"):
+                        return {
+                            "proceed": False,
+                            "reason": (
+                                "Approval-wait mode cannot create another owner-approval request. "
+                                "Choose an independent operation inside the permitted workspace."
+                            ),
+                            "error_type": "approval_wait_mode",
+                        }
                     approval_state.update({
                         "action": dict(action),
                         "action_hash": action_failure_signature(action),
@@ -6737,6 +6806,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     base_directory=WORKSPACE,
                 )
                 if shell_reason:
+                    if context.get("_approval_wait_sidecar"):
+                        return {
+                            "proceed": False,
+                            "reason": (
+                                "This shell operation would need another owner approval. "
+                                "Approval-wait mode cannot create new approval requests; "
+                                "choose a safe independent project step instead."
+                            ),
+                            "error_type": "approval_wait_mode",
+                        }
                     approval_state.update({
                         "action": dict(action),
                         "action_hash": action_failure_signature(action),
@@ -6749,6 +6828,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     )
 
             if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
+                if context.get("_approval_wait_sidecar"):
+                    return {
+                        "proceed": False,
+                        "reason": (
+                            "This destination would need another owner approval. "
+                            "Approval-wait mode cannot create new approval requests."
+                        ),
+                        "error_type": "approval_wait_mode",
+                    }
                 approval_state.update({
                     "action": dict(action),
                     "action_hash": action_failure_signature(action),
@@ -7134,16 +7222,157 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 ).fetchone()
             mapping_exists = row is not None
 
-        # Do not let the model continue or switch to an alternative tool while
-        # a sensitive operation is waiting for its exact owner decision.
-        # run_approved_phone_action() resumes the same conversation only after
-        # the one-time approval or rejection has been received and claimed.
+        # Keep the exact tool-call transcript parked until its one-time decision
+        # arrives. Never resume this conversation or replay its pending action.
         reason = "owner_approval_pending" if mapping_exists else "owner_approval_mapping_missing"
         runtime_journal.set_status(runtime_task_id, "paused", reason)
-        print(
-            "KXKO V2: task remains paused for its exact owner approval.",
-            "| action_hash=" + (approval_hash or "missing"),
+
+        if context.get("_approval_wait_sidecar"):
+            # A side-task is not allowed to spawn more side-tasks or create
+            # additional owner approval requests. Its own checkpoint remains
+            # parked; the primary task continues to own the original approval.
+            print(
+                "KXKO V2: independent wait-task is itself blocked on approval; "
+                "no nested task or repeated model call.",
+                "| task=" + runtime_task_id,
+            )
+            return True
+
+        try:
+            wait_interval = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS", "120"))
+        except (TypeError, ValueError):
+            wait_interval = 120
+        wait_interval = max(30, min(900, wait_interval))
+        try:
+            max_wait_chunks = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS", "5"))
+        except (TypeError, ValueError):
+            max_wait_chunks = 5
+        max_wait_chunks = max(1, min(20, max_wait_chunks))
+
+        wait_base = "kxko-approval-wait:" + runtime_task_id + ":" + (approval_hash or "missing")
+        completed_wait_tasks = []
+        wait_task = None
+        wait_task_id = None
+        wait_chunk = None
+        latest_completed = None
+
+        # Allow several bounded, separately checkpointed chunks of useful work
+        # while the original approval is pending. Each chunk has a stable ID;
+        # once the configured limit is reached, polling continues without models.
+        for chunk_index in range(1, max_wait_chunks + 1):
+            candidate_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                wait_base + ":chunk:" + str(chunk_index),
+            ))
+            candidate = runtime_journal.get(candidate_id)
+            if candidate and candidate.get("status") == "completed":
+                completed_wait_tasks.append(candidate)
+                latest_completed = candidate
+                continue
+            wait_task_id = candidate_id
+            wait_task = candidate
+            wait_chunk = chunk_index
+            break
+
+        if wait_task_id is None:
+            print(
+                "KXKO V2: approval remains pending; independent-work chunk limit reached. "
+                "No further model/API calls until the approval state changes.",
+                "| completed_chunks=" + str(len(completed_wait_tasks)),
+                "| max_chunks=" + str(max_wait_chunks),
+            )
+            return True
+
+        reference_task = wait_task or latest_completed
+        if reference_task:
+            elapsed = max(0.0, time.time() - float(reference_task.get("updated_at", 0) or 0))
+            if elapsed < wait_interval:
+                remaining = max(1, int(wait_interval - elapsed))
+                print(
+                    "KXKO V2: approval is pending; independent-work checkpoint is recent. "
+                    "No model/API call this cycle.",
+                    "| wait_task=" + wait_task_id,
+                    "| next_check_seconds=" + str(remaining),
+                )
+                return True
+
+
+        summary = "the requested operation"
+        if approval_hash:
+            for message in reversed(saved_session.get("messages", [])):
+                if not isinstance(message, dict) or message.get("role") != "tool":
+                    continue
+                try:
+                    tool_result = json.loads(message.get("content", ""))
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(tool_result, dict) and tool_result.get("approval_id") == approval_hash:
+                    summary = str(tool_result.get("summary") or summary)[:200]
+                    break
+
+        wait_context = dict(context)
+        wait_context.pop("runtime_task_checkpoint", None)
+        wait_context["_approval_wait_sidecar"] = True
+        wait_context["approval_wait_goal"] = (
+            goal_text + " — make independent progress while owner approval is pending"
+        )[:2000]
+        wait_context["approval_wait_summary"] = summary
+        completed_summaries = []
+        for completed_task in completed_wait_tasks:
+            completed_session = (
+                (completed_task.get("checkpoint") or {}).get("agent_session") or {}
+            )
+            for previous_message in reversed(completed_session.get("messages", [])):
+                if (
+                    isinstance(previous_message, dict)
+                    and previous_message.get("role") == "assistant"
+                    and isinstance(previous_message.get("content"), str)
+                    and previous_message.get("content").strip()
+                ):
+                    completed_summaries.append(
+                        previous_message["content"].strip()[:500]
+                    )
+                    break
+        wait_context["approval_wait_chunk"] = wait_chunk
+        wait_context["approval_wait_previous_work"] = completed_summaries[-max_wait_chunks:]
+        wait_context["instruction"] = (
+            "This is independent-work chunk " + str(wait_chunk) + " of at most "
+            + str(max_wait_chunks) + ". Previously completed chunks: "
+            + json.dumps(completed_summaries[-max_wait_chunks:], ensure_ascii=False)
+            + ". Do not repeat that work. "
+            + "The primary task is safely parked while the owner decides whether to approve: "
+            + summary + ". Do not retry, imitate, or work around that exact pending operation. "
+            "Do not request another approval. Continue the same project using a genuinely "
+            "independent, useful step that does not depend on the pending operation. Prefer "
+            "inspecting the existing Roblox Place1 and improving a separate part of the current "
+            "project, or another safe local project task. Make only changes supported by the "
+            "existing project state and the owner's active goal. Keep every normal validation "
+            "and permission check enabled. When no independent progress is possible, explain "
+            "the blocker and finish this helper task. Never mark the owner's main goal complete."
         )
+        print(
+            "KXKO V2: original task parked for owner approval; starting a separate "
+            "independent-work checkpoint.",
+            "| wait_task=" + wait_task_id,
+            "| chunk=" + str(wait_chunk) + "/" + str(max_wait_chunks),
+            "| approval_mapping_exists=" + str(mapping_exists).lower(),
+        )
+        try:
+            run_kxko_v2_session(
+                wait_context,
+                [],
+                None,
+                budget,
+                runtime_journal,
+                wait_task_id,
+            )
+        except Exception as error:
+            print(
+                "KXKO V2 APPROVAL-WAIT TASK ERROR:",
+                redact_sensitive(type(error).__name__ + ": " + str(error))[:700],
+            )
+        # Never fall through to the legacy planner: it could repeat the exact
+        # pending operation on a different execution path.
         return True
 
     # Route from the actual persistent goal as well as the latest message.
@@ -7335,6 +7564,18 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "All invoked host actions still pass through their normal validation and "
         "owner-approval checks."
     )
+    if context.get("_approval_wait_sidecar"):
+        capability_discovery_prompt += (
+            "\n\nAPPROVAL-WAIT MODE:\n"
+            "The primary owner task is parked on one exact pending approval. This is a separate "
+            "helper task: make independent, useful progress on the active project without "
+            "retrying or approximating the pending action. Do not ask for any additional owner "
+            "approval, do not attempt actions that require one, and do not mark the owner's "
+            "goal complete. All host validation remains active. Prefer existing Roblox Studio "
+            "state and local project context; do not browse the internet unless the project "
+            "cannot be advanced without specific current external information. Complete one "
+            "coherent independent work chunk, verify it, and then stop."
+        )
     system_prompt = KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt
     if resume_messages:
         resume_messages = [
@@ -7566,6 +7807,47 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
     except Exception as error:
         print("KXKO V2 APPROVAL RESUME ERROR:", redact_sensitive(str(error))[:500])
         return False
+
+
+def _v2_active_work_waiting_for_approval(goal_rows, project_rows):
+    """Detect approval-paused runtime tasks belonging to currently active work."""
+    task_ids = []
+    for goal in goal_rows or []:
+        if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active":
+            task_ids.append(str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:owner-goal:" + str(goal[0]),
+            )))
+    for project in project_rows or []:
+        if not isinstance(project, dict) or project.get("status") != "active":
+            continue
+        project_id = project.get("id")
+        for task in project.get("tasks", []):
+            if (
+                project_id is not None
+                and isinstance(task, dict)
+                and task.get("id") is not None
+                and task.get("status") not in {"completed", "cancelled"}
+            ):
+                task_ids.append(str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    "kxko-runtime:project-task:" + str(project_id) + ":" + str(task["id"]),
+                )))
+    if not task_ids:
+        return False
+    journal = TaskJournal(DB)
+    for task_id in task_ids:
+        task = journal.get(task_id)
+        if (
+            task
+            and task.get("status") == "paused"
+            and task.get("failure_signature") in {
+                "owner_approval_pending",
+                "owner_approval_mapping_missing",
+            }
+        ):
+            return True
+    return False
 
 
 def autonomous_cycle(run_deadline=None):
@@ -9967,9 +10249,11 @@ def main():
             if remaining <= 0:
                 print('\\nRun stopped: configured runtime limit reached.')
                 break
+            goal_rows = get_goals()
+            project_rows = get_projects()
             active_goals = any(
                 isinstance(item, (list, tuple)) and len(item) >= 3 and item[2] == 'active'
-                for item in get_goals()
+                for item in goal_rows
             )
             active_projects = any(
                 isinstance(project, dict)
@@ -9978,9 +10262,17 @@ def main():
                     isinstance(task, dict) and task.get('status') not in {'completed', 'cancelled'}
                     for task in project.get('tasks', [])
                 )
-                for project in get_projects()
+                for project in project_rows
             )
-            if active_goals or active_projects:
+            approval_waiting = _v2_active_work_waiting_for_approval(goal_rows, project_rows)
+            if approval_waiting:
+                delay = max(5.0, min(60.0, float(CONFIG.get('approval_wait_poll_interval', 10))))
+                print(
+                    'ACTIVE WORK SCHEDULER: owner approval pending; throttled phone/status checks; '
+                    'independent work is checkpointed separately. Next check in',
+                    round(delay, 2), 's.'
+                )
+            elif active_goals or active_projects:
                 delay = max(0.25, float(CONFIG.get('active_work_interval', 1)))
                 print('ACTIVE WORK SCHEDULER: continuing; next decision in', round(delay, 2), 's.')
             else:
