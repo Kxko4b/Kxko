@@ -100,6 +100,10 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         }
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
+        self.assertTrue(all(
+            "CastShadow" not in part["properties"]
+            for group in arguments["groups"] for part in group["parts"]
+        ))
 
     def test_scenery_batch_rejects_non_workspace_parent_and_unsafe_material(self):
         arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
