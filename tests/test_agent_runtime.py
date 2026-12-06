@@ -920,7 +920,7 @@ class ContinuousAgentTests(unittest.TestCase):
         result = agent.run(system_prompt="s", task="Build the railway scene.")
         self.assertEqual(result.status, "completed")
         self.assertEqual(len(requests), 1)
-        self.assertEqual(acknowledged, ["phone-42"])
+        self.assertEqual(acknowledged, [], "Injection must not mark the owner message processed before a reply is sent.")
         self.assertTrue(any(
             message.get("role") == "user" and "phone-42" in message.get("content", "")
             for message in result.messages
