@@ -58,16 +58,27 @@ def acquire_single_instance() -> bool:
     create_mutex = kernel32.CreateMutexW
     create_mutex.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     create_mutex.restype = wintypes.HANDLE
-    handle = create_mutex(None, True, name)
+    # Create without taking ownership, then explicitly wait. ERROR_ALREADY_EXISTS
+    # only means the named mutex object exists; it does NOT prove another manager
+    # owns it. This matters after a Windows restart/re-exec.
+    handle = create_mutex(None, False, name)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
-    ERROR_ALREADY_EXISTS = 183
-    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
-        logging.error("Another Kxko sync manager already owns the single-instance lock; exiting.")
+    wait_for = kernel32.WaitForSingleObject
+    wait_for.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    wait_for.restype = wintypes.DWORD
+    WAIT_OBJECT_0 = 0x00000000
+    WAIT_ABANDONED = 0x00000080
+    WAIT_TIMEOUT = 0x00000102
+    result = wait_for(handle, 0)
+    if result in (WAIT_OBJECT_0, WAIT_ABANDONED):
+        _SYNC_MUTEX_HANDLE = handle
+        return True
+    kernel32.CloseHandle(handle)
+    if result == WAIT_TIMEOUT:
+        logging.error("Another Kxko sync manager currently owns the single-instance lock; exiting.")
         return False
-    _SYNC_MUTEX_HANDLE = handle
-    return True
+    raise ctypes.WinError(ctypes.get_last_error())
 
 
 def release_single_instance() -> None:
@@ -75,8 +86,12 @@ def release_single_instance() -> None:
     global _SYNC_MUTEX_HANDLE
     if _SYNC_MUTEX_HANDLE:
         import ctypes
-        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(_SYNC_MUTEX_HANDLE)
-        _SYNC_MUTEX_HANDLE = None
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        try:
+            kernel32.ReleaseMutex(_SYNC_MUTEX_HANDLE)
+        finally:
+            kernel32.CloseHandle(_SYNC_MUTEX_HANDLE)
+            _SYNC_MUTEX_HANDLE = None
 
 # Only ordinary source/documentation files may be auto-pushed.
 ALLOWED_EXTENSIONS = {
@@ -1004,7 +1019,10 @@ def main() -> int:
                         stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
                         recovery_supervisor = None
                         logging.info("GitHub update pulled; restarting the sync manager in-place.")
-                        # Replace this process rather than spawning a second manager.
+                        # Release the named mutex before Windows starts the replacement
+                        # process; otherwise the replacement can mistake the old
+                        # process's still-open handle for a second live manager.
+                        release_single_instance()
                         os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
                     elif not paused and managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
