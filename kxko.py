@@ -2695,10 +2695,28 @@ def roblox_plugin_repair_explicitly_paused(messages):
     mentions_plugin_task = any(
         marker in latest_text for marker in ("rail builder", "rail-builder", "plugin")
     )
-    explicit_pause = mentions_plugin_task and any(marker in latest_text for marker in (
-        "stop", "pause", "for now", "do not resume", "don't resume", "dont resume",
-        "cancel the plugin repair", "stop the plugin repair",
-    ))
+    # Only treat an imperative aimed at the repair task as a cancellation.
+    # Substring checks for "stop" incorrectly classified "the plugin stopped
+    # showing" as an instruction to stop the repair.
+    repair_targets = r"(?:rail[\\s-]*builder|plugin repair|plugin work|plugin task)"
+    action_before_target = re.search(
+        r"\\b(?:stop|pause|cancel|hold off on|put on hold)\\b"
+        r".{0,80}\\b" + repair_targets + r"\\b",
+        latest_text,
+    )
+    action_after_target = re.search(
+        r"\\b" + repair_targets
+        + r"\\b.{0,80}\\b(?:stop working on|pause|cancel|put on hold)\\b",
+        latest_text,
+    )
+    refusal_before_target = re.search(
+        r"\\b(?:do not|don't|dont)\\s+(?:continue|resume|repair|work on)\\b"
+        r".{0,80}\\b" + repair_targets + r"\\b",
+        latest_text,
+    )
+    explicit_pause = mentions_plugin_task and bool(
+        action_before_target or action_after_target or refusal_before_target
+    )
     explicit_switch = any(marker in latest_text for marker in (
         "not rail builder", "not the rail builder", "not plugin repair",
         "focus on game development instead", "game development, not plugin",
