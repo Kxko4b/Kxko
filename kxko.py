@@ -5352,6 +5352,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             and result.get("success") is True
             and action["operation"] in {
                 "create_instance", "update_instance", "delete_instance", "write_script",
+                "scenery_batch",
             }
         ):
             print("ROBLOX VISUAL QA: capturing the existing Studio window...")
