@@ -10828,8 +10828,6 @@ def autonomous_cycle(run_deadline=None):
     print("-" * 58)
     print("MODEL ROUTING")
     print("Every MODEL ATTEMPT line shows provider, model, credential label, outcome, status, duration and reason.")
-    print("Kxko is deciding...")
-
     # Do not re-enter the continuous model session every one-second scheduler
     # tick while this exact owner goal is paused for owner review. A new owner
     # inbox message is allowed through so an explicit decision can resume it.
@@ -10845,8 +10843,13 @@ def autonomous_cycle(run_deadline=None):
         and runtime_checkpoint.get("owner_review_hold_reported")
         and not phone_messages
     ):
+        print(
+            "KXKO V2: owner-review hold; skipped model session and left the task paused.",
+            "| task=" + str(runtime_task_id),
+        )
         return True
 
+    print("Kxko is deciding...")
     if continuous_agent_enabled():
         try:
             v2_result = run_kxko_v2_session(
