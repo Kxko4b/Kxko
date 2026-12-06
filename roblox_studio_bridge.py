@@ -85,22 +85,31 @@ def validate_scenery_batch_arguments(arguments):
             raise ValueError("Each scenery group must contain 1 to 250 parts.")
         total_parts += len(parts)
         for part in parts:
-            if not isinstance(part, dict) or set(part) != {"name", "properties"}:
-                raise ValueError("Each scenery part must contain only name and properties.")
+            if not isinstance(part, dict) or set(part) not in (
+                {"name", "properties"}, {"name", "properties", "class_name"}
+            ):
+                raise ValueError("Each scenery part must contain name, properties and optional class_name.")
+            class_name = part.get("class_name", "Part")
+            if class_name not in {"Part", "WedgePart", "CornerWedgePart"}:
+                raise ValueError("Scenery class_name must be Part, WedgePart or CornerWedgePart.")
             part_name = part["name"]
             if not isinstance(part_name, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,80}", part_name):
                 raise ValueError("Scenery part names must be simple identifiers.")
             properties = part["properties"]
             if not isinstance(properties, dict) or set(properties) - SCENERY_PROPERTIES:
                 raise ValueError("Scenery part contains unsupported properties.")
-            required = {"Anchored", "CanCollide", "Material", "Color", "Shape", "Position", "Size"}
+            required = {"Anchored", "CanCollide", "Material", "Color", "Position", "Size"}
+            if class_name == "Part":
+                required.add("Shape")
+            elif "Shape" in properties:
+                raise ValueError("Wedge scenery classes do not support the Shape property.")
             if not required.issubset(properties):
                 raise ValueError("Scenery part is missing required geometry/material properties.")
             if properties["Anchored"] is not True or not isinstance(properties["CanCollide"], bool):
                 raise ValueError("Scenery parts must be anchored and have an explicit collision setting.")
             if properties["Material"] not in SCENERY_MATERIALS:
                 raise ValueError("Scenery material is not allowlisted.")
-            if properties["Shape"] not in SCENERY_SHAPES:
+            if class_name == "Part" and properties["Shape"] not in SCENERY_SHAPES:
                 raise ValueError("Scenery shape is not allowlisted.")
             color = properties["Color"]
             if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
