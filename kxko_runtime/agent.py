@@ -154,6 +154,46 @@ class ContinuousToolAgent:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
+    def _canonical_roblox_arguments(arguments: Any, operation: str | None = None) -> dict[str, Any]:
+        """Collapse common wrapper/alias variations before deduplication and resume checks."""
+        payload = dict(arguments) if isinstance(arguments, Mapping) else {}
+        detected_operation = operation
+        for _ in range(3):
+            nested = payload.get("arguments")
+            if isinstance(nested, Mapping):
+                detected_operation = str(payload.get("operation") or detected_operation or "") or None
+                payload = dict(nested)
+                continue
+            if payload.get("operation"):
+                detected_operation = str(payload.pop("operation"))
+            break
+        if detected_operation == "status":
+            return {"operation": "status"}
+        if detected_operation == "explorer":
+            root_path = payload.get("root_path") or payload.get("path") or "game"
+            try:
+                max_depth = max(1, min(6, int(payload.get("max_depth", 4))))
+            except (TypeError, ValueError):
+                max_depth = 4
+            return {
+                "operation": "explorer",
+                "root_path": str(root_path),
+                "max_depth": max_depth,
+            }
+        if detected_operation == "read_script":
+            path = str(payload.get("path") or "")
+            if path and not path.startswith("game."):
+                path = "game." + path
+            return {"operation": "read_script", "path": path}
+        if detected_operation == "scenery_batch":
+            payload.setdefault("name", "Kxko_Scenery")
+            payload.setdefault("parent_path", "game.Workspace")
+            return {"operation": "scenery_batch", "arguments": payload}
+        if detected_operation:
+            payload["operation"] = detected_operation
+        return payload
+
+    @staticmethod
     def _extract_message(response: Mapping[str, Any]) -> tuple[dict[str, Any], str | None, str | None]:
         if not isinstance(response, Mapping):
             raise TypeError("Model transport must return an object.")
@@ -414,13 +454,20 @@ class ContinuousToolAgent:
                         continue
                 else:
                     arguments = raw_arguments
-                if not isinstance(arguments, Mapping) or arguments.get("operation") != "scenery_batch":
+                if not isinstance(arguments, Mapping):
+                    continue
+                arguments = self._canonical_roblox_arguments(arguments)
+                if arguments.get("operation") != "scenery_batch":
                     continue
                 result_text = tool_results.get(str(call.get("id") or ""))
                 if not result_text:
                     continue
                 try:
                     result = json.loads(result_text)
+                    # Tool results are sometimes JSON text wrapped in the outer
+                    # JSON serialization used by the transcript.
+                    if isinstance(result, str):
+                        result = json.loads(result)
                 except (TypeError, ValueError):
                     continue
                 if not isinstance(result, Mapping) or result.get("success") is not True:
@@ -443,8 +490,9 @@ class ContinuousToolAgent:
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
         scenery_signature = None
         if name == "roblox_studio" and operation == "scenery_batch":
+            canonical_batch = self._canonical_roblox_arguments(arguments, operation)
             scenery_signature = hashlib.sha256(
-                json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+                json.dumps(canonical_batch, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
             ).hexdigest()
             if scenery_signature in self._scenery_batch_signatures:
                 return call, {
@@ -465,7 +513,8 @@ class ContinuousToolAgent:
                     ),
                 }
         if observation:
-            signature = self._failure_signature(name, arguments, "observation")
+            canonical_observation = self._canonical_roblox_arguments(arguments, operation)
+            signature = self._failure_signature(name, canonical_observation, "observation")
             if signature in self._observation_signatures:
                 return call, {
                     "success": True,
