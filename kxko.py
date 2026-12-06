@@ -6675,10 +6675,12 @@ def _v2_provider_retry_remaining(runtime_task, current_time=None):
     )):
         return 0
     try:
-        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "60"))
+        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "15"))
     except (TypeError, ValueError):
-        retry_seconds = 60
-    retry_seconds = max(30, min(1800, retry_seconds))
+        retry_seconds = 15
+    # Keep a short cooldown so recovery is responsive without instantly
+    # hammering providers that have just returned quota/transport failures.
+    retry_seconds = max(5, min(600, retry_seconds))
     try:
         failed_at = float(session.get("updated_at") or runtime_task.get("updated_at") or 0)
     except (TypeError, ValueError):
