@@ -998,7 +998,7 @@ class ContinuousAgentTests(unittest.TestCase):
 
         def poll():
             poll_count["value"] += 1
-            return [incoming] if poll_count["value"] == 3 else []
+            return [incoming] if poll_count["value"] == 4 else []
 
         def transport(messages, tools, model):
             requests.append(copy.deepcopy(messages))
