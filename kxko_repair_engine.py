@@ -147,7 +147,7 @@ def _extract_diff(payload: dict[str, Any]) -> str:
     raw = payload.get("text", "")
     if not isinstance(raw, str):
         raise RepairRejected("Repair provider returned no textual patch response.")
-    raw = raw.strip().lstrip("\\ufeff")
+    raw = raw.strip().lstrip("\ufeff")
 
     data: Any = None
     try:
@@ -168,12 +168,12 @@ def _extract_diff(payload: dict[str, Any]) -> str:
     if not isinstance(diff, str):
         raise RepairRejected("Repair provider did not return JSON containing unified_diff.")
 
-    diff = diff.strip().lstrip("\\ufeff")
+    diff = diff.strip().lstrip("\ufeff")
     # Strip a single Markdown code fence around the diff, not arbitrary prose.
     if diff.startswith("```"):
         lines = diff.splitlines()
         if len(lines) >= 3 and lines[-1].strip() == "```":
-            diff = "\\n".join(lines[1:-1]).strip()
+            diff = "\n".join(lines[1:-1]).strip()
 
     if not diff or len(diff.encode("utf-8")) > MAX_PATCH_BYTES:
         raise RepairRejected("Repair patch is empty or exceeds the size limit.")
@@ -186,24 +186,24 @@ def _extract_diff(payload: dict[str, Any]) -> str:
         lines = diff.splitlines()
         if len(lines) < 3 or not lines[0].startswith("--- ") or not lines[1].startswith("+++ "):
             raise RepairRejected("Unified patch is missing its old/new file headers.")
-        old_path = lines[0][4:].split("\\t", 1)[0]
-        new_path = lines[1][4:].split("\\t", 1)[0]
+        old_path = lines[0][4:].split("\t", 1)[0]
+        new_path = lines[1][4:].split("\t", 1)[0]
         if new_path == "/dev/null":
             raise RepairRejected("Deleting files is not supported.")
         if old_path == "/dev/null":
             path = new_path[2:] if new_path.startswith("b/") else new_path
-            preamble = f"diff --git a/{path} b/{path}\\nnew file mode 100644\\n"
+            preamble = f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
         else:
             if not old_path.startswith("a/") or not new_path.startswith("b/"):
                 raise RepairRejected("Unified patch paths must use a/ and b/ prefixes.")
             if old_path[2:] != new_path[2:]:
                 raise RepairRejected("Renaming files is not supported.")
-            preamble = f"diff --git {old_path} {new_path}\\n"
-        diff = preamble + "\\n".join(lines)
+            preamble = f"diff --git {old_path} {new_path}\n"
+        diff = preamble + "\n".join(lines)
 
     if not diff.startswith("diff --git "):
         raise RepairRejected("Repair patch is not a standard unified git diff.")
-    return diff + "\\n"
+    return diff + "\n"
 
 
 def _validate_and_test(worktree: Path, paths: list[str]) -> str:
