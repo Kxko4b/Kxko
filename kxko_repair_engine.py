@@ -138,6 +138,48 @@ def _changed_paths(diff: str) -> list[str]:
     return sorted(paths)
 
 
+def _normalize_git_diff_path_prefixes(diff: str) -> str:
+    """Normalize safe unprefixed git headers/markers to standard a/ and b/ paths."""
+    lines = diff.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith("diff --git "):
+            continue
+        match = re.fullmatch(r"diff --git ([^ \\t]+) ([^ \\t]+)", line)
+        if not match:
+            continue  # The strict validator below will reject malformed headers.
+        old_token, new_token = match.groups()
+        old_path = old_token[2:] if old_token.startswith("a/") else old_token
+        new_path = new_token[2:] if new_token.startswith("b/") else new_token
+        if (
+            old_token.startswith("b/") or new_token.startswith("a/")
+            or old_path != new_path or not old_path
+            or old_path.startswith("/") or "\\\\" in old_path
+            or any(part in {"", ".", ".."} for part in old_path.split("/"))
+            or any(char.isspace() for char in old_path) or '"' in old_path
+        ):
+            continue  # Leave unsafe/inconsistent input for the strict validator to reject.
+        lines[index] = f"diff --git a/{old_path} b/{new_path}"
+        end = next(
+            (j for j in range(index + 1, len(lines)) if lines[j].startswith("diff --git ")),
+            len(lines),
+        )
+        for marker_index in range(index + 1, end):
+            item = lines[marker_index]
+            if item.startswith("--- "):
+                raw = item[4:].split("\\t", 1)[0]
+                if raw == "/dev/null" or raw.startswith("a/"):
+                    continue
+                if raw == old_path:
+                    lines[marker_index] = "--- a/" + raw + item[4 + len(raw):]
+            elif item.startswith("+++ "):
+                raw = item[4:].split("\\t", 1)[0]
+                if raw == "/dev/null" or raw.startswith("b/"):
+                    continue
+                if raw == new_path:
+                    lines[marker_index] = "+++ b/" + raw + item[4 + len(raw):]
+    return "\\n".join(lines)
+
+
 def _extract_diff(payload: dict[str, Any]) -> str:
     """Extract a model-produced patch while accepting common JSON/fence wrappers.
 
@@ -216,6 +258,8 @@ def _extract_diff(payload: dict[str, Any]) -> str:
             lines[1] = f"+++ b/{old_relative}"
         diff = preamble + "\n".join(lines)
 
+    if diff.startswith("diff --git "):
+        diff = _normalize_git_diff_path_prefixes(diff)
     if not diff.startswith("diff --git "):
         raise RepairRejected("Repair patch is not a standard unified git diff.")
     return diff + "\n"
