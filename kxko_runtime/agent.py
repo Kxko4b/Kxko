@@ -1860,12 +1860,21 @@ class ActionToolAdapter:
                 }
             if "operation" in raw_arguments:
                 nested_operation = raw_arguments.get("operation")
-                # One historical status alias is harmless and can be removed.
+                # Some OpenRouter/free tool-call models duplicate the selected
+                # operation inside the nested arguments object. If it exactly
+                # matches the authoritative top-level operation, safely strip
+                # that redundant field and keep the remaining operation fields.
+                # A conflicting nested operation is still rejected.
                 harmless_aliases = {
                     "status": {"complete_status"},
                     "playtest": {"running_playtest"},
                 }
-                if (
+                if nested_operation == operation:
+                    raw_arguments = {
+                        key: value for key, value in raw_arguments.items()
+                        if key != "operation"
+                    }
+                elif (
                     set(raw_arguments) == {"operation"}
                     and nested_operation in harmless_aliases.get(operation, set())
                 ):
@@ -1875,9 +1884,9 @@ class ActionToolAdapter:
                         "success": False,
                         "error_type": "roblox_argument_contract",
                         "error": (
-                            "Do not put an 'operation' key inside Roblox Studio arguments. "
-                            "The top-level operation is authoritative. Select the intended "
-                            "operation at the top level and provide only that operation's fields."
+                            "The nested Roblox operation conflicts with or does not match "
+                            "the top-level operation. Remove the nested operation key and "
+                            "provide only the selected operation's fields."
                         ),
                     }
             if (
