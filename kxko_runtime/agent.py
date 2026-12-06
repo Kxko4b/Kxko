@@ -693,12 +693,16 @@ class ContinuousToolAgent:
                         assistant, returned_model, finish_reason = self._extract_message(response)
                         model = returned_model or model
                     except Exception as retry_error:
-                        reason = "model_transport_failed_after_nvidia_escalation: " + str(retry_error)[:500]
+                        diagnostic = str(retry_error)[:2200]
+                        print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                        reason = "model_transport_failed_after_nvidia_escalation: " + diagnostic
                         self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                          tool_calls=tool_calls_total, status="paused", reason=reason)
                         return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 else:
-                    reason = "model_transport_failed: " + str(error)[:500]
+                    diagnostic = str(error)[:2200]
+                    print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                    reason = "model_transport_failed: " + diagnostic
                     self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                      tool_calls=tool_calls_total, status="paused", reason=reason)
                     return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
