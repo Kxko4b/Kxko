@@ -442,6 +442,7 @@ local function execute(command)
                 if type(group.parts) ~= "table" or #group.parts < 1 or #group.parts > 250 then
                     error("Invalid part list for scenery group " .. group.name)
                 end
+                -- Existing group names are intentional replacements, not errors.
                 -- Build a complete replacement beside the old group. The old
                 -- model is kept intact unless every group in this batch builds.
                 local model = Instance.new("Model")
@@ -456,13 +457,34 @@ local function execute(command)
                         error("Invalid scenery part definition")
                     end
                     local className = item.class_name or "Part"
+                    local properties = table.clone(item.properties)
+                    -- Defensive recovery for older hosts that have not yet
+                    -- normalized a class name mistakenly placed in Material.
+                    local materialClass = {
+                        WedgePart = "WedgePart",
+                        CornerWedgePart = "CornerWedgePart",
+                        Wedge = "WedgePart",
+                        CornerWedge = "CornerWedgePart",
+                    }
+                    if materialClass[properties.Material] then
+                        if className == "Part" then
+                            className = materialClass[properties.Material]
+                        end
+                        properties.Material = "SmoothPlastic"
+                        properties.Shape = nil
+                    end
                     if className ~= "Part" and className ~= "WedgePart"
                         and className ~= "CornerWedgePart" then
                         error("Unsupported scenery class: " .. tostring(className))
                     end
+                    if className ~= "Part" then
+                        properties.Shape = nil
+                    elseif properties.Shape == nil then
+                        properties.Shape = "Block"
+                    end
                     local part = Instance.new(className)
                     part.Name = item.name
-                    applyProperties(part, item.properties)
+                    applyProperties(part, properties)
                     if part.Anchored ~= true then error("Scenery parts must be anchored") end
                     part.Parent = model
                     -- Face textures use Roblox asset IDs. The owner can direct
