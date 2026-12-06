@@ -743,7 +743,7 @@ def run_supervisor_cycle_with_watchdog() -> None:
 
     def run_cycle() -> None:
         try:
-            run_supervisor_cycle_with_watchdog()
+            process_incidents()
         except BaseException as error:
             errors.append(error)
         finally:
@@ -826,7 +826,7 @@ def main() -> int:
                     },
                 )
                 last_heartbeat = now
-            process_incidents()
+            run_supervisor_cycle_with_watchdog()
         except Exception:
             # One bad incident, database hiccup or transient service problem
             # must not kill the monitor and trigger a one-second restart loop.
