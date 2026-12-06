@@ -163,12 +163,14 @@ def already_recorded(fingerprint: str) -> bool:
     if row is None:
         return False
     status, updated_at = row
-    # A transient network/auth endpoint failure should not permanently consume
-    # an incident fingerprint. Retry escalation after a short cooldown; keep
-    # completed diagnoses and repair decisions idempotent.
-    if status == "escalation_failed":
+    # Retry transient escalation failures and rejected patches, but never hammer
+    # NVIDIA every poll cycle. Completed diagnoses remain idempotent.
+    cooldown = 120 if status == "escalation_failed" else (
+        900 if status == "repair_rejected_owner_review" else None
+    )
+    if cooldown is not None:
         try:
-            return time.time() - float(updated_at) < 120
+            return time.time() - float(updated_at) < cooldown
         except (TypeError, ValueError):
             return False
     return True
