@@ -20,9 +20,18 @@ class RecoverySupervisorTests(unittest.TestCase):
                         checkpoint_json TEXT, updated_at REAL
                     )
                 """)
+                # Put the recoverable task outside the old newest-20 window.
+                for index in range(25):
+                    checkpoint = {"agent_session": {
+                        "reason": "owner_approval_pending", "turns": 9, "tool_calls": 8,
+                        "messages": [{"role": "tool", "content": "approval wait"}],
+                    }}
+                    con.execute(
+                        "INSERT INTO runtime_tasks VALUES(?,?,?,?,?)",
+                        (f"approval-{index}", "test goal", "paused", json.dumps(checkpoint), 100.0 + index),
+                    )
                 for task_id, reason in (
                     ("repeat", "repeated_identical_tool_failure"),
-                    ("approval", "owner_approval_pending"),
                     ("limit", "emergency_model_turn_limit"),
                 ):
                     checkpoint = {"agent_session": {
