@@ -594,8 +594,10 @@ class ContinuousToolAgent:
                 # both tools to a two-minute exclusion window.
                 if self._loop_guard_stage < 2:
                     self._loop_guard_stage = 2
-                    self._loop_guard_until = now + 120.0
-                remaining = max(1, int(self._loop_guard_until - now + 0.999))
+                # Every renewed attempt during the two-minute stage restarts
+                # the full exclusion window, so repeated probing cannot run it out.
+                self._loop_guard_until = now + 120.0
+                remaining = 120
                 pair = sorted(self._loop_guard_pair)
                 return {
                     "success": False, "status": "blocked",
@@ -616,6 +618,7 @@ class ContinuousToolAgent:
             self._loop_guard_pair = None
             self._loop_guard_until = 0.0
             self._loop_guard_stage = 0
+            self._recent_tool_names.clear()
 
         self._recent_tool_names.append(name)
         self._recent_tool_names = self._recent_tool_names[-4:]
