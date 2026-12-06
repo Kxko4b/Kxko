@@ -110,6 +110,15 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bridge.execute("delete_instance", {"path": "game.Workspace"})
 
+    def test_success_shaped_scenery_blocker_is_still_a_failure(self):
+        blocked = json.dumps({
+            "success": True,
+            "duplicate_suppressed": True,
+            "scenery_batch_blocked": True,
+            "note": "The scenery batch was not executed.",
+        })
+        self.assertTrue(kxko.action_result_failed(blocked))
+
     def test_json_encoded_bridge_failure_is_detected_by_action_result_checker(self):
         failed = json.dumps({
             "success": False,
