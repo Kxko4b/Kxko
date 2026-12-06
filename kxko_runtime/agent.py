@@ -832,6 +832,80 @@ class ContinuousToolAgent:
                     return result
                 self._poll_owner_inbox()
 
+    def _unreplied_owner_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """Return injected owner messages that have not received a delivered phone_reply."""
+        if "phone_reply" not in self.tool_specs:
+            return []
+        pending: dict[str, dict[str, str]] = {}
+        tool_results = {
+            str(item.get("tool_call_id")): str(item.get("content", ""))
+            for item in messages
+            if isinstance(item, Mapping) and item.get("role") == "tool" and item.get("tool_call_id")
+        }
+        for item in messages:
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("role") == "user":
+                try:
+                    payload = json.loads(str(item.get("content") or ""))
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(payload, Mapping):
+                    continue
+                rows = payload.get("owner_messages", [])
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, Mapping):
+                        continue
+                    message_id = str(row.get("message_id") or "").strip()
+                    conversation_id = str(row.get("conversation_id") or "").strip()
+                    if message_id:
+                        pending[message_id] = {
+                            "message_id": message_id[:100],
+                            "conversation_id": conversation_id[:100],
+                            "text": str(row.get("text") or "")[:1000],
+                        }
+            elif item.get("role") == "assistant":
+                for call in item.get("tool_calls") or []:
+                    if not isinstance(call, Mapping):
+                        continue
+                    function = call.get("function")
+                    if not isinstance(function, Mapping) or function.get("name") != "phone_reply":
+                        continue
+                    result_text = tool_results.get(str(call.get("id") or ""))
+                    if not result_text:
+                        continue
+                    try:
+                        result = json.loads(result_text)
+                        if isinstance(result, str):
+                            result = json.loads(result)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(result, Mapping) or result.get("success") is not True:
+                        continue
+                    if result.get("delivered") is not True:
+                        continue
+                    processed = result.get("message_ids_processed", [])
+                    if isinstance(processed, list):
+                        for message_id in processed:
+                            pending.pop(str(message_id), None)
+        return list(pending.values())
+
+    def _owner_reply_required_result(self, pending: list[dict[str, str]]) -> dict[str, Any]:
+        ids = [row["message_id"] for row in pending]
+        return {
+            "success": True,
+            "status": "deferred",
+            "error_type": "owner_reply_required",
+            "owner_message_ids": ids,
+            "note": (
+                "This action was NOT executed. A newly received owner message is awaiting a delivered "
+                "phone_reply. Call phone_reply first with the matching conversation_id and message_ids; "
+                "then reconsider the project action using the owner's correction."
+            ),
+        }
+
     def _inject_live_owner_messages(
         self,
         *,
@@ -1143,6 +1217,26 @@ class ContinuousToolAgent:
                 continue
 
             if not calls:
+                pending_owner_messages = self._unreplied_owner_messages(messages)
+                if pending_owner_messages:
+                    ids = ", ".join(row["message_id"] for row in pending_owner_messages[:10])
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "You have not yet delivered a phone_reply for owner message IDs: "
+                            + ids
+                            + ". Do not finish the task or take project actions. Send a specific "
+                              "phone_reply to the correct conversation first, then incorporate the "
+                              "owner's instruction."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="active",
+                        reason="owner_reply_required_before_completion",
+                    )
+                    continue
+
                 if finish_reason == "length":
                     reason = "model_output_truncated"
                     messages.append({
@@ -1214,6 +1308,7 @@ class ContinuousToolAgent:
             can_parallelise = (
                 dynamic_parallel_limit > 1
                 and len(calls) > 1
+                and not self._unreplied_owner_messages(messages)
                 and all(spec is not None and spec.parallel_safe for spec in specs)
             )
             approval_required = False
@@ -1330,6 +1425,24 @@ class ContinuousToolAgent:
                                 reason="new_owner_message_between_tool_calls",
                             )
                             break
+
+                    pending_owner_messages = self._unreplied_owner_messages(messages)
+                    if pending_owner_messages and call["name"] != "phone_reply":
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "name": call["name"],
+                            "content": self._json_text(
+                                self._owner_reply_required_result(pending_owner_messages),
+                                self.result_char_limit,
+                            ),
+                        })
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="active",
+                            reason="owner_reply_required_before_action",
+                        )
+                        continue
 
                     if approval_encountered:
                         messages.append({
