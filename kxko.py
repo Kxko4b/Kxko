@@ -7238,35 +7238,64 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             return True
 
-        wait_task_id = str(uuid.uuid5(
-            uuid.NAMESPACE_URL,
-            "kxko-approval-wait:" + runtime_task_id + ":" + (approval_hash or "missing"),
-        ))
-        wait_task = runtime_journal.get(wait_task_id)
-        if wait_task and wait_task.get("status") == "completed":
-            print(
-                "KXKO V2: approval remains pending; independent work chunk is complete. "
-                "Skipping further model calls until the approval state changes.",
-                "| wait_task=" + wait_task_id,
-            )
-            return True
-
         try:
             wait_interval = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS", "120"))
         except (TypeError, ValueError):
             wait_interval = 120
         wait_interval = max(30, min(900, wait_interval))
-        if wait_task:
-            elapsed = max(0.0, time.time() - float(wait_task.get("updated_at", 0) or 0))
+        try:
+            max_wait_chunks = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS", "5"))
+        except (TypeError, ValueError):
+            max_wait_chunks = 5
+        max_wait_chunks = max(1, min(20, max_wait_chunks))
+
+        wait_base = "kxko-approval-wait:" + runtime_task_id + ":" + (approval_hash or "missing")
+        completed_wait_tasks = []
+        wait_task = None
+        wait_task_id = None
+        wait_chunk = None
+        latest_completed = None
+
+        # Allow several bounded, separately checkpointed chunks of useful work
+        # while the original approval is pending. Each chunk has a stable ID;
+        # once the configured limit is reached, polling continues without models.
+        for chunk_index in range(1, max_wait_chunks + 1):
+            candidate_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                wait_base + ":chunk:" + str(chunk_index),
+            ))
+            candidate = runtime_journal.get(candidate_id)
+            if candidate and candidate.get("status") == "completed":
+                completed_wait_tasks.append(candidate)
+                latest_completed = candidate
+                continue
+            wait_task_id = candidate_id
+            wait_task = candidate
+            wait_chunk = chunk_index
+            break
+
+        if wait_task_id is None:
+            print(
+                "KXKO V2: approval remains pending; independent-work chunk limit reached. "
+                "No further model/API calls until the approval state changes.",
+                "| completed_chunks=" + str(len(completed_wait_tasks)),
+                "| max_chunks=" + str(max_wait_chunks),
+            )
+            return True
+
+        reference_task = wait_task or latest_completed
+        if reference_task:
+            elapsed = max(0.0, time.time() - float(reference_task.get("updated_at", 0) or 0))
             if elapsed < wait_interval:
                 remaining = max(1, int(wait_interval - elapsed))
                 print(
-                    "KXKO V2: approval is pending; independent task checkpoint is recent. "
+                    "KXKO V2: approval is pending; independent-work checkpoint is recent. "
                     "No model/API call this cycle.",
                     "| wait_task=" + wait_task_id,
                     "| next_check_seconds=" + str(remaining),
                 )
                 return True
+
 
         summary = "the requested operation"
         if approval_hash:
@@ -7288,8 +7317,30 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             goal_text + " — make independent progress while owner approval is pending"
         )[:2000]
         wait_context["approval_wait_summary"] = summary
+        completed_summaries = []
+        for completed_task in completed_wait_tasks:
+            completed_session = (
+                (completed_task.get("checkpoint") or {}).get("agent_session") or {}
+            )
+            for previous_message in reversed(completed_session.get("messages", [])):
+                if (
+                    isinstance(previous_message, dict)
+                    and previous_message.get("role") == "assistant"
+                    and isinstance(previous_message.get("content"), str)
+                    and previous_message.get("content").strip()
+                ):
+                    completed_summaries.append(
+                        previous_message["content"].strip()[:500]
+                    )
+                    break
+        wait_context["approval_wait_chunk"] = wait_chunk
+        wait_context["approval_wait_previous_work"] = completed_summaries[-max_wait_chunks:]
         wait_context["instruction"] = (
-            "The primary task is safely parked while the owner decides whether to approve: "
+            "This is independent-work chunk " + str(wait_chunk) + " of at most "
+            + str(max_wait_chunks) + ". Previously completed chunks: "
+            + json.dumps(completed_summaries[-max_wait_chunks:], ensure_ascii=False)
+            + ". Do not repeat that work. "
+            + "The primary task is safely parked while the owner decides whether to approve: "
             + summary + ". Do not retry, imitate, or work around that exact pending operation. "
             "Do not request another approval. Continue the same project using a genuinely "
             "independent, useful step that does not depend on the pending operation. Prefer "
@@ -7303,6 +7354,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "KXKO V2: original task parked for owner approval; starting a separate "
             "independent-work checkpoint.",
             "| wait_task=" + wait_task_id,
+            "| chunk=" + str(wait_chunk) + "/" + str(max_wait_chunks),
             "| approval_mapping_exists=" + str(mapping_exists).lower(),
         )
         try:
