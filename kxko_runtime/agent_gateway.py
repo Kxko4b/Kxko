@@ -141,8 +141,10 @@ class SupabaseToolTransport:
             elif isinstance(value, list):
                 for child in value[-30:]:
                     visit(child, depth + 1)
-        for message in messages[-12:]:
-            if isinstance(message, dict) and message.get("role") in {"user", "system"}:
+        for message in messages[-20:]:
+            # System prompts describe every available integration, so inspecting
+            # them would falsely classify almost every task as needing the web.
+            if isinstance(message, dict) and message.get("role") == "user":
                 visit(message.get("content", ""))
         return "\\n".join(parts).casefold()
 
