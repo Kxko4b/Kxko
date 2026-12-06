@@ -45,6 +45,28 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertTrue(kxko.roblox_game_development_requested(messages, []))
         self.assertFalse(kxko.roblox_plugin_repair_requested(messages, self.stale_recovery_goal()))
 
+    def test_rail_builder_visibility_issue_overrides_persistent_game_goal(self):
+        messages = self.owner_message(
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
+        )
+        active_game_goal = [
+            (92, "Roblox game development in existing Place1", "active")
+        ]
+
+        self.assertTrue(kxko.owner_message_requires_action(messages))
+        self.assertTrue(kxko.rail_builder_plugin_visibility_issue(messages))
+        self.assertFalse(kxko.roblox_game_development_requested(messages, active_game_goal))
+        self.assertTrue(kxko.roblox_plugin_repair_requested(messages, active_game_goal))
+
+    def test_explicit_game_development_correction_still_beats_old_plugin_repair(self):
+        messages = self.owner_message(
+            "Stop Rail Builder plugin repair for now. Resume Roblox game development "
+            "in the existing Place1 and focus on building the game."
+        )
+        self.assertFalse(kxko.rail_builder_plugin_visibility_issue(messages))
+        self.assertTrue(kxko.roblox_game_development_requested(messages, []))
+        self.assertFalse(kxko.roblox_plugin_repair_requested(messages, []))
+
     def test_direct_rail_builder_repair_is_still_classified_as_plugin_repair(self):
         messages = self.owner_message(
             "Fix the duplicate Rail Builder toolbar button in the installed Roblox Studio plugin."
