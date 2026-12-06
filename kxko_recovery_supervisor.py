@@ -620,7 +620,9 @@ def process_incidents() -> None:
             report_supabase_event(
                 "diagnosis_completed",
                 "diagnosed_safe_plan_pending_primary_agent" if diagnosis_is_safe_to_resume(analysis, item)
-                else "repair_candidate" if isinstance(analysis, dict) and analysis.get("code_change_required") is True
+                else "repair_candidate" if repair_gate(
+                    analysis, approval_mode.get("active") is True, item
+                )[0]
                 else "owner_review_required",
                 item=item, model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
                 details={
