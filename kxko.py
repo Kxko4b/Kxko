@@ -8137,6 +8137,28 @@ Important distinctions:
 """
         print("RAIL BUILDER PRIORITY SUBTASK: overriding Place1 modelling until plugin visibility is restored.")
 
+    if isinstance(nvidia_recovery_diagnosis, dict):
+        recovery = nvidia_recovery_diagnosis.get("verified_recovery", {})
+        if isinstance(recovery, dict) and recovery.get("mode") == "diagnosis_only":
+            plan = nvidia_recovery_diagnosis.get("safe_repair_plan", [])
+            verification = nvidia_recovery_diagnosis.get("verification_plan", "")
+            plan_lines = "\\n".join(
+                "- " + str(item)[:700]
+                for item in plan[:8]
+            ) if isinstance(plan, list) else "- " + str(plan)[:3000]
+            task_instruction += (
+                "\\n\\nMANDATORY VERIFIED NVIDIA RECOVERY HANDOFF\\n"
+                "The independent supervisor has verified the following recovery plan. "
+                "Apply it now; do not merely restate it, ask the owner to test it, or "
+                "continue the failed tool-call loop.\\n"
+                + plan_lines
+                + "\\nVerification required: " + str(verification)[:2000]
+                + "\\nDo not repeat the rejected identical read_script/status calls. "
+                "Use one genuinely distinct, targeted Roblox Studio operation based "
+                "on already-known Explorer paths, verify its fresh result, then continue "
+                "the actual owner subtask. Never claim completion from a diagnosis alone."
+            )
+
     task_payload = _v2_build_task_payload(
         context,
         owner_task_messages,
