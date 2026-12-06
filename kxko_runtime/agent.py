@@ -160,6 +160,13 @@ class ContinuousToolAgent:
         detected_operation = operation
         for _ in range(3):
             nested = payload.get("arguments")
+            if isinstance(nested, str):
+                try:
+                    decoded_nested = json.loads(nested)
+                except (TypeError, ValueError):
+                    decoded_nested = None
+                if isinstance(decoded_nested, Mapping):
+                    nested = decoded_nested
             if isinstance(nested, Mapping):
                 detected_operation = str(payload.get("operation") or detected_operation or "") or None
                 payload = dict(nested)
@@ -487,6 +494,9 @@ class ContinuousToolAgent:
         name = call["name"]
         arguments = call["arguments"]
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
+        if name == "roblox_studio":
+            canonical_arguments = self._canonical_roblox_arguments(arguments, operation)
+            operation = canonical_arguments.get("operation") or operation
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
         scenery_signature = None
         if name == "roblox_studio" and operation == "scenery_batch":
