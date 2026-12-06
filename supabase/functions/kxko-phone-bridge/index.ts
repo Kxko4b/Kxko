@@ -307,7 +307,7 @@ async function permissionRequest(b: any) {
   // expires. Do not create a fresh prompt each time the agent re-plans the same
   // operation after consuming the approved request.
   const existing = await rest("GET", "kxko_permission_requests",
-    "?select=id,status&owner_id=eq." + OWNER_ID +
+    "?select=id,status,action&owner_id=eq." + OWNER_ID +
     "&status=in.(pending,approved)&expires_at=gt." + nowFilter +
     "&action=cs." + filter + "&order=requested_at.desc&limit=20");
 
@@ -337,7 +337,12 @@ async function permissionRequest(b: any) {
     return { created: false, already_pending: true, request_id: pending.id };
   }
 
-  const approved = (existing ?? []).filter((row: any) => row.status === "approved");
+  const approved = [];
+  for (const row of existing ?? []) {
+    if (row.status === "approved" && await automaticAuthorizationStillActive(row.action)) {
+      approved.push(row);
+    }
+  }
   if (approved.length) {
     const ids = approved.map((row: any) => row.id).filter(isUuid);
     const audits = ids.length
