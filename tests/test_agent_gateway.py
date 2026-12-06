@@ -168,6 +168,42 @@ class ToolGatewayClientTests(unittest.TestCase):
         arguments = json.loads(result["message"]["tool_calls"][0]["function"]["arguments"])
         self.assertEqual(arguments["operation"], "status")
 
+
+    def test_following_turn_stays_on_assist_route_after_native_gateway_failure(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid", 502, "upstream failed", {},
+            io.BytesIO(b'{"error":"OpenRouter unavailable"}')
+        )
+        assist_response = FakeResponse({
+            "provider": "groq",
+            "model": "llama-tool-model",
+            "text": json.dumps({"kind": "final", "content": "Still working."}),
+        })
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, assist_response, assist_response],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+                model="openrouter/free",
+            )
+            first = client([{"role": "user", "content": "Start."}], [])
+            second = client(
+                [{"role": "user", "content": "Continue."}],
+                [],
+                model=first["model"],
+            )
+
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(send.call_args_list[1].args[0].full_url, "https://gateway.invalid/ai-assist")
+        self.assertEqual(send.call_args_list[2].args[0].full_url, "https://gateway.invalid/ai-assist")
+        self.assertTrue(second["multi_provider_fallback"])
+
     def test_multi_provider_fallback_can_return_final_assistant_message(self):
         import io
         import urllib.error
