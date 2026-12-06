@@ -2590,6 +2590,75 @@ def block_roblox_scenery_focus(error):
     return save_roblox_scenery_focus(focus)
 
 
+def rail_builder_phone_reply_block_reason(owner_rows, conversation_id, message_ids, body):
+    """Stop unsupported Rail Builder success claims and unbound phone replies."""
+    rows = [
+        row for row in (owner_rows or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ]
+    if not rows:
+        return "A Rail Builder reply needs the exact current owner message; none is attached to this task."
+    latest = rows[-1]
+    expected_message_id = str(latest[0] or "").strip()
+    expected_conversation_id = str(latest[1] or "").strip()
+    if not expected_message_id or not expected_conversation_id:
+        return "The current owner message is missing its stable message or conversation ID."
+    if conversation_id != expected_conversation_id:
+        return "Use the conversation ID attached to the latest owner message."
+    if expected_message_id not in set(message_ids or []):
+        return "Include the exact latest owner message ID when replying about Rail Builder."
+
+    reply_text = str(body or "").casefold()
+    owner_text = str(latest[3] or "").casefold()
+
+    visibility_claim = any(marker in reply_text for marker in (
+        "installed and active",
+        "successfully installed",
+        "is now installed",
+        "now installed",
+        "is active in roblox studio",
+        "toolbar is visible",
+        "is now visible",
+        "now appears in the plugins",
+        "is showing in the plugins",
+        "you can use the 'rail builder'",
+        "successfully restored",
+        "has been restored",
+        "is working again",
+        "is fixed",
+    ))
+    removal_claim = any(marker in reply_text for marker in (
+        "track-builder plugin has been removed",
+        "track builder plugin has been removed",
+        "removed the conflicting track-builder",
+        "removed the previous track-builder",
+        "uninstalled the conflicting track-builder",
+    ))
+
+    owner_confirms_visible = (
+        "rail builder" in owner_text
+        and any(marker in owner_text for marker in (
+            "i can see", "is visible", "toolbar is back", "it's back",
+            "it is back", "is showing now", "appears now", "works now",
+        ))
+    )
+    owner_confirms_removed = (
+        ("track-builder" in owner_text or "track builder" in owner_text)
+        and any(marker in owner_text for marker in ("removed", "deleted", "uninstalled"))
+    )
+    if visibility_claim and not owner_confirms_visible:
+        return (
+            "Do not report Rail Builder as installed, active, visible, restored or working: "
+            "there is no live confirmation from the owner that its toolbar is visible."
+        )
+    if removal_claim and not owner_confirms_removed:
+        return (
+            "Do not claim the conflicting Track-Builder plugin was removed: "
+            "there is no owner confirmation of that exact change."
+        )
+    return None
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     rows = [
@@ -8277,6 +8346,12 @@ Important distinctions:
             })
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
+            if rail_builder_plugin_issue:
+                reply_block = rail_builder_phone_reply_block_reason(
+                    owner_task_messages, conversation_id, message_ids, body
+                )
+                if reply_block:
+                    raise RuntimeError(reply_block)
             if not phone_enabled():
                 raise RuntimeError("Phone messaging is disabled; the owner message will remain pending.")
             # Make retries for the same inbox IDs idempotent and only acknowledge
