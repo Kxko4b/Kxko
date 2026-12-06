@@ -133,6 +133,11 @@ class ContinuousToolAgent:
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
+        # Detect alternating read-only tool loops without ending the active task.
+        self._recent_tool_names: list[str] = []
+        self._loop_guard_pair: frozenset[str] | None = None
+        self._loop_guard_until = 0.0
+        self._loop_guard_stage = 0
 
     @staticmethod
     def _json_text(value: Any, limit: int) -> str:
@@ -580,7 +585,66 @@ class ContinuousToolAgent:
                     self._scenery_batch_signatures.add(signature)
                     self._scenery_batch_count += 1
 
+    def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
+        """Block a repeated A-B-A-B tool loop while preserving this same run."""
+        now = time.monotonic()
+        if self._loop_guard_pair and now < self._loop_guard_until:
+            if name in self._loop_guard_pair:
+                # Trying either blocked tool during the first minute escalates
+                # both tools to a two-minute exclusion window.
+                if self._loop_guard_stage < 2:
+                    self._loop_guard_stage = 2
+                    self._loop_guard_until = now + 120.0
+                remaining = max(1, int(self._loop_guard_until - now + 0.999))
+                pair = sorted(self._loop_guard_pair)
+                return {
+                    "success": False, "status": "blocked",
+                    "error_type": "repeated_tool_loop_diversion",
+                    "blocked_tools": pair,
+                    "diversion_seconds_remaining": remaining,
+                    "reason": (
+                        "LOOP GUARD: both tools are unavailable during this diversion: "
+                        + ", ".join(pair) + f" ({remaining}s remaining). Continue this same "
+                        "task conversation immediately with a materially different available "
+                        "tool or useful task step. Do not wait, pause, finish, restart the cycle, "
+                        "or alternate between the blocked tools."
+                    ),
+                }
+            return None
+
+        if self._loop_guard_pair and now >= self._loop_guard_until:
+            self._loop_guard_pair = None
+            self._loop_guard_until = 0.0
+            self._loop_guard_stage = 0
+
+        self._recent_tool_names.append(name)
+        self._recent_tool_names = self._recent_tool_names[-4:]
+        if len(self._recent_tool_names) == 4:
+            a, b, c, d = self._recent_tool_names
+            if a == c and b == d and a != b:
+                self._loop_guard_pair = frozenset((a, b))
+                self._loop_guard_stage = 1
+                self._loop_guard_until = now + 60.0
+                pair = sorted(self._loop_guard_pair)
+                return {
+                    "success": False, "status": "blocked",
+                    "error_type": "repeated_tool_loop_diversion",
+                    "blocked_tools": pair,
+                    "diversion_seconds_remaining": 60,
+                    "reason": (
+                        "LOOP GUARD: the same two tools have alternated repeatedly. Both are "
+                        "unavailable for 60 seconds: " + ", ".join(pair) + ". Continue this same "
+                        "task conversation using a different available tool, another research "
+                        "angle, another application, or a concrete authorized task step. Do not "
+                        "wait, pause, finish, or restart the cycle."
+                    ),
+                }
+        return None
+
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+        diversion = self._loop_guard_result(call["name"])
+        if diversion is not None:
+            return call, diversion
         spec = self.tool_specs.get(call["name"])
         cache_key = None
         name = call["name"]
