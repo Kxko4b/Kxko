@@ -35,6 +35,18 @@ class CapabilityRegistryTests(unittest.TestCase):
         self.assertEqual(result["matched"], 1)
         self.assertEqual(result["capabilities"][0]["name"], "roblox.health")
 
+    def test_discovery_accepts_underscored_roblox_category_alias(self):
+        self.registry.register(
+            name="roblox_studio",
+            category="Roblox Studio",
+            description="Create scenery with the scenery_batch operation.",
+            parameters={"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            handler=lambda _args: {"success": True},
+        )
+        result = self.registry.discover(query="scenery", category="roblox_studio")
+        self.assertEqual(result["matched"], 1)
+        self.assertEqual(result["capabilities"][0]["name"], "roblox_studio")
+
     def test_invocation_validates_required_and_unknown_fields(self):
         self.registry.register(
             name="applications.focus",
