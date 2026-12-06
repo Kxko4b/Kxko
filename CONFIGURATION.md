@@ -21,8 +21,8 @@ The default settings are:
     "enabled": true,
     "provider_order": ["ollama"],
     "complex_task_provider_order": ["openrouter_assist", "ollama_coder", "ollama"],
-    "timeout_seconds": 45,
-    "local_timeout_seconds": 120,
+    "timeout_seconds": 1,
+    "local_timeout_seconds": 1,
     "openrouter_assist_model": "openrouter/free",
     "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist"
   }
@@ -113,11 +113,11 @@ On startup, `database()` applies idempotent SQLite migrations inside a transacti
     "redact_sensitive": true
   },
   "browser": {
-    "max_response_bytes": 2000000,
-    "max_requests_per_action": 50,
-    "max_redirects": 8,
-    "max_content_chars": 10000,
-    "navigation_timeout_seconds": 30
+    "max_response_bytes": 5000000,
+    "max_requests_per_action": 400,
+    "max_redirects": 20,
+    "max_content_chars": 400000,
+    "navigation_timeout_seconds": 1
   }
 }
 ```
