@@ -6351,8 +6351,14 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
         delivered = bool(row and row[0])
 
     if not delivered:
-        if isinstance(tool_call_id, str) and tool_call_id:
-            with database_connection() as con:
+        with database_connection() as con:
+            if event_id:
+                # Do not let a failed request surface later as an orphan prompt.
+                con.execute(
+                    "DELETE FROM phone_outbox WHERE id=? AND sent_at IS NULL",
+                    (event_id,),
+                )
+            if isinstance(tool_call_id, str) and tool_call_id:
                 con.execute(
                     "DELETE FROM agent_state WHERE key=?",
                     ("v2_approval:" + action_hash,),
