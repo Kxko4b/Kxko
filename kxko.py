@@ -6373,8 +6373,9 @@ def _v2_find_approval_tool_reference(messages, action_hash):
                 if not name or not isinstance(arguments, dict):
                     continue
                 action = {"type": name, **arguments}
-                if action_failure_signature(action) != action_hash:
-                    continue
+                # The tool result already binds this approval hash to this exact
+                # tool_call_id. Re-hashing reconstructed arguments is brittle
+                # because adapters may normalize optional fields.
                 return {
                     "tool_call_id": call_id,
                     "tool_name": name,
