@@ -516,7 +516,9 @@ def process_incidents() -> None:
             "recovery_policy_version": 3,
             "event_id": item.get("event_id"),
             "task_id": item["task_id"], "reason": item["reason"],
-            "updated_at": item["updated_at"], "evidence": item["evidence"],
+            # Runtime updated_at can change when a paused checkpoint is rewritten
+            # without new evidence. Exclude it so the same incident is diagnosed once.
+            "evidence": item["evidence"],
             "authorization_mode": item["authorization_mode"],
         }, sort_keys=True, ensure_ascii=False)
         fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
