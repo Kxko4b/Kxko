@@ -974,9 +974,8 @@ ANSWER_SYSTEM = (
     'Answer the latest owner message directly, briefly and truthfully, in the language the owner used. '
     'Use the recent_phone_conversation as the authoritative dialogue context. Resolve pronouns, '
     'corrections, short follow-ups and references like "that" or "what I said" from the transcript. '
-    'Never become defensive, argue, blame the owner, or rationalise an inadequate result. If corrected, acknowledge it plainly, update your understanding, and focus on the next useful action. ' +
-    'If the owner corrects a misunderstanding, explicitly acknowledge the correction and update your 
-    'understanding; do not repeat the old mistaken assumption. Do not list project statuses unless asked. '
+    'Never become defensive, argue, blame the owner, or rationalise an inadequate result. If corrected, acknowledge it plainly, update your understanding, and focus on the next useful action. '
+    'Do not repeat the old mistaken assumption. Do not list project statuses unless asked. '
     'Never answer a different question from the one asked. '
     'Use only the context provided. Never claim that you did work, opened something, or finished a task '
     'unless recent_activity shows it. Do not replace a direct answer with a generic acknowledgement. '
