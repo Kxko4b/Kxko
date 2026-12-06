@@ -20,7 +20,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from kxko_repair_engine import apply_nvidia_repair
 
 ROOT = Path(__file__).resolve().parent
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
@@ -31,7 +30,10 @@ ASSIST_URL = os.environ.get(
     "KXKO_AI_ASSIST_URL",
     "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
 ).strip()
-POLL_SECONDS = max(10, min(120, int(os.environ.get("KXKO_SUPERVISOR_INTERVAL", "20"))))
+try:
+    POLL_SECONDS = max(10, min(120, int(os.environ.get("KXKO_SUPERVISOR_INTERVAL", "20"))))
+except (TypeError, ValueError):
+    POLL_SECONDS = 20
 STOP = False
 LOG = logging.getLogger("kxko_recovery_supervisor")
 SECRET_PATTERNS = [
@@ -331,6 +333,11 @@ def process_incidents() -> None:
                 and analysis.get("requires_owner_approval") is False
             ):
                 try:
+                    # Import only at the repair stage. A missing/broken
+                    # repair module must be recorded as a repair failure, not crash
+                    # the independent monitor before it can keep diagnosing incidents.
+                    from kxko_repair_engine import apply_nvidia_repair
+
                     repair = apply_nvidia_repair(
                         ROOT, item["task_id"], diagnosis,
                         lambda current: ask_nvidia_patch(item, current, logs),
@@ -363,22 +370,49 @@ def _stop(*_args: Any) -> None:
 
 
 def main() -> int:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(
+            "NVIDIA-SUPERVISOR startup could not create its state directory: "
+            + type(error).__name__ + ": " + str(error),
+            flush=True,
+        )
+        return 1
+
+    # sync_service.py already redirects this process's stdout/stderr to the
+    # supervisor log. Do not open the same Windows log file a second time via
+    # FileHandler; that can cause sharing/locking problems and obscures startup.
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | NVIDIA-SUPERVISOR | %(levelname)s | %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(STATE_DIR / "recovery_supervisor.log", encoding="utf-8"),
-        ],
+        handlers=[logging.StreamHandler()],
+        force=True,
     )
-    signal.signal(signal.SIGINT, _stop)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, _stop)
-    init_incidents()
-    LOG.info("Independent NVIDIA recovery supervisor started (isolated code repair; tests required; push-only, no merge/deploy).")
+    try:
+        signal.signal(signal.SIGINT, _stop)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, OSError) as error:
+        LOG.warning("Signal handlers could not be installed: %s", error)
+
+    incidents_ready = False
+    LOG.info(
+        "Independent NVIDIA recovery supervisor started "
+        "(isolated code repair; tests required; push-only, no merge/deploy)."
+    )
     while not STOP:
-        process_incidents()
+        try:
+            if not incidents_ready:
+                init_incidents()
+                incidents_ready = True
+                LOG.info("Incident journal ready: %s", INCIDENT_DB)
+            process_incidents()
+        except Exception:
+            # One bad incident, database hiccup or transient service problem
+            # must not kill the monitor and trigger a one-second restart loop.
+            LOG.exception("NVIDIA supervisor cycle failed; will retry after the poll interval.")
+            incidents_ready = False
         for _ in range(POLL_SECONDS):
             if STOP:
                 break
