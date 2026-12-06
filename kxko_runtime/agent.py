@@ -102,6 +102,8 @@ class ContinuousToolAgent:
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
         self._observation_signatures: set[str] = set()
+        # Prevent a model from churning the scene with repeated tiny replacement batches.
+        self._scenery_batch_completed = False
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -389,6 +391,19 @@ class ContinuousToolAgent:
         arguments = call["arguments"]
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
+        if name == "roblox_studio" and operation == "scenery_batch" and self._scenery_batch_completed:
+            return call, {
+                "success": True,
+                "duplicate_suppressed": True,
+                "scenery_batch_blocked": True,
+                "note": (
+                    "A scenery_batch already succeeded in this task run. This second batch was NOT "
+                    "executed, to prevent repetitive replacement groups and scenery churn. Do not "
+                    "try another scenery_batch with renamed groups or shifted coordinates. Inspect "
+                    "the existing Workspace.Kxko_Scenery state and take a genuinely different next "
+                    "step only if needed."
+                ),
+            }
         if observation:
             signature = self._failure_signature(name, arguments, "observation")
             if signature in self._observation_signatures:
@@ -445,6 +460,8 @@ class ContinuousToolAgent:
         if not failed:
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
+            if name == "roblox_studio" and operation == "scenery_batch":
+                self._scenery_batch_completed = True
             if name == "roblox_studio" and operation in {
                 "create_instance", "scenery_batch", "update_instance",
                 "delete_instance", "write_script",
