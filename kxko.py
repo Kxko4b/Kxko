@@ -11025,11 +11025,11 @@ def autonomous_cycle(run_deadline=None):
                     "created_at": time.time(),
                 }
                 with (state_dir / "nvidia_incident_queue.jsonl").open("a", encoding="utf-8") as spool:
-                    spool.write(json.dumps(incident, ensure_ascii=False) + "\\n")
+                    spool.write(json.dumps(incident, ensure_ascii=False) + "\n")
                 queue_phone_notification(
                     "problem",
                     "Kxko's agent session failed.",
-                    safe_v2_error[:1200] + "\\nNVIDIA has received the same diagnostic context.",
+                    safe_v2_error[:1200] + "\nNVIDIA has received the same diagnostic context.",
                     incident_id,
                 )
                 sync_phone_outbox()
