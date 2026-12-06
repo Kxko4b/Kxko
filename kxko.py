@@ -1617,6 +1617,7 @@ def run_approved_phone_action(permissions, budget):
                 and browser_url_requires_owner_permission(action.get("url", ""))
             )
             approved_interaction = action.get("type") == "external_interaction"
+            approved_file_mutation = action.get("type") in {"write_file", "edit_file"}
             approved_v2_shell = (
                 action.get("type") == "run_shell"
                 and _v2_has_pending_approval(expected_hash)
@@ -1634,6 +1635,7 @@ def run_approved_phone_action(permissions, budget):
                     authorized_path is None
                     and not approved_launch
                     and not approved_browser_open
+                    and not approved_file_mutation
                     and not approved_v2_shell
                 ):
                     raise ValueError("This permission is not for an eligible one-time action.")
@@ -4274,15 +4276,12 @@ def external_path_target(action):
         # canonicalizes the requested target before this check.
         return target
 
-    # Existing external edits remain restricted; broad exploration does not
-    # grant broad write access.
-    if kind == "edit_file":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        exact = (Path(local_app_data) / "Roblox" / "Plugins" / "LocalScript.rbxmx").resolve() if local_app_data else None
-        if target != exact or not target.is_file():
-            raise PermissionError("External edits are limited to the exact approved Rail Builder plugin source.")
+    # External mutations are authorized later against this exact canonical path,
+    # after the owner approves the exact proposed operation and content.
+    if kind == "edit_file" and not target.is_file():
+        raise FileNotFoundError("The requested file does not exist for editing.")
     if kind == "write_file" and target.exists():
-        raise FileExistsError("Existing files cannot be overwritten, including with approval.")
+        raise FileExistsError("File already exists; use edit_file after inspecting it.")
     return target
 
 
@@ -6071,34 +6070,30 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "edit_file":
         path = safe_path(action["path"], approved_path)
         in_workspace = path.is_relative_to(WORKSPACE.resolve())
-        approved_rail_builder_source = False
+        approved_external_edit = False
         if not in_workspace:
-            # The only external edit exception is the exact Rail Builder XML
-            # named in Studio's stack trace, and only when this action's exact
-            # resolved path matches the one-time approved path.
             try:
                 external_target = external_path_target(action)
                 approved_target = Path(approved_path).resolve() if approved_path else None
-                approved_rail_builder_source = (
+                approved_external_edit = (
                     external_target is not None
                     and external_target == path
                     and approved_target == path
                 )
             except (OSError, ValueError, PermissionError):
-                approved_rail_builder_source = False
-        if not in_workspace and not approved_rail_builder_source:
-            raise ValueError(
-                "Editing outside the workspace is restricted to the exact "
-                "owner-approved Rail Builder plugin source."
+                approved_external_edit = False
+        if not in_workspace and not approved_external_edit:
+            raise PermissionError(
+                "Editing outside the workspace requires exact one-time owner approval "
+                "for this file and this proposed content."
             )
 
         editable_extensions = {
             ".html", ".htm", ".css", ".js", ".mjs", ".json",
             ".md", ".txt", ".py", ".xml", ".rbxmx", ".svg", ".yml",
-            ".yaml", ".toml", ".ini", ".sql", ".csv",
+            ".yaml", ".toml", ".ini", ".sql", ".csv", ".ps1", ".bat",
+            ".cmd", ".sh", ".lua", ".cfg", ".conf", ".properties",
         }
-        if path.suffix.casefold() == ".rbxmx" and not approved_rail_builder_source:
-            raise ValueError("RBXMX editing is limited to the exact owner-approved Rail Builder plugin source.")
         if path.suffix.casefold() not in editable_extensions:
             raise ValueError("This file type is not editable through edit_file.")
         if not path.is_file():
@@ -6111,17 +6106,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             raise ValueError("Updated file exceeds the editing size limit.")
 
         backup_path = None
-        if approved_rail_builder_source:
-            # Enforce the one narrowly approved transformation: removing an
-            # identical second Rail Builder script. The helper validates XML
-            # and preserves every byte outside the Source CDATA payload.
-            current_xml = path.read_text(encoding="utf-8")
-            expected_xml = deduplicate_rail_builder_plugin_xml(current_xml)
-            if content != expected_xml:
-                raise ValueError(
-                    "The approved Rail Builder edit must contain only the verified duplicate-script removal."
-                )
-
+        if approved_external_edit:
+            # Keep a verified rollback copy before any approved external edit.
             backup_path = path.with_name(
                 path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             )
@@ -6129,7 +6115,7 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             with backup_path.open("xb") as backup_file:
                 backup_file.write(original_bytes)
             if backup_path.read_bytes() != original_bytes:
-                raise OSError("The timestamped plugin backup did not verify byte-for-byte.")
+                raise OSError("The timestamped external-file backup did not verify byte-for-byte.")
 
         # Replace atomically so an interrupted write cannot leave a partial source file.
         temporary_path = path.with_name(
@@ -6679,7 +6665,7 @@ ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but 
 
 REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
 
-Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. For outside-workspace file reads/writes, choose the exact file action and the runtime will request approval automatically. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
+Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. Before EVERY file creation or edit (inside or outside the workspace), submit the exact proposed write_file or edit_file action for one-time owner approval. Do not modify the file before approval. The runtime queues the exact action and executes it only once after approval. Read-only inspection does not require mutation approval. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -11484,82 +11470,8 @@ def autonomous_cycle(run_deadline=None):
                 kind = "roblox_studio"
                 roblox_explorer_recovery_forced = True
 
-        if roblox_game_scope and kind != "roblox_studio":
-            fallback_action = roblox_game_development_action(owner_task_messages, goals, context)
-            if fallback_action is None:
-                fallback_action = {
-                    "type": "roblox_studio",
-                    "operation": "explorer",
-                    "arguments": json.dumps({"root_path": "game", "max_depth": 5}),
-                }
-            action = fallback_action
-            decision["action"] = action
-            decision["summary"] = (
-                "The active task is Roblox game development in existing Place1. "
-                "Blocked unrelated repository/workspace work and redirected to a supported "
-                "operation in the already-open Studio session."
-            )
-            kind = action["type"]
-            print("ROBLOX GAME SCOPE GUARD: blocked unrelated repository/workspace action.")
-        if roblox_plugin_scope and kind in {
-            "read_file", "write_file", "edit_file", "list_files",
-            "create_project_plan", "update_project_task", "register_project", "update_project",
-        }:
-            normalized_target = str(action.get("path", "")).replace("\\", "/").casefold().lstrip("./")
-            allowed_plugin_source = (
-                (normalized_target.startswith("roblox_studio/") or "/roblox_studio/" in normalized_target)
-                or normalized_target.endswith("/roblox_studio_bridge.py")
-                or normalized_target.endswith("/roblox_studio_installer.py")
-                or normalized_target.endswith("/kxko.py")
-                or "tests/test_roblox_studio_" in normalized_target
-            )
-            allowed_external_plugin_read = False
-            allowed_external_plugin_edit = False
-            allowed_external_plugin_backup = False
-            if kind == "read_file":
-                try:
-                    allowed_external_plugin_read = is_roblox_plugin_read_target(action)
-                except (OSError, ValueError):
-                    allowed_external_plugin_read = False
-            elif kind == "edit_file":
-                local_app_data = os.environ.get("LOCALAPPDATA")
-                try:
-                    exact = (Path(local_app_data) / "Roblox" / "Plugins" / "LocalScript.rbxmx").resolve() if local_app_data else None
-                    allowed_external_plugin_edit = external_path_target(action) == exact and exact.is_file()
-                except (OSError, ValueError):
-                    allowed_external_plugin_edit = False
-            elif kind == "write_file":
-                local_app_data = os.environ.get("LOCALAPPDATA")
-                try:
-                    plugin_dir = (Path(local_app_data) / "Roblox" / "Plugins").resolve() if local_app_data else None
-                    backup = external_path_target(action)
-                    allowed_external_plugin_backup = (
-                        plugin_dir is not None
-                        and backup.parent == plugin_dir
-                        and backup.name.startswith("LocalScript.rbxmx.backup-")
-                        and not backup.exists()
-                    )
-                except (OSError, ValueError):
-                    allowed_external_plugin_backup = False
-            if kind not in {"read_file", "write_file", "edit_file"} or not (
-                allowed_plugin_source or allowed_external_plugin_read or allowed_external_plugin_edit or allowed_external_plugin_backup
-            ):
-                print(
-                    "ROBLOX SCOPE GUARD: blocked unrelated workspace/bookkeeping action:",
-                    kind,
-                    normalized_target[:180],
-                )
-                action = {
-                    "type": "roblox_studio",
-                    "operation": "status",
-                    "arguments": "{}",
-                }
-                decision["action"] = action
-                decision["summary"] = (
-                    "Keep this task on the Roblox Studio bridge. The proposed workspace "
-                    "or project-bookkeeping action is unrelated; check the live Studio connection instead."
-                )
-                kind = "roblox_studio"
+        # Task scope guides priorities; it must not suppress cross-application
+        # exploration or file work. File mutations are gated by exact approval.
 
         try:
             requested_external_path = external_path_target(action)
@@ -11665,14 +11577,22 @@ def autonomous_cycle(run_deadline=None):
             print("Action paused for one-time owner approval in Kxko-brief.")
             return False
 
-        if requested_external_path is not None:
+        mutation_requires_approval = kind in {"write_file", "edit_file"}
+        if requested_external_path is not None or mutation_requires_approval:
             if not phone_enabled():
                 context["instruction"] = (
-                    "Python blocks file access outside the workspace until a one-time "
-                    "approval can be sent to Kxko-brief. Choose a workspace action instead."
+                    "File changes are paused because one-time owner approval is required "
+                    "and the Kxko-brief phone approval bridge is unavailable. Do not edit "
+                    "or write the file; continue with read-only research or explain the blocker."
                 )
                 continue
-            reason = redact_sensitive(str(decision.get("summary", "The action needs access outside the workspace.")))[:1000]
+            target_label = (
+                str(requested_external_path)
+                if requested_external_path is not None
+                else str(action.get("path", "the requested file"))
+            )
+            verb = "Create file" if kind == "write_file" else "Edit file" if kind == "edit_file" else "Read external file"
+            reason = redact_sensitive(str(decision.get("summary", "The action needs owner authorization.")))[:1000]
             action_hash = action_failure_signature(action)
             permission_task_id = (
                 str(owner_task_messages[-1][0])
@@ -11704,15 +11624,19 @@ def autonomous_cycle(run_deadline=None):
                 {
                     "action": action,
                     "action_hash": action_hash,
-                    "summary": "Access " + str(requested_external_path),
+                    "summary": verb + ": " + target_label,
                     "reason": reason,
                 },
                 event_id=permission_event_id,
                 sensitive=True,
             )
             sync_phone_outbox()
-            remember("permission_pending", json.dumps({"action_hash": action_hash, "target": redact_sensitive(str(requested_external_path))}))
-            print("Action paused for one-time approval in Kxko-brief.")
+            remember("permission_pending", json.dumps({
+                "action_hash": action_hash,
+                "target": redact_sensitive(target_label),
+                "operation": kind,
+            }))
+            print("Action paused for exact one-time owner approval in Kxko-brief.")
             return False
 
         signature = json.dumps(
