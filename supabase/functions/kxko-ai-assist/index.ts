@@ -1346,6 +1346,68 @@ Deno.serve(async (req) => {
   }
 
   const task = typeof body.task === "string" ? body.task : "";
+
+  // Authenticated telemetry from the local NVIDIA recovery supervisor.
+  // The service-role key never leaves this Edge Function.
+  if (task === "nvidia_supervisor_status") {
+    const eventTypes = new Set([
+      "heartbeat", "incident_detected", "diagnosis_completed",
+      "repair_completed", "repair_failed", "escalation_failed",
+    ]);
+    const eventType = typeof body.event_type === "string" ? body.event_type : "";
+    const status = typeof body.status === "string" ? body.status.slice(0, 80) : "";
+    if (!eventTypes.has(eventType) || !status) {
+      return json(400, { error: "invalid supervisor event" });
+    }
+    const base = setting("SUPABASE_URL");
+    const serviceKey = setting("SUPABASE_SERVICE_ROLE_KEY");
+    if (!base || !serviceKey) {
+      return json(503, { error: "Supabase telemetry credentials unavailable" });
+    }
+    const rawDetails = body.details && typeof body.details === "object" && !Array.isArray(body.details)
+      ? body.details : {};
+    const detailsText = JSON.stringify(rawDetails);
+    if (detailsText.length > 12000) {
+      return json(413, { error: "supervisor event details too large" });
+    }
+    const cycleId = typeof body.cycle_id === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.cycle_id)
+      ? body.cycle_id : null;
+    const row = {
+      event_type: eventType,
+      status,
+      task_id: typeof body.task_id === "string" ? body.task_id.slice(0, 200) : null,
+      reason: typeof body.reason === "string" ? body.reason.slice(0, 200) : null,
+      model: typeof body.model === "string" ? body.model.slice(0, 200) : null,
+      cycle_id: cycleId,
+      details: rawDetails,
+    };
+    try {
+      const endpointBase = base.endsWith("/") ? base.slice(0, -1) : base;
+      const response = await fetch(
+        endpointBase + "/rest/v1/kxko_nvidia_supervisor_events",
+        {
+          method: "POST",
+          headers: {
+            apikey: serviceKey,
+            Authorization: "Bearer " + serviceKey,
+            "Content-Type": "application/json",
+            Prefer: "return=minimal",
+          },
+          body: JSON.stringify(row),
+          signal: AbortSignal.timeout(3000),
+        },
+      );
+      if (!response.ok) {
+        console.log("[KXKO_AI] nvidia_supervisor_telemetry_failed", JSON.stringify({ status: response.status }));
+        return json(502, { error: "telemetry write failed" });
+      }
+      return json(200, { success: true, recorded: true });
+    } catch (error) {
+      console.log("[KXKO_AI] nvidia_supervisor_telemetry_failed", safeDetail(error, serviceKey));
+      return json(502, { error: "telemetry write failed" });
+    }
+  }
   if (task === "roblox_vision") {
     return await runRobloxVision(body as Record<string, unknown>, crypto.randomUUID());
   }
