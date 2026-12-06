@@ -948,18 +948,46 @@ class ContinuousToolAgent:
         if not fresh:
             return messages
 
+        base_instruction = (
+            "NEW OWNER MESSAGE(S) received while this task was running. "
+            "Read and incorporate them before taking another action. They may "
+            "clarify, correct, reprioritise or replace the current task. Treat "
+            "the newest owner message as authoritative where instructions conflict. "
+            "Acknowledge it with a specific phone_reply. If a consequential design "
+            "choice is unclear, ask one concise phone_question rather than guessing."
+        )
+        rail_builder_visibility_update = False
+        for owner_message in fresh:
+            text = str(owner_message.get("text") or "").casefold()
+            if "rail builder" not in text and "rail-builder" not in text:
+                continue
+            has_negative_state = any(marker in text for marker in (
+                "not", "isn't", "isnt", "wasn't", "wasnt", "doesn't", "doesnt",
+                "won't", "wont", "no longer", "gone", "missing", "disappeared",
+            ))
+            has_visibility_state = any(marker in text for marker in (
+                "show", "shwo", "appear", "visible", "toolbar", "plugin tab",
+                "manage plugins", "load", "listed", "there",
+            ))
+            if has_negative_state and has_visibility_state:
+                rail_builder_visibility_update = True
+                break
+
+        if rail_builder_visibility_update:
+            base_instruction += (
+                " PRIORITY: the owner reports that the separate Rail Builder Studio "
+                "plugin is no longer visible. Pause Place1 modelling and diagnose this "
+                "plugin issue now. It is not KxkoBridge; do not confuse bridge status "
+                "with Rail Builder visibility. Inspect Studio's Plugins/Manage Plugins "
+                "UI and the exact installed plugin files as permitted. Do not merely "
+                "acknowledge the report or continue the old game-building plan."
+            )
+
         messages.append({
             "role": "user",
             "content": json.dumps({
                 "owner_messages": fresh,
-                "instruction": (
-                    "NEW OWNER MESSAGE(S) received while this task was running. "
-                    "Read and incorporate them before taking another action. They may "
-                    "clarify, correct, reprioritise or replace the current task. Treat "
-                    "the newest owner message as authoritative where instructions conflict. "
-                    "Acknowledge it with a specific phone_reply. If a consequential design "
-                    "choice is unclear, ask one concise phone_question rather than guessing."
-                ),
+                "instruction": base_instruction,
             }, ensure_ascii=False),
         })
         self._checkpoint(
