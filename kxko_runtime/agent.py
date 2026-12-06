@@ -554,7 +554,7 @@ class ContinuousToolAgent:
                         + ". Stop issuing scenery_batch calls and report the remaining work."
                     ),
                 }
-        if observation:
+        if observation and not no_progress_blocked:
             canonical_observation = self._canonical_roblox_arguments(arguments, operation)
             signature = self._failure_signature(name, canonical_observation, "observation")
             if signature in self._observation_results:
@@ -568,8 +568,9 @@ class ContinuousToolAgent:
                         "observation. No new Studio request was sent. Use this data and choose "
                         "a different diagnostic or a concrete development action."
                     )
+                self._read_only_observation_streak += 1
                 return call, cached_observation
-        if name == "discover_capabilities":
+        if name == "discover_capabilities" and not no_progress_blocked:
             discovery_signature = hashlib.sha256(
                 json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
             ).hexdigest()
@@ -584,6 +585,7 @@ class ContinuousToolAgent:
                         "session. No new search was run. Use the returned capability names and "
                         "schemas now: invoke the relevant capability. Do not search again."
                     )
+                self._read_only_observation_streak += 1
                 return call, repeated_result
 
         # update_roblox_studio_plugin updates KxkoBridge only. Permit one
