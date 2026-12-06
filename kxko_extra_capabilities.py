@@ -186,7 +186,7 @@ def register_extra_capabilities(registry, root: Path, workspace: Path) -> int:
                 "error": result.stderr[:1200]}
 
     def git_recent(args):
-        result = subprocess.run(["git", "-C", str(root), "log", f"-{args['limit']}",
+        result = subprocess.run(["git", "-C", str(root), "log", f"-{args.get('limit', 10)}",
                                  "--date=iso-strict", "--pretty=format:%h%x09%ad%x09%s"],
                                 capture_output=True, text=True, timeout=15, check=False)
         return {"success": result.returncode == 0, "commits": result.stdout[:8000],
@@ -266,7 +266,7 @@ def register_extra_capabilities(registry, root: Path, workspace: Path) -> int:
         ("git.status", "Development", "Read the current Kxko repository branch and working-tree status.", {}, [], git_status),
         ("git.recent_commits", "Development", "Read recent Kxko repository commit subjects and timestamps.", {"limit": {"type": "integer", "minimum": 1, "maximum": 30}}, [], git_recent),
         ("network.public_connectivity", "Diagnostics", "Check DNS and TCP/443 connectivity to an allowlisted public service.", {"host": {"type": "string", "minLength": 1, "maxLength": 120}}, ["host"], public_connectivity),
-        ("browser.summarize_research", "Browser and AI", "Use Kxko AI Assist to summarise browser research text and preserve source URLs. Sends only the supplied page text and source metadata, never cookies or credentials.", {"question": {"type": "string", "maxLength": 500}, "content": {"type": "string", "minLength": 1, "maxLength": 18000}, "sources": {"type": "array", "items": {"type": "object"}, "maxItems": 12}}, ["content"], browser_summarize),
+        ("browser.summarize_research", "Browser and AI", "Use Kxko AI Assist to summarise browser research text and preserve source URLs. Sends only the supplied page text and source metadata, never cookies or credentials.", {"question": {"type": "string", "maxLength": 500}, "content": {"type": "string", "minLength": 1, "maxLength": 18000}, "sources": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string", "maxLength": 180}, "url": {"type": "string", "maxLength": 1000}}, "required": [], "additionalProperties": False}, "maxItems": 12}}, ["content"], browser_summarize),
         ("browser.extract_research_brief", "Browser and AI", "Create a structured research brief from supplied browser text using the AI research-summary route.", {"question": {"type": "string", "maxLength": 500}, "content": {"type": "string", "minLength": 1, "maxLength": 18000}, "sources": {"type": "array", "items": {"type": "object"}, "maxItems": 12}}, ["content"], browser_summarize),
     ]
     for name, category, description, properties, required, handler in registrations:
