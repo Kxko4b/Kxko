@@ -144,7 +144,7 @@ def _normalize_git_diff_path_prefixes(diff: str) -> str:
     for index, line in enumerate(lines):
         if not line.startswith("diff --git "):
             continue
-        match = re.fullmatch(r"diff --git ([^ \\t]+) ([^ \\t]+)", line)
+        match = re.fullmatch(r"diff --git ([^ \t]+) ([^ \t]+)", line)
         if not match:
             continue  # The strict validator below will reject malformed headers.
         old_token, new_token = match.groups()
@@ -153,7 +153,7 @@ def _normalize_git_diff_path_prefixes(diff: str) -> str:
         if (
             old_token.startswith("b/") or new_token.startswith("a/")
             or old_path != new_path or not old_path
-            or old_path.startswith("/") or "\\" in old_path
+            or old_path.startswith("/") or "\" in old_path
             or any(part in {"", ".", ".."} for part in old_path.split("/"))
             or any(char.isspace() for char in old_path) or '"' in old_path
         ):
@@ -166,18 +166,18 @@ def _normalize_git_diff_path_prefixes(diff: str) -> str:
         for marker_index in range(index + 1, end):
             item = lines[marker_index]
             if item.startswith("--- "):
-                raw = item[4:].split("\\t", 1)[0]
+                raw = item[4:].split("\t", 1)[0]
                 if raw == "/dev/null" or raw.startswith("a/"):
                     continue
                 if raw == old_path:
                     lines[marker_index] = "--- a/" + raw + item[4 + len(raw):]
             elif item.startswith("+++ "):
-                raw = item[4:].split("\\t", 1)[0]
+                raw = item[4:].split("\t", 1)[0]
                 if raw == "/dev/null" or raw.startswith("b/"):
                     continue
                 if raw == new_path:
                     lines[marker_index] = "+++ b/" + raw + item[4 + len(raw):]
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def _extract_diff(payload: dict[str, Any]) -> str:
