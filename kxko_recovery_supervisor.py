@@ -36,6 +36,7 @@ try:
 except (TypeError, ValueError):
     POLL_SECONDS = 20
 STOP = False
+MAX_INCIDENTS_PER_CYCLE = 1
 LOG = logging.getLogger("kxko_recovery_supervisor")
 SECRET_PATTERNS = [
     (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+"), r"\1[REDACTED]"),
@@ -574,6 +575,7 @@ def process_incidents() -> None:
             "runtime_db=%s | incident_journal=%s",
             RUNTIME_DB, INCIDENT_DB,
         )
+    processed_this_cycle = 0
     for item in incidents:
         item["owner_approval_active"] = approval_mode.get("active") is True
         item["authorization_mode"] = approval_mode.get("mode", "normal")
@@ -704,6 +706,25 @@ def process_incidents() -> None:
                 "escalation_failed", "nvidia_escalation_failed", item=item,
                 details={"error": redact(type(error).__name__ + ": " + str(error))[:2000]},
             )
+
+        # Diagnose/repair only one new incident per poll cycle. A large historic
+        # queue must never monopolize the supervisor and starve heartbeats or new
+        # incidents for hours. Previously recorded fingerprints are skipped above.
+        processed_this_cycle += 1
+        report_supabase_event(
+            "heartbeat", "running", item=item,
+            details={
+                "phase": "incident_processed",
+                "processed_this_cycle": processed_this_cycle,
+                "pending_in_snapshot": max(0, len(incidents) - processed_this_cycle),
+            },
+        )
+        if processed_this_cycle >= MAX_INCIDENTS_PER_CYCLE:
+            LOG.info(
+                "Incident batch limit reached; remaining incidents stay queued for the next poll | pending=%s",
+                max(0, len(incidents) - processed_this_cycle),
+            )
+            break
 
 
 def _stop(*_args: Any) -> None:
