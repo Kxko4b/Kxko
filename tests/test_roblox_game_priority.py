@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
+from roblox_studio_bridge import RobloxStudioBridge
 
 
 GAME_SWITCH = (
@@ -18,6 +19,41 @@ GAME_SWITCH = (
 
 
 class RobloxGamePriorityTests(unittest.TestCase):
+    def test_bridge_reports_only_the_missing_current_place_verification_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bridge = RobloxStudioBridge(Path(temp) / "bridge.token")
+            now = __import__("time").time()
+            bridge.evidence_path.write_text(json.dumps({
+                "place_id": 123,
+                "operations": {
+                    "status": {"place_id": 123, "at": now},
+                    "explorer": {"place_id": 123, "at": now},
+                },
+            }), encoding="utf-8")
+            self.assertEqual(
+                bridge.missing_verification_operations(),
+                ["create_instance", "playtest"],
+            )
+            self.assertFalse(bridge.has_verified_integration())
+
+    def test_bridge_treats_other_place_and_stale_checks_as_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bridge = RobloxStudioBridge(Path(temp) / "bridge.token")
+            old = __import__("time").time() - 90000
+            bridge.evidence_path.write_text(json.dumps({
+                "place_id": 123,
+                "operations": {
+                    "status": {"place_id": 999, "at": old},
+                    "explorer": {"place_id": 123, "at": old},
+                    "create_instance": {"place_id": 123, "at": old},
+                    "playtest": {"place_id": 123, "at": old},
+                },
+            }), encoding="utf-8")
+            self.assertEqual(
+                bridge.missing_verification_operations(),
+                ["status", "explorer", "create_instance", "playtest"],
+            )
+
     def owner_message(self, body=GAME_SWITCH):
         return [("owner-message", "conversation", "message", body)]
 
