@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 
@@ -31,7 +32,7 @@ class NvidiaRepairEngineTests(unittest.TestCase):
             "+after\n"
         )
         normalized = _extract_diff({
-            "text": __import__("json").dumps({"unified_diff": patch})
+            "text": json.dumps({"unified_diff": patch})
         })
         self.assertIn("diff --git a/kxko.py b/kxko.py", normalized)
         self.assertIn("--- a/kxko.py", normalized)
