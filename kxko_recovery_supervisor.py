@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Independent NVIDIA recovery supervisor with bounded code repair and verification.
+"""Independent NVIDIA recovery supervisor with Supabase telemetry and bounded repair.
 
 NVIDIA authors diffs; the local repair engine validates paths, tests in an isolated
-Git worktree, and pushes a branch only. It never merges, deploys, or resumes tasks.
+Git worktree, and pushes verified patches directly to main. It never force-pushes,
+merges, deploys, or resumes tasks.
 """
 from __future__ import annotations
 
