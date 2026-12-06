@@ -341,11 +341,13 @@ class SupabaseToolTransport:
                 # OpenRouter free tool catalogue. Upstream exhaustion should
                 # not prevent the other configured AI providers from taking a
                 # turn through the structured-action fallback.
+                detail_folded = str(detail).casefold()
                 catalogue_unavailable = (
                     error.code == 400
-                    and any(marker in str(detail).casefold() for marker in (
+                    and any(marker in detail_folded for marker in (
                         "no currently available free model",
                         "not listed as supporting native tool calls",
+                        "paid models are disabled",
                     ))
                 )
                 if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
