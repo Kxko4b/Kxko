@@ -259,8 +259,8 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
     except urllib.error.HTTPError as error:
         detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
         raise RuntimeError(f"NVIDIA escalation HTTP {error.code}: {detail}") from error
-    if not isinstance(payload, dict) or payload.get("provider") != "nvidia":
-        raise RuntimeError("Escalation endpoint did not confirm NVIDIA as the provider.")
+    if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
+        raise RuntimeError("Escalation endpoint did not confirm an approved recovery provider.")
     raw = payload.get("text", "")
     try:
         parsed = json.loads(raw)
@@ -380,8 +380,8 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
     except urllib.error.HTTPError as error:
         detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
         raise RuntimeError(f"NVIDIA repair request HTTP {error.code}: {detail}") from error
-    if not isinstance(payload, dict) or payload.get("provider") != "nvidia":
-        raise RuntimeError("Repair endpoint did not confirm NVIDIA as the provider.")
+    if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
+        raise RuntimeError("Repair endpoint did not confirm an approved recovery provider.")
     return payload
 
 
