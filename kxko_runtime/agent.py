@@ -208,7 +208,7 @@ class ContinuousToolAgent:
         }
         try:
             with self.learning_memory_path.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(lesson, ensure_ascii=False, default=str) + "\\n")
+                stream.write(json.dumps(lesson, ensure_ascii=False, default=str) + "\n")
         except OSError:
             pass
         prior = self._load_failure_lessons(signature, limit=5)[:-1]
