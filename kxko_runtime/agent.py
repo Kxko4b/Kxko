@@ -11,6 +11,8 @@ import copy
 from dataclasses import dataclass
 import hashlib
 import json
+import os
+from pathlib import Path
 import time
 from typing import Any, Callable, Iterable, Mapping
 
@@ -78,6 +80,7 @@ class ContinuousToolAgent:
         max_conversation_messages: int = 180,
         keep_recent_messages: int = 120,
         max_conversation_chars: int = 160000,
+        learning_memory_path: str | None = None,
     ):
         self.transport = transport
         self.tool_specs = {tool.name: tool for tool in tools}
@@ -104,6 +107,9 @@ class ContinuousToolAgent:
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
+        state_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
+        self.learning_memory_path = Path(learning_memory_path) if learning_memory_path else state_root / "failure_lessons.jsonl"
+        self.learning_memory_path.parent.mkdir(parents=True, exist_ok=True)
         # Stop observation-only loops before they consume the whole overnight run.
         self._read_only_observation_streak = 0
         # Suppress duplicate diary writes and cache identical read-only Roblox
@@ -156,6 +162,72 @@ class ContinuousToolAgent:
                 "error:", "exception:", "failed:",
             ))
         return False
+
+    def _load_failure_lessons(self, signature: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Retrieve persistent, cross-task lessons for a matching failure signature."""
+        matches: list[dict[str, Any]] = []
+        try:
+            with self.learning_memory_path.open("r", encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        item = json.loads(line)
+                    except (TypeError, ValueError):
+                        continue
+                    if item.get("signature") == signature:
+                        matches.append(item)
+        except OSError:
+            return []
+        return matches[-limit:]
+
+    def _record_failure_lesson(
+        self, *, signature: str, task_id: str | None, tool: str,
+        arguments: Mapping[str, Any], result: Any, occurrence: int,
+    ) -> dict[str, Any]:
+        """Persist a factual incident scar and return an escalating consequence."""
+        previous = self._load_failure_lessons(signature, limit=100)
+        lifetime_strikes = len(previous) + 1
+        if lifetime_strikes >= 3:
+            consequence = "cooldown_and_require_a_different_strategy"
+            cooldown_seconds = 1800
+        elif lifetime_strikes >= 2:
+            consequence = "pause_this_task_and_request_a_different_strategy"
+            cooldown_seconds = 300
+        else:
+            consequence = "one_corrective_retry_allowed"
+            cooldown_seconds = 0
+        error_text = self._json_text(result, 4000)
+        lesson = {
+            "timestamp": time.time(),
+            "signature": signature,
+            "task_id": task_id,
+            "tool": tool,
+            "arguments": dict(arguments),
+            "error": error_text,
+            "lifetime_strikes": lifetime_strikes,
+            "consequence": consequence,
+        }
+        try:
+            with self.learning_memory_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(lesson, ensure_ascii=False, default=str) + "\\n")
+        except OSError:
+            pass
+        prior = self._load_failure_lessons(signature, limit=5)[:-1]
+        return {
+            "lesson_type": "persistent_failure_scar",
+            "what_happened_last_time": [
+                {"tool": item.get("tool"), "error": item.get("error"),
+                 "consequence": item.get("consequence")}
+                for item in prior[-3:]
+            ],
+            "current_strike": lifetime_strikes,
+            "consequence": consequence,
+            "cooldown_seconds": cooldown_seconds,
+            "instruction": (
+                "Do not repeat this operation or disguise it with changed arguments. "
+                "Use the recorded previous failure, choose a materially different supported approach, "
+                "or report the blocker honestly."
+            ),
+        }
 
     @staticmethod
     def _failure_signature(name: str, arguments: Mapping[str, Any], result: Any) -> str:
@@ -704,6 +776,16 @@ class ContinuousToolAgent:
             with self._failure_lock:
                 self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
                 occurrence = self._failure_counts[signature]
+
+            learning = self._record_failure_lesson(
+                signature=signature, task_id=None, tool=call["name"],
+                arguments=signature_arguments, result=result, occurrence=occurrence,
+            )
+            if isinstance(result, Mapping):
+                result = dict(result)
+                result["kxko_learning"] = learning
+            else:
+                result = {"success": False, "result": result, "kxko_learning": learning}
 
             if self.escalate_problem is not None:
                 try:
