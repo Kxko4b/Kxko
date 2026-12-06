@@ -974,8 +974,47 @@ def main() -> int:
     bridge = PhoneBridge()
     logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
     logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
-    if args.manage_agent:
+    recovery_supervisor_restart_delay = 10
+    recovery_supervisor_next_start = 0.0
+    recovery_supervisor_started_at = 0.0
+
+    def ensure_recovery_supervisor() -> None:
+        nonlocal recovery_supervisor
+        nonlocal recovery_supervisor_restart_delay
+        nonlocal recovery_supervisor_next_start
+        nonlocal recovery_supervisor_started_at
+
+        now = time.monotonic()
+        if recovery_supervisor is not None and recovery_supervisor.poll() is None:
+            # A supervisor that has remained healthy for a minute resets the
+            # crash-loop backoff for any later, unrelated failure.
+            if now - recovery_supervisor_started_at >= 60:
+                recovery_supervisor_restart_delay = 10
+            return
+
+        if recovery_supervisor is not None:
+            exit_code = recovery_supervisor.poll()
+            logging.error(
+                "NVIDIA recovery supervisor exited (exit code %s). "
+                "Diagnostics: %s. Restart backoff: %s seconds.",
+                exit_code, SUPERVISOR_LOG_FILE, recovery_supervisor_restart_delay,
+            )
+            stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
+            recovery_supervisor = None
+            recovery_supervisor_next_start = now + recovery_supervisor_restart_delay
+            recovery_supervisor_restart_delay = min(
+                recovery_supervisor_restart_delay * 2, 300
+            )
+
+        if now < recovery_supervisor_next_start:
+            return
+
         recovery_supervisor = start_recovery_supervisor()
+        recovery_supervisor_started_at = now
+        recovery_supervisor_next_start = 0.0
+
+    if args.manage_agent:
+        ensure_recovery_supervisor()
     log_offsets: dict[str, int] = {}
     mode, paused = "full", False
     last_action, sync_label = "manager started", "waiting for first check"
@@ -1007,11 +1046,7 @@ def main() -> int:
                 forward_console_logs(bridge, log_offsets)
             try:
                 if args.manage_agent:
-                    if recovery_supervisor is None or recovery_supervisor.poll() is not None:
-                        if recovery_supervisor is not None:
-                            logging.error("NVIDIA recovery supervisor exited (exit code %s); restarting.", recovery_supervisor.poll())
-                            stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
-                        recovery_supervisor = start_recovery_supervisor()
+                    ensure_recovery_supervisor()
                     if updated and not paused:
                         if agent is not None:
                             stop_agent(agent)
@@ -1041,11 +1076,8 @@ def main() -> int:
                 time.sleep(1)
                 agent, mode, paused, cmd_action = handle_desktop_command(agent, mode, paused)
                 if cmd_action != "none": last_action = cmd_action
-                if args.manage_agent and (recovery_supervisor is None or recovery_supervisor.poll() is not None):
-                    if recovery_supervisor is not None:
-                        logging.error("NVIDIA recovery supervisor exited (exit code %s); restarting.", recovery_supervisor.poll())
-                        stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
-                    recovery_supervisor = start_recovery_supervisor()
+                if args.manage_agent:
+                    ensure_recovery_supervisor()
                 if args.manage_agent and not paused and managed_agent_needs_start(agent):
                     if agent is not None:
                         logging.error("Managed Kxko exited unexpectedly (exit code %s). Last output is in %s.", agent.poll(), AGENT_LOG_FILE)
