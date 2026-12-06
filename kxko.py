@@ -1837,6 +1837,8 @@ def _action_payload_failed(payload):
         return False
     if payload.get("success") is False:
         return True
+    if payload.get("scenery_batch_blocked") is True:
+        return True
     # Roblox output/playtest calls can succeed as bridge transports while
     # reporting Lua/plugin errors inside the returned result envelope.
     try:
