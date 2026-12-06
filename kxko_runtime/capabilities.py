@@ -181,14 +181,19 @@ class CapabilityRegistry:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 160:
             raise ValueError("Capability result limit must be an integer from 1 to 160.")
 
+        def normalise_category(value: str) -> str:
+            # Model tool requests often use schema identifiers (roblox_studio)
+            # while capabilities are registered with display labels (Roblox Studio).
+            return re.sub(r"\\s+", " ", value.replace("_", " ").replace("-", " ").strip().casefold())
+
         query_key = query.strip().casefold()
-        category_key = category.strip().casefold()
+        category_key = normalise_category(category)
         with self._lock:
             items = list(self._items.values())
 
         matched = []
         for item in items:
-            if category_key and category_key not in item.category.casefold():
+            if category_key and category_key not in normalise_category(item.category):
                 continue
             searchable = " ".join((item.name, item.category, item.description)).casefold()
             if query_key and query_key not in searchable:
