@@ -759,6 +759,12 @@ class ContinuousToolAgent:
                 task_id=task_id, messages=messages, model=model,
                 turns=turns, tool_calls=tool_calls_total,
             )
+            # A stop command may arrive during the inbox poll itself.
+            if self.should_stop():
+                reason = "cancelled_by_owner"
+                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                 tool_calls=tool_calls_total, status="cancelled", reason=reason)
+                return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
 
             try:
                 messages = self._compact_messages(messages)
