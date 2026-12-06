@@ -2722,6 +2722,41 @@ def rail_builder_plugin_issue_from_message_history(message_bodies):
     return issue_active
 
 
+def rail_builder_repair_evident_in_saved_session(messages):
+    """Recover a plugin-repair subtask from the saved tool transcript if inbox context is gone."""
+    try:
+        transcript = json.dumps(messages or [], ensure_ascii=False, default=str).casefold()
+    except (TypeError, ValueError):
+        transcript = str(messages or "").casefold()
+    if "rail builder" not in transcript and "rail-builder" not in transcript:
+        return False
+
+    # Direct evidence of the missing-toolbar report survives inside prior
+    # user payloads, even if the corresponding phone inbox row was acknowledged.
+    reported_missing = any(marker in transcript for marker in (
+        "not showing", "isn't showing", "isnt showing", "wasn't showing",
+        "wasnt showing", "not visible", "disappeared", "no longer appears",
+        "no longer shows", "toolbar is gone", "button disappeared",
+    ))
+    if reported_missing:
+        return True
+
+    # Migration path for the already-corrupted session: it repeatedly invoked
+    # the KxkoBridge-only updater and sent unsupported claims about the separate
+    # Rail Builder / Track-Builder plugins. Treat that combination as evidence
+    # of the same unfinished subtask, never as proof that the repair succeeded.
+    wrong_updater_loop = (
+        "update_roblox_studio_plugin" in transcript
+        and any(marker in transcript for marker in (
+            "track-builder plugin has been removed",
+            "track builder plugin has been removed",
+            "rail builder plugin is now installed and active",
+            "rail builder toolbar is visible",
+        ))
+    )
+    return bool(wrong_updater_loop)
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -7795,7 +7830,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     )
     legacy_saved_rail_builder_issue = (
         "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" in saved_system_prompt
-    )
+    ) or rail_builder_repair_evident_in_saved_session(saved_agent_messages)
 
     # When the owner's message has already been acknowledged,
     # _v2_build_task_payload normally leaves recent_phone_conversation empty.
