@@ -7,6 +7,7 @@ to the same conversation. It deliberately has no autonomous planning loop.
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+import copy
 from dataclasses import dataclass
 import hashlib
 import json
