@@ -1098,14 +1098,14 @@ def main() -> int:
                 if args.manage_agent:
                     ensure_recovery_supervisor()
                     if should_reload_recovery_supervisor_after_sync(updated, paused):
-                        # A paused primary agent must stay paused, but the
-                        # independent supervisor still needs the freshly pulled
-                        # repair code. Reload only that child process.
+                        # The supervisor must load the freshly pulled repair code
+                        # whether the primary agent is active or paused. Reload
+                        # only this child; never change the agent's pause state.
                         stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
                         recovery_supervisor = None
                         logging.info(
-                            "GitHub update pulled while Kxko is paused; reloading "
-                            "the recovery supervisor without resuming the primary agent."
+                            "GitHub update pulled; reloading only the recovery supervisor "
+                            "without changing the primary agent's pause state."
                         )
                         ensure_recovery_supervisor()
                     if updated and not paused:
