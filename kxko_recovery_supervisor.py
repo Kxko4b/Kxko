@@ -585,7 +585,7 @@ def process_incidents() -> None:
                 "owner_message_ids": item.get("owner_message_ids", []),
             }
         material = json.dumps({
-            "recovery_policy_version": 4,
+            "recovery_policy_version": 5,
             "task_id": item["task_id"],
             "reason": item["reason"],
             "authorization_mode": item["authorization_mode"],
