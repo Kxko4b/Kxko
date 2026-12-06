@@ -1188,11 +1188,11 @@ def rail_builder_plugin_visibility_issue(messages):
     # Accept a short status report such as "the Rail Builder plugin isn't there
     # anymore", including common typing errors in "showing".
     negative_state = re.search(
-        r"\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\\b",
+        r"\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\b",
         body,
     )
     missing_state = re.search(
-        r"\b(?:show\\w*|shwo\\w*|appear\\w*|visible|load\\w*|listed|there|available)\\b",
+        r"\b(?:show\w*|shwo\w*|appear\w*|visible|load\w*|listed|there|available)\b",
         body,
     )
     return bool(negative_state and missing_state and any(
