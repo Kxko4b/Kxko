@@ -1309,6 +1309,9 @@ def owner_message_requires_action(messages):
         r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose)\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        # Treat explicit project suspension plus a named first-priority deliverable as actionable.
+        r"\b(?:set|put)\s+(?:that|this|the|current|existing)\s+(?:project|task|work)\s+(?:on\s+pause|on\s+hold|aside)\b.{0,240}\b(?:first|before|then|instead|priorit)\w*\b",
+        r"\b(?:complete|finish|fix|resolve|repair)\s+(?:the|your|this)\s+rail\s+builder\s+(?:project|task|work)\b",
         r"\b(?:continue|resume)\s+(?:modeling|modelling|working|building)\b",
         r"\b(?:continue|resume)\s+(?:to\s+)?(?:model|build|work)\b",
     )
