@@ -80,6 +80,53 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
                 )
         self.assertIsNone(result)
 
+    def test_host_preflight_shell_denial_gets_restricted_alternative_only(self):
+        analysis = {
+            "confidence": "high",
+            "requires_owner_approval": True,
+            "code_change_required": False,
+            "root_cause": (
+                "Repeated file reads through run_shell were blocked by a Host preflight "
+                "authorization restriction."
+            ),
+            "evidence": "Tool output returned error_type host_preflight for run_shell.",
+            "safe_repair_plan": [
+                "Do not repeat the denied shell operation.",
+                "Continue with already-authorised Roblox Studio tools.",
+                "Use the normal exact-action owner approval workflow for any external file listing or read.",
+            ],
+            "verification_plan": "Verify progress through native Roblox Studio tool results.",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_incident(folder, "diagnosed_owner_review_required", analysis)
+            with patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                result = kxko._v2_nvidia_safe_recovery_diagnosis(
+                    "task-1", "repeated_identical_tool_failure"
+                )
+        self.assertIsNotNone(result)
+        recovery = result["verified_recovery"]
+        self.assertEqual(recovery["mode"], "restricted_alternative")
+        self.assertTrue(recovery["owner_approval_required"])
+        self.assertEqual(recovery["blocked_operations"], ["run_shell"])
+
+    def test_does_not_release_unrelated_owner_review_diagnosis(self):
+        analysis = {
+            "confidence": "high",
+            "requires_owner_approval": True,
+            "code_change_required": False,
+            "root_cause": "The suggested plugin replacement requires owner approval.",
+            "evidence": "No host preflight or run_shell denial was recorded.",
+            "safe_repair_plan": ["Wait for explicit owner approval."],
+            "verification_plan": "Verify only after the owner-approved change.",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_incident(folder, "diagnosed_owner_review_required", analysis)
+            with patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                result = kxko._v2_nvidia_safe_recovery_diagnosis(
+                    "task-1", "repeated_identical_tool_failure"
+                )
+        self.assertIsNone(result)
+
     def test_reports_why_an_incident_is_still_held(self):
         with tempfile.TemporaryDirectory() as folder:
             self._write_incident(folder, "diagnosed_owner_review_required", {
