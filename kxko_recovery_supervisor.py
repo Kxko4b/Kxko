@@ -114,7 +114,11 @@ def read_paused_tasks() -> list[dict[str, Any]]:
             checkpoint = json.loads(row["checkpoint_json"] or "{}")
             session = checkpoint.get("agent_session", {}) if isinstance(checkpoint, dict) else {}
             reason = str(session.get("reason") or "")
-            if reason not in TRIGGER_REASONS:
+            if (
+                reason not in TRIGGER_REASONS
+                and not reason.startswith("model_transport_failed:")
+                and not reason.startswith("model_transport_failed")
+            ):
                 continue
             messages = session.get("messages", [])
             tail = messages[-8:] if isinstance(messages, list) else []
