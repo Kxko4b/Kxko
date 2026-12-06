@@ -118,6 +118,38 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
 
+    def test_scenery_batch_fills_fixed_root_for_incomplete_model_payload(self):
+        normalized = normalize_scenery_batch_arguments({
+            "arguments": {
+                "operation": "scenery_batch",
+                "groups": [{"name": "Village", "parts": [{
+                    "name": "Wall",
+                    "properties": {
+                        "Anchored": True, "CanCollide": True, "Material": "Brick",
+                        "Color": "#C4A882", "Position": [0, 5, 0], "Size": [8, 10, 6]
+                    },
+                }]}],
+            }
+        })
+        self.assertEqual(normalized["name"], "Kxko_Scenery")
+        self.assertEqual(normalized["parent_path"], "game.Workspace")
+        self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
+
+    def test_delete_instance_accepts_parent_and_child_alias(self):
+        captured = {}
+        def complete(command, timeout=2):
+            captured.update(command)
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "deleted_path": "game.Workspace.Kxko_Scenery.Village"}
+            pending["event"].set()
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            result = self.bridge.execute(
+                "delete_instance",
+                {"parent_path": "Workspace.Kxko_Scenery", "name": "Village"},
+            )
+        self.assertTrue(result["success"])
+        self.assertEqual(captured["arguments"]["path"], "game.Workspace.Kxko_Scenery.Village")
+
     def test_scenery_batch_normalizes_nested_tool_payload_and_wedge_shapes(self):
         payload = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
         payload["groups"] = [{
