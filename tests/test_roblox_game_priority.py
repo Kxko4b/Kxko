@@ -395,5 +395,55 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertEqual(kxko.validate_action(fallback), None)
 
+    def test_rail_builder_phone_reply_requires_exact_owner_message_id(self):
+        owner_rows = [(
+            "owner-msg-17", "owner-conversation-4", "message",
+            "I restarted Studio, but the Rail Builder plugin isn't showing anymore.",
+        )]
+        reason = kxko.rail_builder_phone_reply_block_reason(
+            owner_rows, "owner-conversation-4", [], "I am checking the plugin."
+        )
+        self.assertIn("exact latest owner message ID", reason)
+
+    def test_rail_builder_phone_reply_blocks_unverified_success_claims(self):
+        owner_rows = [(
+            "owner-msg-17", "owner-conversation-4", "message",
+            "I restarted Studio, but the Rail Builder plugin isn't showing anymore.",
+        )]
+        reason = kxko.rail_builder_phone_reply_block_reason(
+            owner_rows,
+            "owner-conversation-4",
+            ["owner-msg-17"],
+            "The Kxko Rail Builder plugin is now installed and active in Roblox Studio.",
+        )
+        self.assertIn("no live confirmation", reason)
+
+    def test_rail_builder_phone_reply_allows_owner_confirmed_visibility(self):
+        owner_rows = [(
+            "owner-msg-18", "owner-conversation-4", "message",
+            "I can see the Rail Builder toolbar now.",
+        )]
+        reason = kxko.rail_builder_phone_reply_block_reason(
+            owner_rows,
+            "owner-conversation-4",
+            ["owner-msg-18"],
+            "The Rail Builder toolbar is visible in Studio now.",
+        )
+        self.assertIsNone(reason)
+
+    def test_rail_builder_phone_reply_does_not_infer_plugin_removal(self):
+        owner_rows = [(
+            "owner-msg-18", "owner-conversation-4", "message",
+            "I can see the Rail Builder toolbar now.",
+        )]
+        reason = kxko.rail_builder_phone_reply_block_reason(
+            owner_rows,
+            "owner-conversation-4",
+            ["owner-msg-18"],
+            "The previous conflicting Track-Builder plugin has been removed.",
+        )
+        self.assertIn("no owner confirmation", reason)
+
+
 if __name__ == "__main__":
     unittest.main()
