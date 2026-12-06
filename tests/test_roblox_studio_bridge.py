@@ -197,7 +197,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not support the Shape"):
             validate_scenery_batch_arguments(arguments)
 
-    def test_scenery_batch_rejects_non_workspace_parent_and_unsafe_material(self):
+    def test_scenery_batch_rejects_non_workspace_parent_and_validates_texture_assets(self):
         arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
         invalid_parent = dict(arguments, parent_path="game.ServerScriptService")
         with self.assertRaisesRegex(ValueError, "restricted to the Kxko_Scenery model"):
@@ -206,10 +206,21 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         neon_material["groups"][0]["parts"][0]["properties"]["Material"] = "Neon"
         self.assertGreater(validate_scenery_batch_arguments(neon_material), 0)
 
-        invalid_material = json.loads(json.dumps(arguments))
-        invalid_material["groups"][0]["parts"][0]["properties"]["Material"] = "ForceField"
-        with self.assertRaisesRegex(ValueError, "material is not allowlisted"):
-            validate_scenery_batch_arguments(invalid_material)
+        all_materials = json.loads(json.dumps(arguments))
+        all_materials["groups"][0]["parts"][0]["properties"]["Material"] = "ForceField"
+        self.assertGreater(validate_scenery_batch_arguments(all_materials), 0)
+
+        textured = json.loads(json.dumps(arguments))
+        textured["groups"][0]["parts"][0]["textures"] = [{
+            "face": "Front", "texture_id": "rbxassetid://123456789",
+            "studs_per_tile_u": 4, "studs_per_tile_v": 4,
+        }]
+        self.assertGreater(validate_scenery_batch_arguments(textured), 0)
+
+        invalid_texture = json.loads(json.dumps(textured))
+        invalid_texture["groups"][0]["parts"][0]["textures"][0]["texture_id"] = "https://example.com/texture.png"
+        with self.assertRaisesRegex(ValueError, "rbxassetid"):
+            validate_scenery_batch_arguments(invalid_texture)
 
     def test_scenery_batch_is_dispatched_through_authenticated_plugin_queue(self):
         arguments = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
