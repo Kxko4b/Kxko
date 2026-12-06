@@ -73,7 +73,7 @@ class ContinuousToolAgent:
         max_tool_calls: int | None = None,
         max_turns: int | None = None,
         max_elapsed_seconds: float | None = None,
-        repeat_failure_limit: int = 3,
+        repeat_failure_limit: int = 2,
         result_char_limit: int = 30000,
         max_conversation_messages: int = 180,
         keep_recent_messages: int = 120,
@@ -527,7 +527,7 @@ class ContinuousToolAgent:
                 "list_external_files", "read_file", "browser_search", "browser_open",
             }
         )
-        no_progress_blocked = read_only_action and self._read_only_observation_streak >= 8
+        no_progress_blocked = read_only_action and self._read_only_observation_streak >= 4
         if not read_only_action:
             self._read_only_observation_streak = 0
         scenery_signature = None
