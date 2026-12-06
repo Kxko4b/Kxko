@@ -12,13 +12,13 @@ const TOTAL_UPSTREAM_BUDGET_MS = 80000;
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
-  // Use the recently verified Cohere route first. Stop at the first successful
-  // provider so routine requests do not burn quota across every configured key.
+  // Qwen on Groq is Kxko's preferred hosted decision model. Keep it first;
+  // subsequent independent credentials are fallbacks when its quota is exhausted.
+  "Kxko_Api#1": "groq",
+  "Kxko_Api#3": "gemini",
   "KXKO_API#7": "cohere",
   "Kxko_Api#5": "cloudflare",
-  "Kxko_Api#1": "groq",
   "KXKO_API#10": "requesty",
-  "Kxko_Api#3": "gemini",
   OPENROUTER_API_KEY: "openrouter",
   // Kxko_Api#6 is reserved exclusively for explicit NVIDIA problem escalation.
 };
@@ -589,6 +589,100 @@ function retryDelayMs(response: Response, data: any): number {
   );
 }
 
+function firstJsonObject(text: string): string | null {
+  // Providers occasionally wrap an otherwise valid object in a short sentence
+  // or Markdown fence. Extract one complete object without accepting prose-only
+  // responses as decisions.
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+function validateAgentToolDecision(
+  text: string,
+  prompt: string,
+): { ok: true; text: string } | { ok: false; reason: string } {
+  const inputMarker = "INPUT JSON:";
+  const markerIndex = prompt.lastIndexOf(inputMarker);
+  if (markerIndex < 0) {
+    return { ok: false, reason: "Decision prompt did not contain its tool catalogue." };
+  }
+
+  let input: any;
+  try {
+    input = JSON.parse(prompt.slice(markerIndex + inputMarker.length).trim());
+  } catch {
+    return { ok: false, reason: "Decision prompt's tool catalogue was not valid JSON." };
+  }
+  const availableNames = new Set(
+    (Array.isArray(input?.available_tools) ? input.available_tools : [])
+      .map((item: any) => item?.function?.name)
+      .filter((name: any) => typeof name === "string" && name.length > 0),
+  );
+
+  const candidate = firstJsonObject(text.trim());
+  if (!candidate) {
+    return { ok: false, reason: "Provider returned narration instead of a JSON decision object." };
+  }
+
+  let decision: any;
+  try {
+    decision = JSON.parse(candidate);
+  } catch {
+    return { ok: false, reason: "Provider returned malformed decision JSON." };
+  }
+  if (!decision || typeof decision !== "object" || Array.isArray(decision)) {
+    return { ok: false, reason: "Decision must be a JSON object." };
+  }
+
+  if (decision.kind === "final") {
+    if (typeof decision.content !== "string" || !decision.content.trim()) {
+      return { ok: false, reason: "Final decision is missing non-empty content." };
+    }
+    return {
+      ok: true,
+      text: JSON.stringify({ kind: "final", content: decision.content.trim() }),
+    };
+  }
+
+  if (decision.kind === "tool_call") {
+    if (typeof decision.name !== "string" || !availableNames.has(decision.name)) {
+      return { ok: false, reason: "Decision selected a tool outside the registered catalogue." };
+    }
+    if (!decision.arguments || typeof decision.arguments !== "object" || Array.isArray(decision.arguments)) {
+      return { ok: false, reason: "Tool-call arguments must be a JSON object." };
+    }
+    return {
+      ok: true,
+      text: JSON.stringify({
+        kind: "tool_call",
+        name: decision.name,
+        arguments: decision.arguments,
+      }),
+    };
+  }
+
+  return { ok: false, reason: "Decision kind must be 'tool_call' or 'final'." };
+}
+
 function extractText(provider: string, data: any): string {
   if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras" || provider === "novita" || provider === "requesty" || provider === "nvidia") {
     const raw = data?.choices?.[0]?.message?.content;
@@ -920,7 +1014,10 @@ async function attemptGroqModelsInParallel(
       return { model, text: result.text, elapsed_ms: result.elapsed_ms };
     }
     console.log("[KXKO_AI] groq_model_failed", JSON.stringify(entry));
-    if ([401, 403, 429].includes(result.status)) break;
+    // A daily token cap can be model-specific. Try the next allowlisted
+    // Groq model for TPD failures, but stop on credential-wide auth or RPM errors.
+    if ([401, 403].includes(result.status) ||
+        (result.status === 429 && !isDailyQuotaError(result.detail ?? ""))) break;
   }
   return null;
 }
@@ -1390,11 +1487,41 @@ Deno.serve(async (req) => {
         ? await attemptGroqModelsInParallel(credential, models, prompt, deadline, attempts)
         : await attemptProviderModelsInParallel(credential, models, prompt, deadline, attempts);
       if (winner) {
+        let winnerText = winner.text;
+        if (task === "agent_tool_decision") {
+          const validation = validateAgentToolDecision(winnerText, prompt);
+          if (!validation.ok) {
+            // Do not report HTTP 200 for a provider response that cannot be
+            // consumed by the Windows tool executor. Mark it failed and move
+            // to the next independent provider instead of forcing Ollama to
+            // recover from a narrative answer on every cycle.
+            for (let index = attempts.length - 1; index >= 0; index--) {
+              const attempt = attempts[index];
+              if (
+                attempt.credential === credential.name &&
+                attempt.model === winner.model &&
+                attempt.status >= 200 && attempt.status < 300
+              ) {
+                attempt.status = 502;
+                attempt.detail = "Rejected invalid agent decision: " + validation.reason;
+                break;
+              }
+            }
+            console.log("[KXKO_AI] agent_tool_decision_rejected", JSON.stringify({
+              credential: credential.name,
+              provider: credential.provider,
+              model: winner.model,
+              reason: validation.reason,
+            }));
+            continue;
+          }
+          winnerText = validation.text;
+        }
         if (!firstWinner) firstWinner = {
           task, provider: credential.provider, credential: credential.name,
-          model: winner.model, text: winner.text,
+          model: winner.model, text: winnerText,
         };
-        // A valid response completes this gateway request. Do not spend
+        // A validated response completes this gateway request. Do not spend
         // additional provider quotas or add latency by sweeping later providers.
         break;
       }
