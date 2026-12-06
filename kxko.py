@@ -5550,11 +5550,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                             break
                 if target_window is None:
                     foreground = get_foreground_application()
-                if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
-                    return {"success": False, "error": "No Kxko-selected or Kxko-owned application window is available for a progress screenshot."}
-                target_title = active_window()
-                target_application = foreground.get("application", "")
-                target_window = None
+                    if not foreground.get("success") or foreground.get("process_id") not in TRACKED_PROCESS_IDS:
+                        return {"success": False, "error": "No Kxko-selected, Roblox Studio, or Kxko-owned application window is available for a progress screenshot."}
+                    target_title = active_window()
+                    target_application = foreground.get("application", "")
+                    target_window = None
 
         if any(word in target_title.casefold() for word in BLOCKED_WINDOW_WORDS):
             return {"success": False, "error": "Screenshot sharing refused because the target window may contain sensitive information."}
