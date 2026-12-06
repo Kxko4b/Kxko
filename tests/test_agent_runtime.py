@@ -963,28 +963,64 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(first["saved"])
         self.assertTrue(second["duplicate_suppressed"])
 
-    def test_only_one_successful_scenery_batch_runs_per_task(self):
+    def test_distinct_scenery_batches_are_allowed_but_exact_duplicates_are_blocked(self):
         executed = []
         agent = ContinuousToolAgent(
             transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
             tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
             execute_tool=lambda name, args: executed.append(dict(args)) or {
-                "success": True, "created_groups": 1, "created_parts": 8
+                "success": True, "created_groups": 1, "created_parts": 30
             },
         )
-        first = agent._execute_one({
+        first_call = {
             "id": "s1", "name": "roblox_studio",
-            "arguments": {"operation": "scenery_batch", "groups": [{"name": "VillageDetails1"}]},
-        })[1]
-        second = agent._execute_one({
+            "arguments": {"operation": "scenery_batch", "groups": [{"name": "House01"}]},
+        }
+        second_call = {
             "id": "s2", "name": "roblox_studio",
-            "arguments": {"operation": "scenery_batch", "groups": [{"name": "VillageDetails999"}]},
-        })[1]
-        self.assertEqual(len(executed), 1)
+            "arguments": {"operation": "scenery_batch", "groups": [{"name": "House02"}]},
+        }
+        first = agent._execute_one(first_call)[1]
+        second = agent._execute_one(second_call)[1]
+        duplicate = agent._execute_one({**first_call, "id": "s3"})[1]
+        self.assertEqual(len(executed), 2)
         self.assertTrue(first["success"])
-        self.assertTrue(second["duplicate_suppressed"])
-        self.assertTrue(second["scenery_batch_blocked"])
-        self.assertIn("Do not try another scenery_batch", second["note"])
+        self.assertTrue(second["success"])
+        self.assertFalse(duplicate["success"])
+        self.assertEqual(duplicate["error_type"], "duplicate_scenery_batch")
+
+    def test_owner_message_arriving_between_tool_calls_defers_remaining_actions(self):
+        requests = []
+        executed = []
+        poll_count = {"value": 0}
+        incoming = {"message_id": "during-cycle-1", "conversation_id": "chat-1",
+                    "type": "message", "text": "Stop building fences; prioritise the houses."}
+
+        def poll():
+            poll_count["value"] += 1
+            return [incoming] if poll_count["value"] == 3 else []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {"message": {"role": "assistant", "tool_calls": [
+                    {"id": "t1", "type": "function", "function": {"name": "step", "arguments": "{}"}},
+                    {"id": "t2", "type": "function", "function": {"name": "step", "arguments": "{}"}},
+                ]}}
+            return {"message": {"role": "assistant", "content": "I will prioritise the houses."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[ToolSpec("step", "Step", {"type": "object"}, parallel_safe=False)],
+            execute_tool=lambda name, args: executed.append("step") or {"success": True},
+            poll_owner_messages=poll,
+        )
+        result = agent.run(system_prompt="rules", task="Build the village.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(any("during-cycle-1" in str(message.get("content")) for message in result.messages))
+        deferred = [message for message in result.messages if message.get("role") == "tool" and "deferred" in str(message.get("content"))]
+        self.assertGreaterEqual(len(deferred), 1)
 
     def test_duplicate_roblox_observation_is_cached_and_invalidated_after_edit(self):
         executed = []
