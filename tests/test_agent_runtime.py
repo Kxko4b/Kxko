@@ -98,6 +98,15 @@ class RobloxToolContractTests(unittest.TestCase):
         self.assertIs(result.get("success"), True)
         self.assertEqual(json.loads(captured[0]["arguments"]), {})
 
+    def test_playtest_accepts_the_legacy_running_playtest_alias(self):
+        captured = []
+        result = self.make_adapter(captured).execute("roblox_studio", {
+            "operation": "playtest",
+            "arguments": {"operation": "running_playtest"},
+        })
+        self.assertIs(result.get("success"), True)
+        self.assertEqual(json.loads(captured[0]["arguments"]), {})
+
     def test_status_rejects_instance_creation_alias(self):
         captured = []
         result = self.make_adapter(captured).execute("roblox_studio", {
