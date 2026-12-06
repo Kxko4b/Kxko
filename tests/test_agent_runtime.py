@@ -25,9 +25,11 @@ class TaskScopeToolFilteringTests(unittest.TestCase):
             "add_blender_objects_to_file": {"path", "objects"},
             "list_blender_projects": set(),
             "read_file": {"path"},
+            "list_files": set(),
+            "write_file": {"path", "content"},
         }
         filtered = filter_action_tools_for_task_scope(fields, active_scope="roblox")
-        self.assertEqual(set(filtered), {"roblox_studio", "read_file"})
+        self.assertEqual(set(filtered), {"roblox_studio"})
 
     def test_explicit_blender_switch_keeps_blender_tools_available(self):
         fields = {
