@@ -1240,9 +1240,17 @@ def filter_action_tools_for_task_scope(action_fields, *, active_scope=None, expl
     """
     filtered = dict(action_fields)
     if str(active_scope or "").casefold() == "roblox" and not explicit_scope_request:
+        studio_only_exclusions = {
+            "list_files", "read_file", "write_file", "edit_file",
+            "search_files", "list_external_files",
+        }
         for name in list(filtered):
             normalized = str(name).casefold()
-            if "blender" in normalized or normalized == "list_blender_projects":
+            if (
+                "blender" in normalized
+                or normalized == "list_blender_projects"
+                or normalized in studio_only_exclusions
+            ):
                 filtered.pop(name, None)
     return filtered
 
