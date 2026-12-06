@@ -343,10 +343,10 @@ def process_incidents() -> None:
                         lambda current: ask_nvidia_patch(item, current, logs),
                     )
                     diagnosis["repair"] = repair
-                    record_incident(item, fingerprint, "verified_branch_pushed_owner_review", diagnosis)
+                    record_incident(item, fingerprint, "verified_main_push_owner_review", diagnosis)
                     LOG.warning(
-                        "NVIDIA REPAIR VERIFIED AND PUSHED | task=%s | branch=%s | files=%s | merged=false | deployed=false",
-                        item["task_id"], repair["branch"], ",".join(repair["changed_files"]),
+                        "NVIDIA REPAIR VERIFIED AND PUSHED TO MAIN | task=%s | branch=main | files=%s | force_pushed=false | deployed=false",
+                        item["task_id"], ",".join(repair["changed_files"]),
                     )
                 except Exception as repair_error:
                     diagnosis["repair"] = {
