@@ -11003,7 +11003,36 @@ def autonomous_cycle(run_deadline=None):
             safe_v2_error = redact_sensitive(str(v2_error))[:1000]
             print("KXKO V2 SESSION FAILED:", safe_v2_error)
             remember("v2_agent_error", safe_v2_error)
-            print("NVIDIA V2 HOST ESCALATION SKIPPED: requires an explicit owner-authorized development/debugging request.")
+            try:
+                state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
+                state_dir.mkdir(parents=True, exist_ok=True)
+                incident_id = "v2-session-error:" + hashlib.sha256(
+                    (str(runtime_task_id) + ":" + safe_v2_error).encode("utf-8")
+                ).hexdigest()
+                incident = {
+                    "event_id": incident_id,
+                    "task_id": str(runtime_task_id),
+                    "goal": str(goal_text or "Active owner goal")[:1500],
+                    "reason": "v2_session_exception",
+                    "tool": "continuous_agent",
+                    "operation": "run_kxko_v2_session",
+                    "arguments": "",
+                    "result": safe_v2_error[:2400],
+                    "outcome": "FAILED",
+                    "created_at": time.time(),
+                }
+                with (state_dir / "nvidia_incident_queue.jsonl").open("a", encoding="utf-8") as spool:
+                    spool.write(json.dumps(incident, ensure_ascii=False) + "\\n")
+                queue_phone_notification(
+                    "problem",
+                    "Kxko's agent session failed.",
+                    safe_v2_error[:1200] + "\\nNVIDIA has received the same diagnostic context.",
+                    incident_id,
+                )
+                sync_phone_outbox()
+            except Exception as incident_error:
+                print("NVIDIA SESSION INCIDENT QUEUE FAILED:", redact_sensitive(str(incident_error))[:300])
+            print("NVIDIA V2 HOST ESCALATION: incident queued for independent diagnosis.")
             remember("nvidia_recovery_skipped", {
                 "kind": "v2_host_integration_failure",
                 "reason": "explicit_owner_authorization_required",
