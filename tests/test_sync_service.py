@@ -36,9 +36,9 @@ class ManagedAgentRestartTests(unittest.TestCase):
             now_monotonic=1000, now_wall=2000, stale_after=900,
         ))
 
-    def test_paused_update_reloads_supervisor_without_resuming_agent(self):
+    def test_any_successful_update_reloads_supervisor_without_changing_agent_pause_state(self):
         self.assertTrue(sync_service.should_reload_recovery_supervisor_after_sync(True, True))
-        self.assertFalse(sync_service.should_reload_recovery_supervisor_after_sync(True, False))
+        self.assertTrue(sync_service.should_reload_recovery_supervisor_after_sync(True, False))
         self.assertFalse(sync_service.should_reload_recovery_supervisor_after_sync(False, True))
 
     def test_missing_agent_needs_start(self):
