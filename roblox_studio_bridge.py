@@ -60,10 +60,44 @@ SCENERY_PROPERTIES = {
 }
 
 
+def normalize_scenery_batch_arguments(arguments):
+    """Repair common model wrapper and roof-shape mistakes without widening the contract."""
+    if not isinstance(arguments, dict):
+        raise ValueError("scenery_batch arguments must be an object.")
+    for _ in range(2):
+        if set(arguments) == {"arguments"} and isinstance(arguments.get("arguments"), dict):
+            arguments = arguments["arguments"]
+            continue
+        if set(arguments) == {"operation", "name", "parent_path", "groups"} and arguments.get("operation") == "scenery_batch":
+            arguments = {key: value for key, value in arguments.items() if key != "operation"}
+            continue
+        break
+    if set(arguments) != {"name", "parent_path", "groups"}:
+        raise ValueError("scenery_batch requires only name, parent_path and groups (payload wrappers are normalized).")
+    groups = arguments.get("groups")
+    if isinstance(groups, list):
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("parts"), list):
+                continue
+            for part in group["parts"]:
+                if not isinstance(part, dict) or not isinstance(part.get("properties"), dict):
+                    continue
+                props = part["properties"]
+                shape = props.get("Shape")
+                if part.get("class_name") is None and shape == "Wedge":
+                    part["class_name"] = "WedgePart"
+                    props.pop("Shape", None)
+                elif part.get("class_name") is None and shape == "CornerWedge":
+                    part["class_name"] = "CornerWedgePart"
+                    props.pop("Shape", None)
+                elif part.get("class_name", "Part") == "Part" and shape is None:
+                    props["Shape"] = "Block"
+    return arguments
+
+
 def validate_scenery_batch_arguments(arguments):
     """Validate a bounded, geometry-only scenery batch before it reaches Studio."""
-    if not isinstance(arguments, dict) or set(arguments) != {"name", "parent_path", "groups"}:
-        raise ValueError("scenery_batch requires only name, parent_path and groups.")
+    arguments = normalize_scenery_batch_arguments(arguments)
     if arguments["name"] != "Kxko_Scenery" or arguments["parent_path"] != "game.Workspace":
         raise ValueError("scenery_batch is restricted to the Kxko_Scenery model under game.Workspace.")
     groups = arguments["groups"]
