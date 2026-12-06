@@ -338,7 +338,7 @@ def process_incidents() -> None:
     logs = recent_log_context()
     paused = read_paused_tasks()
     if not paused:
-        LOG.debug("No paused runtime incidents currently require NVIDIA diagnosis.")
+        LOG.info("No paused runtime incidents currently require NVIDIA diagnosis.")
     for item in paused:
         material = json.dumps({
             "recovery_policy_version": 2,
