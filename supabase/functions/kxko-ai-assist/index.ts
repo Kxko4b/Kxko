@@ -1503,17 +1503,68 @@ Deno.serve(async (req) => {
       count: escalationCandidates.length,
       models: escalationCandidates,
     }));
-    const winner = await attemptProviderModelsInParallel(
-      credential, escalationCandidates, prompt, Date.now() + TOTAL_UPSTREAM_BUDGET_MS, attempts,
+    const totalDeadline = Date.now() + TOTAL_UPSTREAM_BUDGET_MS;
+    // Keep NVIDIA first, but reserve most of the request budget for independent
+    // free-tier providers if NVIDIA is rate-limited or times out.
+    const nvidiaDeadline = Math.min(totalDeadline, Date.now() + 26000);
+    let winner = await attemptProviderModelsInParallel(
+      credential, escalationCandidates, prompt, nvidiaDeadline, attempts,
     );
+    let winningProvider = "nvidia";
+    let winningCredential = credential.name;
+
+    if (!winner) {
+      console.log("[KXKO_AI] nvidia_escalation_fallback_started", JSON.stringify({
+        cycle_id: cycleId, remaining_budget_ms: Math.max(0, totalDeadline - Date.now()),
+      }));
+      const freeFallbackProviders = new Set([
+        "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova",
+      ]);
+      const fallbackCredentials = Object.entries(routing())
+        .map(([name, provider]) => ({ name, provider, key: setting(name) }))
+        .filter((item) => item.key && freeFallbackProviders.has(item.provider) &&
+          ALLOWED_PROVIDERS.has(item.provider))
+        .filter((item) => item.name !== credential.name);
+
+      for (const fallback of fallbackCredentials) {
+        if (Date.now() + 1500 >= totalDeadline) break;
+        try {
+          const fallbackModels = (await modelsFor(
+            fallback.provider, "problem_escalation", fallback.key,
+          )).slice(0, 2);
+          if (!fallbackModels.length) continue;
+          console.log("[KXKO_AI] escalation_fallback_attempt", JSON.stringify({
+            cycle_id: cycleId, provider: fallback.provider, credential: fallback.name,
+            models: fallbackModels,
+          }));
+          winner = await attemptProviderModelsInParallel(
+            fallback, fallbackModels, prompt, totalDeadline, attempts,
+          );
+          if (winner) {
+            winningProvider = fallback.provider;
+            winningCredential = fallback.name;
+            break;
+          }
+        } catch (error) {
+          attempts.push({
+            credential: fallback.name, provider: fallback.provider, model: "",
+            status: 0, elapsed_ms: 0, detail: safeDetail(error, fallback.key),
+          });
+        }
+      }
+    }
+
     await persistProviderAttempts(attempts, cycleId);
     if (!winner) {
-      return json(502, { error: "NVIDIA problem escalation failed", provider: "nvidia", cycle_id: cycleId, attempts });
+      return json(502, {
+        error: "NVIDIA and configured free-tier escalation fallbacks failed",
+        provider: "nvidia", cycle_id: cycleId, attempts,
+      });
     }
     return json(200, {
-      task, provider: "nvidia", credential: credential.name, model: winner.model,
+      task, provider: winningProvider, credential: winningCredential, model: winner.model,
       text: winner.text, elapsed_ms: winner.elapsed_ms, cycle_id: cycleId,
-      problem_escalation: true, attempts,
+      problem_escalation: true, fallback_used: winningProvider !== "nvidia", attempts,
     });
   }
 
