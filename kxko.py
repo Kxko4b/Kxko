@@ -45,7 +45,7 @@ from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 from kxko_runtime.agent import (
-    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,
+    ActionToolAdapter, ContinuousToolAgent, tool_specs_from_action_fields,\n    filter_action_tools_for_task_scope,
 )
 from kxko_runtime.agent_gateway import SupabaseToolTransport
 from kxko_runtime.shell_policy import shell_approval_reason, references_retired_v2_path
@@ -7347,6 +7347,39 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         for name, fields in ACTION_FIELDS.items()
         if name not in {"external_interaction", "request_permission"}
     }
+
+    # The active owner goal is authoritative over stale resumed transcript turns.
+    # A Roblox Place1 task must not even advertise Blender-specific tools unless
+    # the latest live owner instruction explicitly switches to Blender.
+    latest_owner_instruction = (
+        str(owner_task_messages[-1][3])
+        if owner_task_messages and len(owner_task_messages[-1]) > 3
+        else ""
+    ).casefold()
+    explicit_blender_request = (
+        any(term in latest_owner_instruction for term in (
+            "blender", ".blend", "blend file",
+        ))
+        and any(term in latest_owner_instruction for term in (
+            "use", "open", "inspect", "edit", "create", "model", "work on",
+        ))
+        and not any(term in latest_owner_instruction for term in (
+            "don't", "do not", "dont", "never", "no blender",
+        ))
+    )
+    active_task_scope = (
+        "roblox"
+        if roblox_game_development_requested(
+            owner_task_messages,
+            [(None, goal_text, "active")],
+        )
+        else None
+    )
+    tool_fields = filter_action_tools_for_task_scope(
+        tool_fields,
+        active_scope=active_task_scope,
+        explicit_scope_request=explicit_blender_request,
+    )
     # Meta-tools expose a searchable, extensible catalogue without forcing every
     # future integration to consume another permanent top-level model schema.
     tool_fields.update({
@@ -7427,6 +7460,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if STOP_EVENT.is_set():
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
+            action_type = str(action.get("type") or "").casefold()
+            if (
+                active_task_scope == "roblox"
+                and not explicit_blender_request
+                and ("blender" in action_type or action_type == "list_blender_projects")
+            ):
+                return {
+                    "proceed": False,
+                    "reason": (
+                        "Task-scope guard: the active owner goal is Roblox game development "
+                        "in Place1. Blender operations are disabled for this task. Continue "
+                        "using Roblox Studio and relevant general-purpose tools. Only a fresh "
+                        "explicit owner instruction can switch the task to Blender."
+                    ),
+                    "error_type": "task_scope_mismatch",
+                }
             validate_action(action)
             if (
                 context.get("_approval_wait_sidecar")
