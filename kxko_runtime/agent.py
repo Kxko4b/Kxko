@@ -429,19 +429,13 @@ class ContinuousToolAgent:
             failed = bool(self.is_tool_failure(result))
         except Exception:
             failed = self._is_failure(result)
-        if not failed and isinstance(result, Mapping) and result.get("success") is True:
+        if not failed:
             if cache_key is not None:
-                self._idempotent_results[cache_key] = dict(result)
+                self._idempotent_results[cache_key] = result
             if name == "roblox_studio" and isinstance(arguments, Mapping) and arguments.get("operation") in {
                 "create_instance", "scenery_batch", "update_instance", "delete_instance", "write_script"
             }:
-                self._idempotent_results = {
-                    key: value for key, value in self._idempotent_results.items()
-                    if key not in {
-                        self._failure_signature("roblox_studio", {"operation": op}, "idempotent-result")
-                        for op in ("status", "explorer", "read_script", "output")
-                    }
-                }
+                self._idempotent_results.clear()
         if failed:
             signature_arguments = call["arguments"]
             if (
