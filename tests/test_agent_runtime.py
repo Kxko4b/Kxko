@@ -1067,6 +1067,32 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(first["success"])
         self.assertTrue(second["duplicate_suppressed"])
 
+    def test_owner_message_received_while_tool_is_running_is_buffered(self):
+        poll_count = {"value": 0}
+        incoming = {"message_id": "during-tool-1", "conversation_id": "chat-1",
+                    "type": "message", "text": "Stop the current plan and prioritise the houses."}
+
+        def poll():
+            poll_count["value"] += 1
+            return [incoming] if poll_count["value"] >= 2 else []
+
+        def execute(name, args):
+            time.sleep(0.12)
+            return {"success": True}
+
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("step", "Step", {"type": "object"})],
+            execute_tool=execute,
+            poll_owner_messages=poll,
+            owner_poll_interval_seconds=0.02,
+        )
+        call = {"id": "long-tool", "name": "step", "arguments": {}}
+        executed_call, result = agent._execute_one_with_owner_poll(call)
+        self.assertEqual(executed_call["id"], "long-tool")
+        self.assertTrue(result["success"])
+        self.assertTrue(agent._has_unseen_buffered_owner_messages([]))
+
     def test_owner_message_received_during_provider_call_defers_its_tool_calls(self):
         requests = []
         executed = []
