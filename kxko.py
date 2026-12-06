@@ -8006,6 +8006,9 @@ Important distinctions:
 - Inspect the active Studio window and the Plugins / Manage Plugins interface.
   Check whether Rail Builder is listed and enabled. Do not assume it is missing
   just because its toolbar button is absent.
+- Do not use run_shell, PowerShell, CMD or other shell capabilities for this
+  plugin repair. Use the dedicated list_external_files/read_file actions; these
+  still require the normal exact-action owner approval for external paths.
 - If the UI does not establish the cause, use list_external_files on the Roblox
   data folder with the supported plugin patterns (*.rbxmx, *.rbxm*, *.lua) to
   locate only relevant Rail Builder files. The host may require one-time owner
@@ -8194,7 +8197,7 @@ Important distinctions:
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
             action_type = str(action.get("type") or "").casefold()
-            if restricted_recovery_mode and action_type in {"run_shell", "powershell", "cmd"}:
+            if (restricted_recovery_mode or rail_builder_plugin_issue) and action_type in {"run_shell", "powershell", "cmd"}:
                 return {
                     "proceed": False,
                     "reason": (
@@ -8502,7 +8505,7 @@ Important distinctions:
     # changes the wrong plugin and creates misleading restart instructions.
     if not rail_builder_plugin_issue:
         agent_tools.append(plugin_update_tool)
-    if restricted_recovery_mode:
+    if restricted_recovery_mode or rail_builder_plugin_issue:
         agent_tools = [
             tool for tool in agent_tools
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
@@ -8593,7 +8596,8 @@ Important distinctions:
                 query=arguments.get("query", ""),
                 category=arguments.get("category", ""),
             )
-            if restricted_recovery_mode and isinstance(discovered, dict):
+            shell_restricted_mode = restricted_recovery_mode or rail_builder_plugin_issue
+            if shell_restricted_mode and isinstance(discovered, dict):
                 available = discovered.get("capabilities")
                 if isinstance(available, list):
                     safe_items = [
@@ -8612,7 +8616,8 @@ Important distinctions:
             return discovered
         if name == "invoke_capability":
             capability_name = str(arguments.get("name", "")).casefold()
-            if restricted_recovery_mode and any(
+            shell_restricted_mode = restricted_recovery_mode or rail_builder_plugin_issue
+            if shell_restricted_mode and any(
                 term in capability_name for term in ("run_shell", "powershell", "cmd")
             ):
                 return {
