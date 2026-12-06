@@ -1,9 +1,16 @@
 import unittest
 
-from kxko_recovery_supervisor import diagnosis_is_safe_to_resume, repair_gate
+from kxko_recovery_supervisor import (
+    MAX_INCIDENTS_PER_CYCLE,
+    diagnosis_is_safe_to_resume,
+    repair_gate,
+)
 
 
 class PreventiveRepairPolicyTests(unittest.TestCase):
+    def test_supervisor_limits_each_poll_to_one_new_incident(self):
+        self.assertEqual(MAX_INCIDENTS_PER_CYCLE, 1)
+
     def test_no_progress_loop_is_not_marked_as_handoff_only(self):
         analysis = {
             "confidence": "high",
