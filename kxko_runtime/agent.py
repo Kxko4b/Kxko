@@ -1780,7 +1780,14 @@ class ActionToolAdapter:
             if "operation" in raw_arguments:
                 nested_operation = raw_arguments.get("operation")
                 # One historical status alias is harmless and can be removed.
-                if operation == "status" and nested_operation == "complete_status" and set(raw_arguments) == {"operation"}:
+                harmless_aliases = {
+                    "status": {"complete_status"},
+                    "playtest": {"running_playtest"},
+                }
+                if (
+                    set(raw_arguments) == {"operation"}
+                    and nested_operation in harmless_aliases.get(operation, set())
+                ):
                     raw_arguments = {}
                 else:
                     return {
