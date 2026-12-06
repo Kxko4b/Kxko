@@ -101,6 +101,7 @@ class ContinuousToolAgent:
         # Suppress duplicate diary writes and cache identical read-only Roblox
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
+        self._observation_signatures: set[str] = set()
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -386,9 +387,22 @@ class ContinuousToolAgent:
         cache_key = None
         name = call["name"]
         arguments = call["arguments"]
-        # Only diary writes are deduplicated. Roblox observations must always
-        # hit Studio: stale cached Explorer/status results can trap the model
-        # in a loop and hide changes made by the owner or other tools.
+        operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
+        observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
+        if observation:
+            signature = self._failure_signature(name, arguments, "observation")
+            if signature in self._observation_signatures:
+                return call, {
+                    "success": True,
+                    "duplicate_suppressed": True,
+                    "note": (
+                        "This identical read-only Studio observation was already performed "
+                        "in this task. No cached data was reused. Do not repeat it; use the "
+                        "previous result and proceed to a different useful action."
+                    ),
+                }
+            self._observation_signatures.add(signature)
+        # Diary writes are idempotent and may reuse their exact prior result.
         cacheable = name == "diary"
         if cacheable:
             cache_key = self._failure_signature(name, arguments, "idempotent-result")
@@ -431,6 +445,12 @@ class ContinuousToolAgent:
         if not failed:
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
+            if name == "roblox_studio" and operation in {
+                "create_instance", "scenery_batch", "update_instance",
+                "delete_instance", "write_script",
+            }:
+                # A successful edit makes the next Explorer/read observation fresh.
+                self._observation_signatures.clear()
         if failed:
             signature_arguments = call["arguments"]
             if (
