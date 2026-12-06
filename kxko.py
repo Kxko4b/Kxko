@@ -6668,6 +6668,7 @@ For Roblox development, use the live Roblox Studio integration, not desktop clic
 For an owner request to continue an existing .blend file, inspect that exact file first, use its object inventory and visual inspection to plan improvements, then add meaningful geometry to the same file. Do not create a replacement scene.
 - browser_search: {"type":"browser_search","query":"..."}
 - browser_open: {"type":"browser_open","url":"https://example.com"} (public websites only; local/private addresses require exact one-time owner approval via request_permission)
+For substantial web research, after browser_search/browser_open collect the returned page text and source title/URLs, then discover and invoke browser.summarize_research (or browser.extract_research_brief) with the research question, content and sources. Use AI summarisation when it materially saves time or helps compare multiple sources; do not call it for trivial lookups. Treat the summary as a synthesis, retain the original URLs, and verify important claims against the source pages. The AI summary route uses the authenticated Kxko AI Assist research_summary task; if unavailable, continue with your own evidence-based summary and say AI summarisation was unavailable.
 - list_applications: {"type":"list_applications"}
 - open_application: {"type":"open_application","name":"Name","reason":"why"} (automatically reuses an existing instance before launching another)
 - get_active_window: {"type":"get_active_window"}
