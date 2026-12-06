@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'architecture/**', 'feat/**', 'fix/**']
-    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
+    paths: ['kxko.py', 'kxko_runtime/**', 'roblox_studio_bridge.py', 'roblox_studio/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
 jobs:
