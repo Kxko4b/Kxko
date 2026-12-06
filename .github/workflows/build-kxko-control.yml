@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check runtime
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - name: Install test dependencies
         run: python -m pip install playwright pillow
       - uses: denoland/setup-deno@v2
@@ -73,6 +73,10 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_v2_host_integration.py' -v
       - name: Test NVIDIA repair engine
         run: python -m unittest discover -s tests -p 'test_nvidia_repair_engine.py' -v
+      - name: Test NVIDIA recovery supervisor
+        run: python -m unittest discover -s tests -p 'test_recovery_supervisor.py' -v
+      - name: Test verified NVIDIA recovery handoffs
+        run: python -m unittest discover -s tests -p 'test_nvidia_safe_recovery.py' -v
       - name: Test runtime v2 primitives
         run: python -m unittest discover -s tests -p 'test_runtime_v2.py' -v
       - name: Test AI provider routing
@@ -88,7 +92,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check application and supervisor
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - run: python -m pip install --upgrade pyinstaller
       - run: pyinstaller --noconfirm --clean --onefile --windowed --name KxkoControl kxko_desktop.py
       - uses: actions/upload-artifact@v4
