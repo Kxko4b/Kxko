@@ -8079,13 +8079,26 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         }:
             diagnosis = _v2_nvidia_safe_recovery_diagnosis(runtime_task_id, pause_reason)
             if diagnosis is None:
-                hold_details = _v2_nvidia_recovery_hold_details(runtime_task_id, pause_reason)
-                print(
-                    "KXKO V2: recovery hold remains active; no qualifying verified NVIDIA handoff is available.",
-                    "| task=" + runtime_task_id,
-                    "| reason=" + pause_reason,
-                    "| " + str(hold_details)[:900],
-                )
+                # A paused task awaiting owner review is intentionally inert.
+                # This scheduler runs frequently, so persist a one-shot marker
+                # to avoid flooding the console/activity stream with the same
+                # recovery-hold message on every cycle.
+                if not bool(saved.get("owner_review_hold_reported")):
+                    hold_details = _v2_nvidia_recovery_hold_details(runtime_task_id, pause_reason)
+                    print(
+                        "KXKO V2: recovery hold remains active; no qualifying verified NVIDIA handoff is available.",
+                        "| task=" + runtime_task_id,
+                        "| reason=" + pause_reason,
+                        "| " + str(hold_details)[:900],
+                    )
+                    recovery_state = dict(saved) if isinstance(saved, dict) else {}
+                    recovery_state["owner_review_hold_reported"] = True
+                    runtime_journal.checkpoint(
+                        runtime_task_id,
+                        current_step=int(runtime_task.get("current_step", 0)),
+                        attempts=int(runtime_task.get("attempts", 0)),
+                        state=recovery_state,
+                    )
                 return True
             nvidia_recovery_diagnosis = diagnosis
 
