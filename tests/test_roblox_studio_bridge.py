@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
-from roblox_studio_bridge import RobloxStudioBridge, validate_scenery_batch_arguments
+from roblox_studio_bridge import RobloxStudioBridge, normalize_scenery_batch_arguments, validate_scenery_batch_arguments
 
 
 class RobloxStudioBridgeTests(unittest.TestCase):
@@ -100,6 +100,31 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         }
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
+
+    def test_scenery_batch_normalizes_nested_tool_payload_and_wedge_shapes(self):
+        payload = json.loads(kxko.roblox_scenery_batch_action()["arguments"])
+        payload["groups"] = [{
+            "name": "Village",
+            "parts": [
+                {"name": "Wall", "properties": {
+                    "Anchored": True, "CanCollide": True, "Material": "Brick",
+                    "Color": "#C4A882", "Position": [0, 5, 0], "Size": [8, 10, 6]
+                }},
+                {"name": "Roof", "properties": {
+                    "Anchored": True, "CanCollide": True, "Material": "WoodPlanks",
+                    "Color": "#8B4513", "Shape": "Wedge",
+                    "Position": [0, 13, 0], "Size": [9, 3, 7]
+                }},
+            ],
+        }]
+        wrapped = {"arguments": {"operation": "scenery_batch", **payload}}
+        normalized = normalize_scenery_batch_arguments(wrapped)
+        self.assertEqual(normalized["name"], "Kxko_Scenery")
+        self.assertEqual(normalized["groups"][0]["parts"][0]["properties"]["Shape"], "Block")
+        roof = normalized["groups"][0]["parts"][1]
+        self.assertEqual(roof["class_name"], "WedgePart")
+        self.assertNotIn("Shape", roof["properties"])
+        self.assertEqual(validate_scenery_batch_arguments(normalized), 2)
 
     def test_scenery_batch_supports_wedge_roof_geometry(self):
         arguments = {
