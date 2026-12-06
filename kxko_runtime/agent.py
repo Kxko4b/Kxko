@@ -6,7 +6,7 @@ to the same conversation. It deliberately has no autonomous planning loop.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass
 import hashlib
 import json
@@ -1227,30 +1227,43 @@ class ContinuousToolAgent:
                 results: dict[str, Any] = {}
                 with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
                     futures = {pool.submit(self._execute_one, call): call for call in calls}
-                    for future in as_completed(futures):
-                        call = futures[future]
-                        try:
-                            executed_call, result = future.result()
-                        except Exception as error:
-                            executed_call = call
-                            result = {
-                                "success": False,
-                                "error_type": "executor_thread_failure",
-                                "error": type(error).__name__ + ": " + str(error),
-                            }
-                            if self.escalate_problem is not None:
-                                try:
-                                    result["nvidia_diagnosis"] = self.escalate_problem({
-                                        "kind": "parallel_tool_executor_failure",
-                                        "tool": call["name"],
-                                        "arguments": call["arguments"],
-                                        "error": result["error"],
-                                    })
-                                except Exception as escalation_error:
-                                    result["nvidia_escalation_error"] = (
-                                        type(escalation_error).__name__ + ": " + str(escalation_error)
-                                    )
-                        results[executed_call["id"]] = result
+                    pending_futures = set(futures)
+                    while pending_futures:
+                        completed, pending_futures = wait(
+                            pending_futures,
+                            timeout=self.owner_poll_interval_seconds,
+                            return_when=FIRST_COMPLETED,
+                        )
+                        if not completed:
+                            self._poll_owner_inbox()
+                            continue
+                        for future in completed:
+                            call = futures[future]
+                            try:
+                                executed_call, result = future.result()
+                            except Exception as error:
+                                executed_call = call
+                                result = {
+                                    "success": False,
+                                    "error_type": "executor_thread_failure",
+                                    "error": type(error).__name__ + ": " + str(error),
+                                }
+                                if self.escalate_problem is not None:
+                                    try:
+                                        result["nvidia_diagnosis"] = self.escalate_problem({
+                                            "kind": "parallel_tool_executor_failure",
+                                            "tool": call["name"],
+                                            "arguments": call["arguments"],
+                                            "error": result["error"],
+                                        })
+                                    except Exception as escalation_error:
+                                        result["nvidia_escalation_error"] = (
+                                            type(escalation_error).__name__ + ": " + str(escalation_error)
+                                        )
+                            results[executed_call["id"]] = result
+                        # Parallel operations are restricted to safe read-only tools;
+                        # capture corrections without interrupting those observations.
+                        self._poll_owner_inbox()
 
                 for call in calls:
                     result = results[call["id"]]
