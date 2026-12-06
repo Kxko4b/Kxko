@@ -75,6 +75,49 @@ def normalize_scenery_batch_arguments(arguments):
     arguments.setdefault("parent_path", "game.Workspace")
     if set(arguments) != {"name", "parent_path", "groups"}:
         raise ValueError("scenery_batch requires only name, parent_path and groups (payload wrappers are normalized).")
+
+    # Recover the common model mistake where the fixed Kxko_Scenery root or
+    # intermediate category wrappers (e.g. Village) are nested inside groups.
+    # This operation supports a flat list of child Models only, so flatten
+    # wrappers that contain groups but no parts. Keep the leaf groups and all
+    # part properties unchanged; the normal validator still enforces bounds.
+    raw_groups = arguments.get("groups")
+    if isinstance(raw_groups, list) and any(
+        isinstance(item, dict) and "groups" in item and "parts" not in item
+        for item in raw_groups
+    ):
+        flattened = []
+
+        def flatten_wrappers(items, depth=0):
+            if depth > 5 or not isinstance(items, list):
+                raise ValueError("Nested scenery group wrappers are too deep or malformed.")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("Scenery groups must be objects.")
+                keys = set(item)
+                if keys == {"name", "parts"}:
+                    flattened.append(item)
+                    if len(flattened) > 40:
+                        raise ValueError("Flattened scenery batch exceeds 40 groups.")
+                    continue
+                if (
+                    "groups" in item
+                    and "parts" not in item
+                    and keys.issubset({"name", "parent_path", "groups"})
+                    and isinstance(item.get("groups"), list)
+                    and item.get("parent_path", "game.Workspace") == "game.Workspace"
+                ):
+                    flatten_wrappers(item["groups"], depth + 1)
+                    continue
+                # Preserve malformed leaves so the strict validator can report
+                # their exact schema problem rather than silently dropping them.
+                flattened.append(item)
+                if len(flattened) > 40:
+                    raise ValueError("Flattened scenery batch exceeds 40 groups.")
+
+        flatten_wrappers(raw_groups)
+        arguments["groups"] = flattened
+
     groups = arguments.get("groups")
     if isinstance(groups, list):
         for group in groups:
