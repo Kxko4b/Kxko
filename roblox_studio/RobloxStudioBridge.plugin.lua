@@ -454,6 +454,34 @@ local function execute(command)
                     applyProperties(part, item.properties)
                     if part.Anchored ~= true then error("Scenery parts must be anchored") end
                     part.Parent = model
+                    -- Face textures use Roblox asset IDs. The owner can direct
+                    -- Kxko to Creator Store/web-discovered assets; Roblox still
+                    -- controls moderation, permissions and asset availability.
+                    if item.textures ~= nil then
+                        if type(item.textures) ~= "table" or #item.textures > 6 then
+                            error("A scenery part may define up to six face textures")
+                        end
+                        local validFaces = {
+                            Front = Enum.NormalId.Front, Back = Enum.NormalId.Back,
+                            Top = Enum.NormalId.Top, Bottom = Enum.NormalId.Bottom,
+                            Left = Enum.NormalId.Left, Right = Enum.NormalId.Right,
+                        }
+                        for _, definition in ipairs(item.textures) do
+                            if type(definition) ~= "table" or type(definition.texture_id) ~= "string"
+                                or not string.match(definition.texture_id, "^rbxassetid://%d+$")
+                                or not validFaces[definition.face] then
+                                error("Invalid scenery texture; use a numeric rbxassetid and valid face")
+                            end
+                            local texture = Instance.new("Texture")
+                            texture.Name = "KxkoTexture_" .. definition.face
+                            texture.Texture = definition.texture_id
+                            texture.Face = validFaces[definition.face]
+                            texture.StudsPerTileU = definition.studs_per_tile_u or 4
+                            texture.StudsPerTileV = definition.studs_per_tile_v or 4
+                            texture.Transparency = definition.transparency or 0
+                            texture.Parent = part
+                        end
+                    end
                     totalParts += 1
                     if totalParts > 350 then error("Scenery batch exceeds 350 parts") end
                 end
