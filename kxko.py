@@ -7720,6 +7720,47 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
         return False
 
 
+def _v2_active_work_waiting_for_approval(goal_rows, project_rows):
+    """Detect approval-paused runtime tasks belonging to currently active work."""
+    task_ids = []
+    for goal in goal_rows or []:
+        if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active":
+            task_ids.append(str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:owner-goal:" + str(goal[0]),
+            )))
+    for project in project_rows or []:
+        if not isinstance(project, dict) or project.get("status") != "active":
+            continue
+        project_id = project.get("id")
+        for task in project.get("tasks", []):
+            if (
+                project_id is not None
+                and isinstance(task, dict)
+                and task.get("id") is not None
+                and task.get("status") not in {"completed", "cancelled"}
+            ):
+                task_ids.append(str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    "kxko-runtime:project-task:" + str(project_id) + ":" + str(task["id"]),
+                )))
+    if not task_ids:
+        return False
+    journal = TaskJournal(DB)
+    for task_id in task_ids:
+        task = journal.get(task_id)
+        if (
+            task
+            and task.get("status") == "paused"
+            and task.get("failure_signature") in {
+                "owner_approval_pending",
+                "owner_approval_mapping_missing",
+            }
+        ):
+            return True
+    return False
+
+
 def autonomous_cycle(run_deadline=None):
     budget = ExecutionBudget(execution_limits(), run_deadline)
     cycle_start = time.perf_counter()
@@ -10119,9 +10160,11 @@ def main():
             if remaining <= 0:
                 print('\\nRun stopped: configured runtime limit reached.')
                 break
+            goal_rows = get_goals()
+            project_rows = get_projects()
             active_goals = any(
                 isinstance(item, (list, tuple)) and len(item) >= 3 and item[2] == 'active'
-                for item in get_goals()
+                for item in goal_rows
             )
             active_projects = any(
                 isinstance(project, dict)
@@ -10130,9 +10173,17 @@ def main():
                     isinstance(task, dict) and task.get('status') not in {'completed', 'cancelled'}
                     for task in project.get('tasks', [])
                 )
-                for project in get_projects()
+                for project in project_rows
             )
-            if active_goals or active_projects:
+            approval_waiting = _v2_active_work_waiting_for_approval(goal_rows, project_rows)
+            if approval_waiting:
+                delay = max(5.0, min(60.0, float(CONFIG.get('approval_wait_poll_interval', 10))))
+                print(
+                    'ACTIVE WORK SCHEDULER: owner approval pending; throttled phone/status checks; '
+                    'independent work is checkpointed separately. Next check in',
+                    round(delay, 2), 's.'
+                )
+            elif active_goals or active_projects:
                 delay = max(0.25, float(CONFIG.get('active_work_interval', 1)))
                 print('ACTIVE WORK SCHEDULER: continuing; next decision in', round(delay, 2), 's.')
             else:
