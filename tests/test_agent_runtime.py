@@ -1039,6 +1039,7 @@ class ContinuousAgentTests(unittest.TestCase):
             tools=[ToolSpec("step", "Step", {"type": "object"}, parallel_safe=False)],
             execute_tool=lambda name, args: executed.append("step") or {"success": True},
             poll_owner_messages=poll,
+            owner_poll_interval_seconds=15.0,
         )
         result = agent.run(system_prompt="rules", task="Build the village.")
         self.assertEqual(result.status, "completed")
@@ -1046,6 +1047,58 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(any("during-cycle-1" in str(message.get("content")) for message in result.messages))
         deferred = [message for message in result.messages if message.get("role") == "tool" and "deferred" in str(message.get("content"))]
         self.assertGreaterEqual(len(deferred), 1)
+
+    def test_roblox_observations_collapse_nested_path_aliases(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
+            execute_tool=lambda name, args: executed.append(dict(args)) or {"success": True},
+        )
+        first = agent._execute_one({
+            "id": "x1", "name": "roblox_studio",
+            "arguments": {"operation": "explorer", "arguments": {"path": "game.Workspace.Kxko_Scenery"}},
+        })[1]
+        second = agent._execute_one({
+            "id": "x2", "name": "roblox_studio",
+            "arguments": {"operation": "explorer", "arguments": {"root_path": "game.Workspace.Kxko_Scenery", "max_depth": 4}},
+        })[1]
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(first["success"])
+        self.assertTrue(second["duplicate_suppressed"])
+
+    def test_owner_message_received_during_provider_call_defers_its_tool_calls(self):
+        requests = []
+        executed = []
+        incoming = {"message_id": "during-provider-1", "conversation_id": "chat-1",
+                    "type": "message", "text": "Pause the current plan and work on the houses."}
+        poll_count = {"value": 0}
+
+        def poll():
+            poll_count["value"] += 1
+            return [incoming] if poll_count["value"] >= 2 else []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                time.sleep(0.4)
+                return {"message": {"role": "assistant", "tool_calls": [
+                    {"id": "provider-tool-1", "type": "function",
+                     "function": {"name": "step", "arguments": "{}"}},
+                ]}}
+            return {"message": {"role": "assistant", "content": "I will work on the houses."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[ToolSpec("step", "Step", {"type": "object"}, parallel_safe=False)],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            poll_owner_messages=poll,
+            owner_poll_interval_seconds=0.25,
+        )
+        result = agent.run(system_prompt="rules", task="Build the village.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, [])
+        self.assertTrue(any("during-provider-1" in str(message.get("content")) for message in result.messages))
 
     def test_duplicate_roblox_observation_is_cached_and_invalidated_after_edit(self):
         executed = []
