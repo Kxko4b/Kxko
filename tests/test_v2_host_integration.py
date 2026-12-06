@@ -606,6 +606,7 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "approval_request_missing")
         self.assertFalse(result["approval_required"])
         self.assertFalse(result["success"])
+        self.assertFalse(result["proceed"])
         self.assertIsNone(mapping)
         self.assertEqual(queued, 0)
 
@@ -655,6 +656,7 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "approval_already_consumed")
         self.assertFalse(result["approval_required"])
         self.assertFalse(result["success"])
+        self.assertFalse(result["proceed"])
         self.assertIsNone(mapping)
 
 
