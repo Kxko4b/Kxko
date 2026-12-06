@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +13,7 @@ class RecoverySupervisorTests(unittest.TestCase):
     def test_only_repeated_failure_pauses_become_incidents(self):
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "runtime.sqlite3"
-            with sqlite3.connect(database) as con:
+            with closing(sqlite3.connect(database)) as con, con:
                 con.execute("""
                     CREATE TABLE runtime_tasks (
                         task_id TEXT, goal TEXT, status TEXT,
@@ -48,7 +49,7 @@ class RecoverySupervisorTests(unittest.TestCase):
                     {"provider": "nvidia", "analysis": {"root_cause": "test"}},
                 )
                 self.assertTrue(supervisor.already_recorded("fingerprint"))
-                with sqlite3.connect(database) as con:
+                with closing(sqlite3.connect(database)) as con, con:
                     row = con.execute(
                         "SELECT task_id,status,diagnosis_json FROM incidents"
                     ).fetchone()
