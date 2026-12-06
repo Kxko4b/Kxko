@@ -4,7 +4,7 @@ import threading
 import time
 import unittest
 
-from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields
+from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields, filter_action_tools_for_task_scope
 
 
 def tool(name, *, parallel_safe=False):
@@ -14,6 +14,38 @@ def tool(name, *, parallel_safe=False):
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
         parallel_safe=parallel_safe,
     )
+
+
+
+class TaskScopeToolFilteringTests(unittest.TestCase):
+    def test_roblox_goal_hides_blender_tools(self):
+        fields = {
+            "roblox_studio": {"operation", "arguments"},
+            "inspect_blender_file": {"path"},
+            "add_blender_objects_to_file": {"path", "objects"},
+            "list_blender_projects": set(),
+            "read_file": {"path"},
+        }
+        filtered = filter_action_tools_for_task_scope(fields, active_scope="roblox")
+        self.assertEqual(set(filtered), {"roblox_studio", "read_file"})
+
+    def test_explicit_blender_switch_keeps_blender_tools_available(self):
+        fields = {
+            "roblox_studio": {"operation", "arguments"},
+            "inspect_blender_file": {"path"},
+            "list_blender_projects": set(),
+        }
+        filtered = filter_action_tools_for_task_scope(
+            fields, active_scope="roblox", explicit_scope_request=True
+        )
+        self.assertEqual(set(filtered), set(fields))
+
+    def test_other_scopes_are_not_changed(self):
+        fields = {"inspect_blender_file": {"path"}, "read_file": {"path"}}
+        self.assertEqual(
+            filter_action_tools_for_task_scope(fields, active_scope=None),
+            fields,
+        )
 
 
 class ContinuousAgentTests(unittest.TestCase):
