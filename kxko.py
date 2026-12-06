@@ -8319,7 +8319,12 @@ Important distinctions:
         and isinstance(nvidia_recovery_diagnosis.get("verified_recovery"), dict)
         and nvidia_recovery_diagnosis["verified_recovery"].get("mode") == "restricted_alternative"
     )
-    agent_tools = list(adapter.tools) + [owner_reply_tool, plugin_update_tool]
+    agent_tools = list(adapter.tools) + [owner_reply_tool]
+    # The one-click plugin updater only reinstalls KxkoBridge. Rail Builder is
+    # a separate plugin, so exposing that updater during its repair repeatedly
+    # changes the wrong plugin and creates misleading restart instructions.
+    if not rail_builder_plugin_issue:
+        agent_tools.append(plugin_update_tool)
     if restricted_recovery_mode:
         agent_tools = [
             tool for tool in agent_tools
@@ -8328,6 +8333,17 @@ Important distinctions:
 
     def execute_agent_tool(name, arguments):
         if name == "update_roblox_studio_plugin":
+            if rail_builder_plugin_issue:
+                return {
+                    "success": False,
+                    "error_type": "wrong_plugin_update_tool",
+                    "error": (
+                        "This updater installs KxkoBridge only; it does not install, enable, "
+                        "or repair the separate Rail Builder plugin. Do not retry this tool. "
+                        "Use the normal exact-action owner approval workflow to inspect only "
+                        "the identified Rail Builder plugin entry or file."
+                    ),
+                }
             result = install_plugin()
             return {
                 **result,
