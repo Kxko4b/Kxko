@@ -6722,7 +6722,8 @@ def _v2_queue_diary_entry(task_id, category, body, source_key):
     digest = hashlib.sha256(
         (str(source_key) + "\n" + str(category) + "\n" + safe_body).encode("utf-8")
     ).hexdigest()
-    return queue_phone_command(
+    event_id = "thought:v2-session:" + digest
+    queue_phone_command(
         "thought",
         {
             "source_event_id": "v2-session:" + digest,
@@ -6730,8 +6731,9 @@ def _v2_queue_diary_entry(task_id, category, body, source_key):
             "body": safe_body,
             "source_kind": "generated",
         },
-        event_id="thought:v2-session:" + digest,
+        event_id=event_id,
     )
+    return event_id
 
 
 def _v2_record_session_diary(task_id, goal_text, result):
