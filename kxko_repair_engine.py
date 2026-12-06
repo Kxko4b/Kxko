@@ -57,6 +57,29 @@ def _run(args: list[str], cwd: Path, timeout: int = 120) -> str:
     return output
 
 
+def _configure_git_identity(repo: Path) -> None:
+    """Ensure isolated repair clones can create commits even without global Git identity."""
+    configured_name = _run(["git", "config", "--get", "user.name"], repo, 10).strip()
+    configured_email = _run(["git", "config", "--get", "user.email"], repo, 10).strip()
+    if not configured_name:
+        _run(["git", "config", "user.name", "Kxko Recovery Supervisor"], repo, 10)
+    if not configured_email:
+        _run(["git", "config", "user.email", "kxko-recovery@users.noreply.github.com"], repo, 10)
+
+
+def _verify_remote_main(repo: Path) -> str:
+    """Confirm GitHub main points at the exact commit just pushed."""
+    local_sha = _run(["git", "rev-parse", "HEAD"], repo, 10).strip()
+    remote_lines = _run(["git", "ls-remote", "origin", "refs/heads/main"], repo, 30).splitlines()
+    remote_sha = remote_lines[0].split()[0] if remote_lines and remote_lines[0].split() else ""
+    if not remote_sha or remote_sha != local_sha:
+        raise RepairRejected(
+            "Push could not be verified on origin/main "
+            f"(local={local_sha[:12]}, remote={remote_sha[:12] or 'missing'})."
+        )
+    return remote_sha
+
+
 def _validate_repair_path(raw: str) -> str:
     if (
         not raw
@@ -375,7 +398,7 @@ def apply_nvidia_repair(
         if not remote_url:
             raise RepairRejected("The repository has no origin remote.")
         _run(
-            ["git", "clone", "--depth", "1", "--single-branch", "--branch", "main", remote_url, str(repo)],
+            ["git", "clone", "--single-branch", "--branch", "main", remote_url, str(repo)],
             repo_root,
             300,
         )
@@ -395,6 +418,7 @@ def apply_nvidia_repair(
         if applied.returncode:
             raise RepairRejected("NVIDIA patch failed to apply: " + applied.stdout[-4000:])
 
+        _configure_git_identity(repo)
         status = _run(["git", "status", "--short", "--untracked-files=all"], repo, 20)
         actual = sorted(line[3:] for line in status.splitlines() if len(line) > 3)
         if actual != paths:
@@ -405,10 +429,12 @@ def apply_nvidia_repair(
         _run(["git", "add", "--", *paths], repo, 30)
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
         _run(["git", "push", "origin", "HEAD:main"], repo, 180)
+        pushed_sha = _verify_remote_main(repo)
         return {
             "status": "verified_main_pushed",
             "branch": "main",
             "pushed_to_main": True,
+            "pushed_commit": pushed_sha,
             "changed_files": paths,
             "verification": verification,
             "force_pushed": False,
