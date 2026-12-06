@@ -94,12 +94,13 @@ NVIDIA is Kxko V2's dedicated problem-solving specialist, not an ordinary planne
 
 ## Verified NVIDIA recovery handoff
 
-The independent recovery supervisor may release a paused repeated-tool-failure task in either of two narrowly verified cases:
+The independent recovery supervisor may release a paused repeated-tool-failure task in these narrowly verified cases:
 
 - NVIDIA returns a high-confidence diagnosis, explicitly says no source-code change is required, requires no owner approval, and supplies a concrete repair plan plus verification criteria. The primary agent receives that exact diagnosis in a fresh conversation and must still inspect, repair and verify the live application state.
 - A source-code change is genuinely required and the separate repair engine has validated the patch, run the focused tests, and pushed it to `main` without force-pushing.
+- A narrowly restricted alternative handoff is allowed for a high-confidence `host_preflight` denial of `run_shell` only when NVIDIA explicitly states that no source-code change is required and provides a verification plan. This does **not** approve shell execution or external file access. The fresh primary session must not expose or invoke shell capabilities; it may continue only through already-authorised tools. Any external file listing, reading or modification still requires the normal exact-action owner approval.
 
-A diagnosis that is uncertain, asks for owner approval, omits a verification plan, or requires an unverified source change does not release the task. The supervisor journals the reason so the host can report the actual hold state rather than printing a generic waiting message. A new recovery-policy version is included in incident fingerprints so an old terminal decision cannot permanently suppress a fresh diagnosis after a policy update.
+Other diagnoses that are uncertain, require owner approval for the proposed repair, omit a verification plan, or require an unverified source change do not release the task. The supervisor journals the reason so the host can report the actual hold state rather than printing a generic waiting message. A new recovery-policy version is included in incident fingerprints so an old terminal decision cannot permanently suppress a fresh diagnosis after a policy update.
 
 ## Model profile terminology
 
