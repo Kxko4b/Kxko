@@ -8360,6 +8360,19 @@ Important distinctions:
                 str(item)[:100] for item in arguments.get("message_ids", [])
                 if isinstance(item, str) and item.strip()
             })
+            if rail_builder_plugin_issue and owner_task_messages:
+                latest_owner_message = owner_task_messages[-1]
+                if isinstance(latest_owner_message, (list, tuple)) and len(latest_owner_message) > 1:
+                    expected_message_id = str(latest_owner_message[0] or "").strip()
+                    expected_conversation_id = str(latest_owner_message[1] or "").strip()
+                    if expected_message_id and expected_conversation_id:
+                        # Bind the reply to the exact latest injected owner message.
+                        # The model must not invent a conversation ID or omit the ack ID.
+                        if not message_ids:
+                            message_ids = [expected_message_id]
+                        if conversation_id != expected_conversation_id:
+                            conversation_id = expected_conversation_id
+                        print("RAIL BUILDER PHONE REPLY: bound to the exact latest owner message.")
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
             if rail_builder_plugin_issue:
