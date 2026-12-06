@@ -7670,6 +7670,19 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                         value = result_value.get(key)
                         if value not in (None, "", [], {}):
                             facts.append(key + "=" + str(value)[:220])
+                    if tool_name == "discover_capabilities":
+                        for key in ("total_available", "matched", "returned"):
+                            value = result_value.get(key)
+                            if value is not None:
+                                facts.append(key + "=" + str(value))
+                        capabilities = result_value.get("capabilities")
+                        if isinstance(capabilities, list):
+                            names = [
+                                str(item.get("name") or item)[:100]
+                                if isinstance(item, dict) else str(item)[:100]
+                                for item in capabilities[:16]
+                            ]
+                            facts.append("capability_names=" + ", ".join(names))
                     for key in ("files", "entries", "changed_files", "renamed_files", "moved_files"):
                         value = result_value.get(key)
                         if isinstance(value, list):
