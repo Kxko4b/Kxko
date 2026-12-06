@@ -273,6 +273,54 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertNotIn("Shape", roof["properties"])
         self.assertEqual(validate_scenery_batch_arguments(normalized), 2)
 
+    def test_scenery_batch_unwraps_fixed_root_nested_inside_groups(self):
+        payload = {
+            "groups": [{
+                "name": "Kxko_Scenery",
+                "parent_path": "game.Workspace",
+                "groups": [{
+                    "name": "Village",
+                    "parts": [{
+                        "name": "HouseWall",
+                        "properties": {
+                            "Anchored": True, "CanCollide": True, "Material": "Brick",
+                            "Color": "#C4A882", "Position": [0, 5, 0], "Size": [8, 10, 6],
+                        },
+                    }],
+                }],
+            }],
+        }
+        normalized = normalize_scenery_batch_arguments(payload)
+        self.assertEqual(normalized["name"], "Kxko_Scenery")
+        self.assertEqual(normalized["parent_path"], "game.Workspace")
+        self.assertEqual([group["name"] for group in normalized["groups"]], ["Village"])
+        self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
+
+    def test_scenery_batch_flattens_nested_category_wrappers_to_leaf_models(self):
+        payload = {
+            "groups": [{
+                "name": "Village",
+                "parent_path": "game.Workspace",
+                "groups": [{
+                    "name": "Kxko_Scenery",
+                    "parent_path": "game.Workspace",
+                    "groups": [{
+                        "name": "House01",
+                        "parts": [{
+                            "name": "Wall",
+                            "properties": {
+                                "Anchored": True, "CanCollide": True, "Material": "Brick",
+                                "Color": "#C4A882", "Position": [0, 5, 0], "Size": [8, 10, 6],
+                            },
+                        }],
+                    }],
+                }],
+            }],
+        }
+        normalized = normalize_scenery_batch_arguments(payload)
+        self.assertEqual([group["name"] for group in normalized["groups"]], ["House01"])
+        self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
+
     def test_scenery_batch_recovers_class_name_misplaced_in_material(self):
         for class_name in ("WedgePart", "CornerWedgePart"):
             payload = {
