@@ -38,6 +38,22 @@ def locate():
 
 ROOT = locate()
 
+
+def select_initial_output(raw: str) -> str:
+    """Return a bounded initial log view containing at most 30 cycle sections."""
+    positions = []
+    cursor = 0
+    while True:
+        pos = raw.find(CYCLE_MARKER, cursor)
+        if pos < 0:
+            break
+        positions.append(pos)
+        cursor = pos + len(CYCLE_MARKER)
+    if len(positions) >= MAX_VISIBLE_CYCLES:
+        return raw[positions[-MAX_VISIBLE_CYCLES]:]
+    return raw[-INITIAL_FALLBACK_BYTES:]
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -372,18 +388,7 @@ class App:
             with LOG.open("rb") as file:
                 file.seek(read_from)
                 raw = file.read().decode("utf-8", "replace")
-            marker_positions = []
-            cursor = 0
-            while True:
-                pos = raw.find(CYCLE_MARKER, cursor)
-                if pos < 0:
-                    break
-                marker_positions.append(pos)
-                cursor = pos + len(CYCLE_MARKER)
-            if len(marker_positions) >= MAX_VISIBLE_CYCLES:
-                raw = raw[marker_positions[-MAX_VISIBLE_CYCLES]:]
-            elif len(raw) > INITIAL_FALLBACK_BYTES:
-                raw = raw[-INITIAL_FALLBACK_BYTES:]
+            raw = select_initial_output(raw)
             self.offset = size
             if raw:
                 self._append_output(raw)
