@@ -1034,6 +1034,43 @@ class ContinuousToolAgent:
 
             if self.resource_check is not None:
                 resource_state = self.resource_check()
+                # A critical-resource wait must not block the owner inbox. Keep
+                # this exact conversation alive, checkpoint new messages, and
+                # re-sample resources between short waits. Other resource
+                # denials remain ordinary pause conditions.
+                while (
+                    isinstance(resource_state, Mapping)
+                    and resource_state.get("allow_work") is False
+                    and resource_state.get("wait_for_recovery") is True
+                ):
+                    messages = self._inject_live_owner_messages(
+                        task_id=task_id, messages=messages, model=model,
+                        turns=turns, tool_calls=tool_calls_total,
+                    )
+                    if self.should_stop():
+                        reason = "cancelled_by_owner"
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="cancelled", reason=reason,
+                        )
+                        return AgentResult(
+                            "cancelled", last_content, model, turns, tool_calls_total, messages, reason
+                        )
+                    if (
+                        self.max_elapsed_seconds is not None
+                        and time.monotonic() - started >= self.max_elapsed_seconds
+                    ):
+                        reason = "emergency_elapsed_time_limit_while_waiting_for_resources"
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="paused", reason=reason,
+                        )
+                        return AgentResult(
+                            "paused", last_content, model, turns, tool_calls_total, messages, reason
+                        )
+                    time.sleep(max(1.0, self.owner_poll_interval_seconds))
+                    resource_state = self.resource_check()
+
                 if resource_state is False or (
                     isinstance(resource_state, Mapping) and resource_state.get("allow_work") is False
                 ):
