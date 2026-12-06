@@ -931,6 +931,24 @@ def recent_phone_conversation(conversation_id, limit=16):
     return transcript[-limit:]
 
 
+def recent_owner_message_bodies(conversation_id, limit=40):
+    """Return recent inbound owner messages for a conversation, including processed rows."""
+    conversation = str(conversation_id or "").strip()
+    if not conversation:
+        return []
+    try:
+        count = max(1, min(100, int(limit)))
+    except (TypeError, ValueError):
+        count = 40
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT body FROM phone_inbox WHERE conversation_id=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (conversation, count),
+        ).fetchall()
+    return [str(row[0] or "") for row in reversed(rows) if row and row[0]]
+
+
 def mark_phone_messages_processed(message_ids):
     if not message_ids:
         return
@@ -7790,12 +7808,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # The saved tool-use transcript may omit the system message, so recover
     # the subtask from recent owner chat as well. A later explicit cancellation
     # clears the state; an unrelated follow-up leaves it unchanged.
-    recent_owner_bodies = [
-        str(entry.get("text") or "")
-        for entry in context.get("recent_phone_conversation", [])
-        if isinstance(entry, dict)
-        and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
-    ]
+    try:
+        recent_owner_bodies = recent_owner_message_bodies(runtime_task_id, limit=40)
+    except Exception as error:
+        print(
+            "RAIL BUILDER HISTORY RECOVERY: inbox history lookup failed:",
+            redact_sensitive(str(error))[:240],
+        )
+        recent_owner_bodies = []
+    if not recent_owner_bodies:
+        recent_owner_bodies = [
+            str(entry.get("text") or "")
+            for entry in context.get("recent_phone_conversation", [])
+            if isinstance(entry, dict)
+            and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
+        ]
     if not recent_owner_bodies:
         for saved_message in saved_agent_messages:
             if not isinstance(saved_message, dict) or saved_message.get("role") != "user":
