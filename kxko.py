@@ -10909,6 +10909,14 @@ def autonomous_cycle(run_deadline=None):
         and isinstance(runtime_checkpoint, dict)
         and runtime_checkpoint.get("owner_review_hold_reported")
         and not owner_task_messages
+        # The one-shot clean retry is implemented inside
+        # run_kxko_v2_session(). Let that session execute once when the
+        # active owner goal has not used its retry yet; otherwise this
+        # scheduler-level guard makes the recovery branch unreachable.
+        and not (
+            active_goal
+            and not runtime_checkpoint.get("owner_goal_resume_attempted")
+        )
     ):
         print(
             "KXKO V2: owner-review hold; skipped model session and left the task paused.",
