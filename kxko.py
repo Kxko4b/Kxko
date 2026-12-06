@@ -7231,6 +7231,26 @@ def _v2_provider_retry_remaining(runtime_task, current_time=None):
     return max(0, int(retry_seconds - (now_value - failed_at)))
 
 
+def _v2_nvidia_verified_recovery_waiting():
+    """Wake the autonomous scheduler early when NVIDIA has verified a recovery handoff."""
+    state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
+    incident_db = state_dir / "recovery_incidents.sqlite3"
+    if not incident_db.exists():
+        return False
+    try:
+        with closing(sqlite3.connect(
+            f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=1
+        )) as con:
+            row = con.execute(
+                "SELECT 1 FROM incidents WHERE status IN "
+                "('verified_diagnosis_safe_to_resume','verified_main_push_owner_review') "
+                "ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+        return bool(row)
+    except (sqlite3.Error, OSError):
+        return False
+
+
 def _v2_nvidia_recovery_incident(task_id, pause_reason):
     """Read the latest independent NVIDIA incident record for this exact paused task."""
     state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
@@ -12319,6 +12339,7 @@ def main():
                     time.monotonic() < recovery_deadline
                     and time.monotonic() < run_deadline
                     and not STOP_EVENT.is_set()
+                    and not _v2_nvidia_verified_recovery_waiting()
                 ):
                     remaining = min(
                         recovery_deadline - time.monotonic(),
@@ -12335,7 +12356,13 @@ def main():
                     break
 
                 consecutive_failures = 0
-                print("\nRECOVERY COMPLETE. Resuming autonomous operation.")
+                if _v2_nvidia_verified_recovery_waiting():
+                    print(
+                        "\nRECOVERY INTERRUPTED: NVIDIA has verified a repair handoff. "
+                        "Resuming immediately."
+                    )
+                else:
+                    print("\nRECOVERY COMPLETE. Resuming autonomous operation.")
 
             if completed_cycles >= cycle_limit:
                 break
