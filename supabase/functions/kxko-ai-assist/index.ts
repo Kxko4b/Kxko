@@ -1347,6 +1347,7 @@ Deno.serve(async (req) => {
 
   const task = typeof body.task === "string" ? body.task : "";
 
+  // Dashboard approval is time-limited and is checked afresh for every incident batch.
   // Read the dashboard approval window without exposing the service-role key.
   if (task === "nvidia_repair_authorization_status") {
     const base = setting("SUPABASE_URL");
