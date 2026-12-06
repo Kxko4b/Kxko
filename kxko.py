@@ -7763,6 +7763,9 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                         "operation": operation,
                         "arguments": safe_arguments[:1400],
                         "result": safe_detail[:2400],
+                        "diagnostic_context": redact_sensitive(
+                            json.dumps(result_value, ensure_ascii=False, default=str)
+                        )[:6000] if isinstance(result_value, dict) else safe_detail[:2400],
                         "outcome": outcome,
                         "created_at": time.time(),
                     }
