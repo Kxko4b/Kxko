@@ -6519,7 +6519,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if not os.environ.get("KXKO_AGENT_SECRET", "").strip():
         raise RuntimeError("The continuous agent requires KXKO_AGENT_SECRET.")
 
-    if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
+    if context.get("_approval_wait_sidecar"):
+        goal_text = str(
+            context.get("approval_wait_goal")
+            or "Independent project progress while an owner approval is pending"
+        )[:2000]
+    elif isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
         goal_text = str(active_goal[1])
     else:
         project_focus = next(
@@ -6636,6 +6641,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "discover_capabilities": {"query", "category"},
         "invoke_capability": {"name", "arguments"},
     })
+    if context.get("_approval_wait_sidecar"):
+        # A helper task may work on the project, but it must not complete or
+        # replace the owner's goal while that goal's exact action is pending.
+        tool_fields.pop("complete_goal", None)
     descriptions = {
         "run_shell": (
             "Execute a PowerShell, CMD or Python command as the signed-in Windows user. "
@@ -6715,6 +6724,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             if action.get("type") in {"read_file", "write_file", "edit_file", "list_external_files"}:
                 external_target = external_path_target(action)
                 if external_target is not None:
+                    if context.get("_approval_wait_sidecar"):
+                        return {
+                            "proceed": False,
+                            "reason": (
+                                "Approval-wait mode cannot create another owner-approval request. "
+                                "Choose an independent operation inside the permitted workspace."
+                            ),
+                            "error_type": "approval_wait_mode",
+                        }
                     approval_state.update({
                         "action": dict(action),
                         "action_hash": action_failure_signature(action),
@@ -6737,6 +6755,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     base_directory=WORKSPACE,
                 )
                 if shell_reason:
+                    if context.get("_approval_wait_sidecar"):
+                        return {
+                            "proceed": False,
+                            "reason": (
+                                "This shell operation would need another owner approval. "
+                                "Approval-wait mode cannot create new approval requests; "
+                                "choose a safe independent project step instead."
+                            ),
+                            "error_type": "approval_wait_mode",
+                        }
                     approval_state.update({
                         "action": dict(action),
                         "action_hash": action_failure_signature(action),
@@ -6749,6 +6777,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     )
 
             if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
+                if context.get("_approval_wait_sidecar"):
+                    return {
+                        "proceed": False,
+                        "reason": (
+                            "This destination would need another owner approval. "
+                            "Approval-wait mode cannot create new approval requests."
+                        ),
+                        "error_type": "approval_wait_mode",
+                    }
                 approval_state.update({
                     "action": dict(action),
                     "action_hash": action_failure_signature(action),
@@ -7134,16 +7171,105 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 ).fetchone()
             mapping_exists = row is not None
 
-        # Do not let the model continue or switch to an alternative tool while
-        # a sensitive operation is waiting for its exact owner decision.
-        # run_approved_phone_action() resumes the same conversation only after
-        # the one-time approval or rejection has been received and claimed.
+        # Keep the exact tool-call transcript parked until its one-time decision
+        # arrives. Never resume this conversation or replay its pending action.
         reason = "owner_approval_pending" if mapping_exists else "owner_approval_mapping_missing"
         runtime_journal.set_status(runtime_task_id, "paused", reason)
-        print(
-            "KXKO V2: task remains paused for its exact owner approval.",
-            "| action_hash=" + (approval_hash or "missing"),
+
+        if context.get("_approval_wait_sidecar"):
+            # A side-task is not allowed to spawn more side-tasks or create
+            # additional owner approval requests. Its own checkpoint remains
+            # parked; the primary task continues to own the original approval.
+            print(
+                "KXKO V2: independent wait-task is itself blocked on approval; "
+                "no nested task or repeated model call.",
+                "| task=" + runtime_task_id,
+            )
+            return True
+
+        wait_task_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            "kxko-approval-wait:" + runtime_task_id + ":" + (approval_hash or "missing"),
+        ))
+        wait_task = runtime_journal.get(wait_task_id)
+        if wait_task and wait_task.get("status") == "completed":
+            print(
+                "KXKO V2: approval remains pending; independent work chunk is complete. "
+                "Skipping further model calls until the approval state changes.",
+                "| wait_task=" + wait_task_id,
+            )
+            return True
+
+        try:
+            wait_interval = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS", "120"))
+        except (TypeError, ValueError):
+            wait_interval = 120
+        wait_interval = max(30, min(900, wait_interval))
+        if wait_task:
+            elapsed = max(0.0, time.time() - float(wait_task.get("updated_at", 0) or 0))
+            if elapsed < wait_interval:
+                remaining = max(1, int(wait_interval - elapsed))
+                print(
+                    "KXKO V2: approval is pending; independent task checkpoint is recent. "
+                    "No model/API call this cycle.",
+                    "| wait_task=" + wait_task_id,
+                    "| next_check_seconds=" + str(remaining),
+                )
+                return True
+
+        summary = "the requested operation" 
+        if approval_hash:
+            for message in reversed(saved_session.get("messages", [])):
+                if not isinstance(message, dict) or message.get("role") != "tool":
+                    continue
+                try:
+                    tool_result = json.loads(message.get("content", ""))
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(tool_result, dict) and tool_result.get("approval_id") == approval_hash:
+                    summary = str(tool_result.get("summary") or summary)[:200]
+                    break
+
+        wait_context = dict(context)
+        wait_context.pop("runtime_task_checkpoint", None)
+        wait_context["_approval_wait_sidecar"] = True
+        wait_context["approval_wait_goal"] = (
+            goal_text + " — make independent progress while owner approval is pending"
+        )[:2000]
+        wait_context["approval_wait_summary"] = summary
+        wait_context["instruction"] = (
+            "The primary task is safely parked while the owner decides whether to approve: "
+            + summary + ". Do not retry, imitate, or work around that exact pending operation. "
+            "Do not request another approval. Continue the same project using a genuinely "
+            "independent, useful step that does not depend on the pending operation. Prefer "
+            "inspecting the existing Roblox Place1 and improving a separate part of the current "
+            "project, or another safe local project task. Make only changes supported by the "
+            "existing project state and the owner's active goal. Keep every normal validation "
+            "and permission check enabled. When no independent progress is possible, explain "
+            "the blocker and finish this helper task. Never mark the owner's main goal complete."
         )
+        print(
+            "KXKO V2: original task parked for owner approval; starting a separate "
+            "independent-work checkpoint.",
+            "| wait_task=" + wait_task_id,
+            "| approval_request_linked=" + str(mapping_exists).lower(),
+        )
+        try:
+            run_kxko_v2_session(
+                wait_context,
+                [],
+                None,
+                budget,
+                runtime_journal,
+                wait_task_id,
+            )
+        except Exception as error:
+            print(
+                "KXKO V2 APPROVAL-WAIT TASK ERROR:",
+                redact_sensitive(type(error).__name__ + ": " + str(error))[:700],
+            )
+        # Never fall through to the legacy planner: it could repeat the exact
+        # pending operation on a different execution path.
         return True
 
     # Route from the actual persistent goal as well as the latest message.
@@ -7335,6 +7461,18 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "All invoked host actions still pass through their normal validation and "
         "owner-approval checks."
     )
+    if context.get("_approval_wait_sidecar"):
+        capability_discovery_prompt += (
+            "\\n\\nAPPROVAL-WAIT MODE:\\n"
+            "The primary owner task is parked on one exact pending approval. This is a separate "
+            "helper task: make independent, useful progress on the active project without "
+            "retrying or approximating the pending action. Do not ask for any additional owner "
+            "approval, do not attempt actions that require one, and do not mark the owner's "
+            "goal complete. All host validation remains active. Prefer existing Roblox Studio "
+            "state and local project context; do not browse the internet unless the project "
+            "cannot be advanced without specific current external information. Complete one "
+            "coherent independent work chunk, verify it, and then stop."
+        )
     system_prompt = KXKO_V2_SYSTEM_PROMPT + capability_discovery_prompt
     if resume_messages:
         resume_messages = [
