@@ -6,7 +6,7 @@ to the same conversation. It deliberately has no autonomous planning loop.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass
 import hashlib
 import json
@@ -66,6 +66,7 @@ class ContinuousToolAgent:
         before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
         poll_owner_messages: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
         acknowledge_owner_messages: Callable[[Iterable[str]], Any] | None = None,
+        owner_poll_interval_seconds: float = 3.0,
         max_parallel_tools: int = 4,
         max_tool_calls: int | None = None,
         max_turns: int | None = None,
@@ -88,6 +89,8 @@ class ContinuousToolAgent:
         self.before_tool_execute = before_tool_execute
         self.poll_owner_messages = poll_owner_messages
         self.acknowledge_owner_messages = acknowledge_owner_messages
+        self.owner_poll_interval_seconds = max(0.25, min(15.0, float(owner_poll_interval_seconds)))
+        self._owner_message_buffer: dict[str, Mapping[str, Any]] = {}
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
         self.max_tool_calls = None if max_tool_calls is None else max(1, int(max_tool_calls))
         self.max_turns = None if max_turns is None else max(1, int(max_turns))
@@ -102,8 +105,9 @@ class ContinuousToolAgent:
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
         self._observation_signatures: set[str] = set()
-        # Prevent a model from churning the scene with repeated tiny replacement batches.
-        self._scenery_batch_completed = False
+        # Permit staged modelling, while rejecting exact duplicate batches and runaway churn.
+        self._scenery_batch_count = 0
+        self._scenery_batch_signatures: set[str] = set()
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -391,19 +395,28 @@ class ContinuousToolAgent:
         arguments = call["arguments"]
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
-        if name == "roblox_studio" and operation == "scenery_batch" and self._scenery_batch_completed:
-            return call, {
-                "success": True,
-                "duplicate_suppressed": True,
-                "scenery_batch_blocked": True,
-                "note": (
-                    "A scenery_batch already succeeded in this task run. This second batch was NOT "
-                    "executed, to prevent repetitive replacement groups and scenery churn. Do not "
-                    "try another scenery_batch with renamed groups or shifted coordinates. Inspect "
-                    "the existing Workspace.Kxko_Scenery state and take a genuinely different next "
-                    "step only if needed."
-                ),
-            }
+        scenery_signature = None
+        if name == "roblox_studio" and operation == "scenery_batch":
+            scenery_signature = hashlib.sha256(
+                json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+            ).hexdigest()
+            if scenery_signature in self._scenery_batch_signatures:
+                return call, {
+                    "success": False,
+                    "status": "blocked",
+                    "error_type": "duplicate_scenery_batch",
+                    "error": "This exact scenery_batch was already attempted in the current task session. Do not resend it.",
+                }
+            if self._scenery_batch_count >= 8:
+                return call, {
+                    "success": False,
+                    "status": "blocked",
+                    "error_type": "scenery_batch_limit",
+                    "error": (
+                        "The task has reached its eight-batch modelling safety limit. "
+                        "Stop issuing scenery_batch calls and report the remaining work."
+                    ),
+                }
         if observation:
             signature = self._failure_signature(name, arguments, "observation")
             if signature in self._observation_signatures:
@@ -461,7 +474,9 @@ class ContinuousToolAgent:
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
             if name == "roblox_studio" and operation == "scenery_batch":
-                self._scenery_batch_completed = True
+                self._scenery_batch_count += 1
+                if scenery_signature:
+                    self._scenery_batch_signatures.add(scenery_signature)
             if name == "roblox_studio" and operation in {
                 "create_instance", "scenery_batch", "update_instance",
                 "delete_instance", "write_script",
@@ -663,6 +678,39 @@ class ContinuousToolAgent:
                 found.add(str(single["message_id"]))
         return found
 
+    def _poll_owner_inbox(self) -> None:
+        """Fetch pending owner messages into a stable buffer without changing the transcript."""
+        if self.poll_owner_messages is None:
+            return
+        try:
+            incoming = list(self.poll_owner_messages() or [])
+        except Exception as error:
+            print("KXKO OWNER MESSAGE POLL FAILED:", type(error).__name__, str(error)[:300])
+            return
+        for row in incoming:
+            if not isinstance(row, Mapping):
+                continue
+            message_id = str(row.get("message_id") or row.get("id") or "").strip()
+            body = str(row.get("text") or row.get("body") or "").strip()
+            if message_id and body:
+                self._owner_message_buffer[message_id[:100]] = dict(row)
+
+    def _has_unseen_buffered_owner_messages(self, messages: list[dict[str, Any]]) -> bool:
+        seen = self._owner_message_ids(messages)
+        return any(message_id not in seen for message_id in self._owner_message_buffer)
+
+    def _transport_with_owner_poll(self, messages, tools, model):
+        """Keep receiving phone messages while a provider request is in flight."""
+        if self.poll_owner_messages is None:
+            return self.transport(messages, tools, model)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.transport, messages, tools, model)
+            while True:
+                completed, _ = wait((future,), timeout=self.owner_poll_interval_seconds)
+                if future in completed:
+                    return future.result()
+                self._poll_owner_inbox()
+
     def _inject_live_owner_messages(
         self,
         *,
@@ -672,14 +720,10 @@ class ContinuousToolAgent:
         turns: int,
         tool_calls: int,
     ) -> list[dict[str, Any]]:
-        """Poll the phone inbox between model turns and append unseen owner messages."""
-        if self.poll_owner_messages is None:
-            return messages
-        try:
-            incoming = list(self.poll_owner_messages() or [])
-        except Exception as error:
-            print("KXKO OWNER MESSAGE POLL FAILED:", type(error).__name__, str(error)[:300])
-            return messages
+        """Drain pending owner messages and append unseen items to the live transcript."""
+        self._poll_owner_inbox()
+        incoming = list(self._owner_message_buffer.values())
+        self._owner_message_buffer.clear()
         seen = self._owner_message_ids(messages)
         fresh = []
         for row in incoming:
@@ -833,7 +877,7 @@ class ContinuousToolAgent:
 
             try:
                 messages = self._compact_messages(messages)
-                response = self.transport(messages, tools, model)
+                response = self._transport_with_owner_poll(messages, tools, model)
                 assistant, returned_model, finish_reason = self._extract_message(response)
                 model = returned_model or model
             except Exception as error:
@@ -862,7 +906,7 @@ class ContinuousToolAgent:
                                      tool_calls=tool_calls_total, status="active", reason="nvidia_transport_diagnosis")
                     # Give the configured transport one further chance with the diagnostic.
                     try:
-                        response = self.transport(messages, tools, model)
+                        response = self._transport_with_owner_poll(messages, tools, model)
                         assistant, returned_model, finish_reason = self._extract_message(response)
                         model = returned_model or model
                     except Exception as retry_error:
@@ -1121,7 +1165,37 @@ class ContinuousToolAgent:
                 # separately. Only the current call is marked in-flight; later
                 # calls remain safely identifiable as not yet started.
                 approval_encountered = False
-                for call in calls:
+                owner_interrupted_batch = False
+                for call_index, call in enumerate(calls):
+                    if self.poll_owner_messages is not None:
+                        self._poll_owner_inbox()
+                        if self._has_unseen_buffered_owner_messages(messages):
+                            # Complete the assistant tool-call envelope before appending
+                            # the new user message, so providers never receive orphaned calls.
+                            for pending_call in calls[call_index:]:
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": pending_call["id"],
+                                    "name": pending_call["name"],
+                                    "content": self._json_text({
+                                        "success": False,
+                                        "status": "deferred",
+                                        "error_type": "new_owner_message",
+                                        "reason": "A new owner message arrived during this tool batch. This action was not started; read the message and reconsider.",
+                                    }, self.result_char_limit),
+                                })
+                            messages = self._inject_live_owner_messages(
+                                task_id=task_id, messages=messages, model=model,
+                                turns=turns, tool_calls=tool_calls_total,
+                            )
+                            owner_interrupted_batch = True
+                            self._checkpoint(
+                                task_id=task_id, messages=messages, model=model, turns=turns,
+                                tool_calls=tool_calls_total, status="active",
+                                reason="new_owner_message_between_tool_calls",
+                            )
+                            break
+
                     if approval_encountered:
                         messages.append({
                             "role": "tool",
