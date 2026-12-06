@@ -6449,6 +6449,19 @@ state, form a coherent plan, check constraints, then execute in meaningful
 stages. Use the available model-call time when quality requires it; speed is
 not more important than a correct, polished result.
 
+RAIL BUILDER OWNER-INTERRUPT RULE:
+When a new owner message reports that the Rail Builder plugin is missing, not
+showing, not appearing, disabled, or gone after a Roblox Studio restart, treat
+that statement as an actionable, high-priority repair subtask even if the
+persistent parent goal is Roblox game development. Pause Place1 modelling,
+acknowledge the exact message with phone_reply, and diagnose the separate
+Rail Builder plugin. Do not treat it as small talk or answer with a vague
+acknowledgement. Rail Builder is not KxkoBridge: checking or updating the
+KxkoBridge connection does not fix or verify Rail Builder. Inspect Studio's
+Plugins/Manage Plugins UI first; use the approved local plugin-file inventory
+and exact-file permissions only when needed. Keep the parent game goal active
+and return to it after the Rail Builder visibility issue is resolved.
+
 ROBLOX ENVIRONMENT ART QUALITY:
 When the owner asks for village/environment modelling, treat it as proper
 environment art rather than a quick prop dump. Survey the existing map and
