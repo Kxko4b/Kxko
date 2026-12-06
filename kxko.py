@@ -7244,7 +7244,8 @@ def _v2_nvidia_verified_recovery_waiting():
             row = con.execute(
                 "SELECT 1 FROM incidents WHERE status IN "
                 "('verified_diagnosis_safe_to_resume','verified_main_push_owner_review') "
-                "ORDER BY updated_at DESC LIMIT 1"
+                "AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1",
+                (time.time() - 1800,),
             ).fetchone()
         return bool(row)
     except (sqlite3.Error, OSError):
