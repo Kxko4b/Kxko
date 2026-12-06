@@ -245,6 +245,32 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertNotIn("Shape", roof["properties"])
         self.assertEqual(validate_scenery_batch_arguments(normalized), 2)
 
+    def test_scenery_batch_recovers_class_name_misplaced_in_material(self):
+        for class_name in ("WedgePart", "CornerWedgePart"):
+            payload = {
+                "name": "Kxko_Scenery",
+                "parent_path": "game.Workspace",
+                "groups": [{
+                    "name": "HouseRoof",
+                    "parts": [{
+                        "name": "RoofSlope",
+                        "class_name": "Part",
+                        "properties": {
+                            "Anchored": True, "CanCollide": True,
+                            "Material": class_name, "Color": "#654321",
+                            "Shape": "Block", "Position": [0, 8, 0],
+                            "Size": [12, 4, 10],
+                        },
+                    }],
+                }],
+            }
+            normalized = normalize_scenery_batch_arguments(payload)
+            roof = normalized["groups"][0]["parts"][0]
+            self.assertEqual(roof["class_name"], class_name)
+            self.assertEqual(roof["properties"]["Material"], "SmoothPlastic")
+            self.assertNotIn("Shape", roof["properties"])
+            self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
+
     def test_scenery_batch_supports_wedge_roof_geometry(self):
         arguments = {
             "name": "Kxko_Scenery",
