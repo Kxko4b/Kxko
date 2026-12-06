@@ -398,33 +398,46 @@ class ContinuousToolAgent:
             failed = bool(self.is_tool_failure(result))
         except Exception:
             failed = self._is_failure(result)
-        if failed and self.escalate_problem is not None:
-            signature = self._failure_signature(call["name"], call["arguments"], result)
+        if failed:
+            signature_arguments = call["arguments"]
+            if (
+                call["name"] == "roblox_studio"
+                and isinstance(signature_arguments, Mapping)
+                and signature_arguments.get("operation") == "execute"
+            ):
+                # Treat all arbitrary-code execution attempts as the same
+                # unsupported operation, even when the model changes the code.
+                signature_arguments = {"operation": "execute"}
+            signature = self._failure_signature(
+                call["name"], signature_arguments, result
+            )
             with self._failure_lock:
                 self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
                 occurrence = self._failure_counts[signature]
-            try:
-                diagnosis = self.escalate_problem({
-                    "kind": "tool_failure",
-                    "tool": call["name"],
-                    "arguments": call["arguments"],
-                    "result": result,
-                    "failure_signature": signature,
-                    "occurrence": occurrence,
-                })
-                if isinstance(result, Mapping):
-                    result = dict(result)
-                    result["nvidia_diagnosis"] = diagnosis
-                else:
-                    result = {
-                        "success": False,
+
+            if self.escalate_problem is not None:
+                try:
+                    diagnosis = self.escalate_problem({
+                        "kind": "tool_failure",
+                        "tool": call["name"],
+                        "arguments": call["arguments"],
                         "result": result,
-                        "nvidia_diagnosis": diagnosis,
-                    }
-            except Exception as error:
-                if isinstance(result, Mapping):
-                    result = dict(result)
-                    result["nvidia_escalation_error"] = type(error).__name__ + ": " + str(error)
+                        "failure_signature": signature,
+                        "occurrence": occurrence,
+                    })
+                    if isinstance(result, Mapping):
+                        result = dict(result)
+                        result["nvidia_diagnosis"] = diagnosis
+                    else:
+                        result = {
+                            "success": False,
+                            "result": result,
+                            "nvidia_diagnosis": diagnosis,
+                        }
+                except Exception as error:
+                    if isinstance(result, Mapping):
+                        result = dict(result)
+                        result["nvidia_escalation_error"] = type(error).__name__ + ": " + str(error)
         return call, result
 
     def _recover_interrupted_tool_calls(
@@ -989,7 +1002,31 @@ def tool_specs_from_action_fields(
         fields = sorted(set(raw_fields))
         properties: dict[str, Any] = {}
         for field in fields:
-            if field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
+            if name == "roblox_studio" and field == "operation":
+                properties[field] = {
+                    "type": "string",
+                    "enum": [
+                        "status", "explorer", "read_script", "create_instance",
+                        "scenery_batch", "update_instance", "delete_instance",
+                        "write_script", "output", "playtest",
+                    ],
+                    "description": (
+                        "Choose only a listed operation. 'execute' and arbitrary "
+                        "Lua/code execution are deliberately unsupported."
+                    ),
+                }
+            elif name == "roblox_studio" and field == "arguments":
+                properties[field] = {
+                    "type": "object",
+                    "description": (
+                        "Operation-specific JSON arguments. For scenery_batch, use "
+                        "exactly {name: 'Kxko_Scenery', parent_path: 'game.Workspace', "
+                        "groups: [...]}. Each group has a simple name and a parts array. "
+                        "Do not put the descriptive scenery name in the root name or "
+                        "use game.Workspace.Kxko_Scenery as parent_path."
+                    ),
+                }
+            elif field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
                 properties[field] = {"type": "integer"}
             elif field in {"objects", "tasks"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
@@ -1003,9 +1040,20 @@ def tool_specs_from_action_fields(
             "required": fields,
             "additionalProperties": False,
         }
+        tool_description = descriptions.get(
+            name, "Perform the " + name.replace("_", " ") + " operation."
+        )
+        if name == "roblox_studio":
+            tool_description += (
+                " Supported operations are status, explorer, read_script, create_instance, "
+                "scenery_batch, update_instance, delete_instance, write_script, output and playtest. "
+                "Never call execute: arbitrary Lua/code execution is not supported. "
+                "For scenery_batch, the root must be named Kxko_Scenery under game.Workspace; "
+                "provide groups beneath that fixed root."
+            )
         specs.append(ToolSpec(
             name=name,
-            description=descriptions.get(name, "Perform the " + name.replace("_", " ") + " operation."),
+            description=tool_description,
             parameters=schema,
             parallel_safe=name in safe_names,
             risk="sensitive" if name in {"delete_instance", "external_interaction", "request_permission"} else "normal",
@@ -1054,10 +1102,52 @@ class ActionToolAdapter:
         if not isinstance(arguments, dict):
             return {"success": False, "error": "Tool arguments must be an object."}
         action = {"type": name, **arguments}
-        # Native tool schemas expose nested objects as JSON objects. The legacy
-        # Roblox bridge contract stores its argument object as a JSON string.
-        if name == "roblox_studio" and isinstance(action.get("arguments"), dict):
-            action["arguments"] = json.dumps(action["arguments"], ensure_ascii=False)
+        if name == "roblox_studio":
+            operation = action.get("operation")
+            if operation == "execute":
+                return {
+                    "success": False,
+                    "error_type": "unsupported_operation",
+                    "error": (
+                        "Roblox Studio deliberately does not expose an 'execute' operation "
+                        "or arbitrary Lua/code execution. Do not retry execute. Use only the "
+                        "enumerated operations. For geometry-only scenery, use scenery_batch "
+                        "with name='Kxko_Scenery', parent_path='game.Workspace', and groups=[...]; "
+                        "never send a code field."
+                    ),
+                }
+
+            # Native tool schemas expose nested objects as JSON objects. The
+            # legacy Roblox bridge contract stores arguments as a JSON string.
+            raw_arguments = action.get("arguments")
+            if isinstance(raw_arguments, str) and operation == "scenery_batch":
+                try:
+                    parsed_arguments = json.loads(raw_arguments)
+                except (TypeError, ValueError):
+                    parsed_arguments = None
+                if isinstance(parsed_arguments, dict):
+                    raw_arguments = parsed_arguments
+
+            if isinstance(raw_arguments, dict):
+                # Correct one narrowly defined model alias: some models describe
+                # the child scenery collection as the root model. The bridge
+                # always owns one fixed Workspace.Kxko_Scenery container, so map
+                # only that exact nested path to the canonical root. Group names
+                # and geometry remain untouched and are still fully validated.
+                if (
+                    operation == "scenery_batch"
+                    and set(raw_arguments) == {"name", "parent_path", "groups"}
+                    and isinstance(raw_arguments.get("name"), str)
+                    and raw_arguments.get("parent_path") == "game.Workspace.Kxko_Scenery"
+                ):
+                    raw_arguments = {
+                        **raw_arguments,
+                        "name": "Kxko_Scenery",
+                        "parent_path": "game.Workspace",
+                    }
+                action["arguments"] = json.dumps(
+                    raw_arguments, ensure_ascii=False
+                )
         if self.preflight is not None:
             decision = self.preflight(action)
             if isinstance(decision, Mapping):
