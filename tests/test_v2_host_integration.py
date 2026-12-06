@@ -578,6 +578,29 @@ class V2HostIntegrationTests(unittest.TestCase):
                 ),
             )
 
+    def test_active_approval_wait_is_detected_for_scheduler_throttling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-runtime:owner-goal:73",
+            ))
+            journal.create("An active owner goal", task_id=task_id)
+            journal.set_status(task_id, "paused", "owner_approval_pending")
+            with patch.object(kxko, "DB", database_path):
+                waiting = kxko._v2_active_work_waiting_for_approval(
+                    [(73, "Build the Roblox game", "active")],
+                    [],
+                )
+                not_waiting = kxko._v2_active_work_waiting_for_approval(
+                    [(73, "Build the Roblox game", "completed")],
+                    [],
+                )
+
+        self.assertTrue(waiting)
+        self.assertFalse(not_waiting)
+
     def test_pending_approval_runs_independent_project_work_without_unpausing_primary(self):
         calls = []
 
