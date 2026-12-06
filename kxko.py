@@ -6848,8 +6848,15 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
             except (TypeError, ValueError):
                 result_value = raw_result[:1800]
             if isinstance(result_value, dict):
-                success = result_value.get("success") is not False and not result_value.get("error")
-                outcome = "SUCCESS" if success else "FAILED"
+                result_status = str(result_value.get("status") or "").casefold()
+                if result_value.get("approval_required") is True or result_status == "approval_required":
+                    outcome = "WAITING_FOR_APPROVAL"
+                elif result_status == "deferred":
+                    outcome = "DEFERRED"
+                elif result_value.get("success") is False or result_value.get("error") or result_status in {"error", "failed", "failure"}:
+                    outcome = "FAILED"
+                else:
+                    outcome = "SUCCESS"
                 detail = (
                     result_value.get("error")
                     or result_value.get("summary")
@@ -6859,8 +6866,7 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                     or result_value
                 )
             else:
-                success = not str(result_value).lstrip().casefold().startswith(("error:", "failed:", "action failed:"))
-                outcome = "SUCCESS" if success else "FAILED"
+                outcome = "FAILED" if str(result_value).lstrip().casefold().startswith(("error:", "failed:", "action failed:")) else "SUCCESS"
                 detail = result_value
             operation = next((
                 str(arguments[key])[:180]
