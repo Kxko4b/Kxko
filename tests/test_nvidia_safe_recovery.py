@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -35,7 +36,7 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
                 "insert into incidents values(?,?,?,?,?,?,?)",
                 (
                     "fingerprint", "task-1", "repeated_identical_tool_failure",
-                    status, json.dumps(diagnosis), 1.0, 2.0,
+                    status, json.dumps(diagnosis), time.time() - 1, time.time(),
                 ),
             )
 
