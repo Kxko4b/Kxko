@@ -351,18 +351,22 @@ class ContinuousToolAgent:
                 if item.get("role") == "tool":
                     content = str(item.get("content", ""))
                     if len(content) > 1000:
+                        marker = "\n[tool output truncated to fit context]\n"
+                        # The replacement must be below the same threshold checked
+                        # on the next pass, otherwise compaction can spin forever.
                         compacted[index] = {
                             **item,
-                            "content": content[:1500] + "\n[tool output truncated to fit context]\n" + content[-1000:],
+                            "content": content[:600] + marker + content[-200:],
                         }
                         removed = True
                         break
                 elif item.get("role") == "assistant" and isinstance(item.get("content"), str):
                     content = item["content"]
                     if len(content) > 1500:
+                        marker = "\n[assistant text truncated to fit context]\n"
                         compacted[index] = {
                             **item,
-                            "content": content[:1000] + "\n[assistant text truncated to fit context]\n" + content[-500:],
+                            "content": content[:900] + marker + content[-400:],
                         }
                         removed = True
                         break
