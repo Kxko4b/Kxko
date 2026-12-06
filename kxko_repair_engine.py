@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -21,7 +22,7 @@ MAX_CHANGED_FILES = 12
 ALLOWED_SUFFIXES = {".py", ".ts", ".js", ".md"}
 ALLOWED_ROOT_FILES = {
     "kxko.py", "sync_service.py", "kxko_recovery_supervisor.py",
-    "roblox_studio_bridge.py", "roblox_visual_loop.py",
+    "roblox_studio_bridge.py", "roblox_visual_loop.py", "kxko_repair_engine.py",
 }
 ALLOWED_PREFIXES = (
     "kxko_runtime/", "tests/",
@@ -106,7 +107,7 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
         if target.exists() and not target.is_file():
             raise RepairRejected(f"Patch target is not a regular file: {rel}")
     if python_files:
-        _run([os.environ.get("PYTHON", "python"), "-m", "py_compile", *python_files], worktree, 120)
+        _run([sys.executable, "-m", "py_compile", *python_files], worktree, 120)
         if (worktree / "tests").is_dir():
             _run([os.environ.get("PYTHON", "python"), "-m", "unittest", "discover", "-s", "tests"], worktree, 300)
     if ts_files:
