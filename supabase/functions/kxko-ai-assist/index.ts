@@ -1338,7 +1338,7 @@ Deno.serve(async (req) => {
     return json(401, { error: "unauthorized" });
   }
 
-  let body: { task?: unknown; prompt?: unknown; explicit_owner_request?: unknown };
+  let body: { task?: unknown; prompt?: unknown; explicit_owner_request?: unknown; event_type?: unknown; status?: unknown; task_id?: unknown; reason?: unknown; model?: unknown; cycle_id?: unknown; details?: unknown };
   try {
     body = await req.json();
   } catch {
