@@ -110,6 +110,10 @@ class ContinuousToolAgent:
         # not a general Roblox plugin manager, and repeating it cannot repair
         # unrelated plugins or advance a game-development task.
         self._roblox_bridge_update_result: Any | None = None
+        # Capability discovery is read-only. Cache each exact search per run so
+        # repeated model requests receive the same catalogue without rerunning
+        # discovery; the result explicitly tells the model to invoke a tool.
+        self._capability_discovery_results: dict[str, Any] = {}
         # Cache successful read-only Roblox observations so repeated model
         # requests receive the actual prior data instead of a synthetic failure.
         self._observation_results: dict[str, Any] = {}
@@ -550,6 +554,23 @@ class ContinuousToolAgent:
                         "a different diagnostic or a concrete development action."
                     )
                 return call, cached_observation
+        if name == "discover_capabilities":
+            discovery_signature = hashlib.sha256(
+                json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+            ).hexdigest()
+            cached_discovery = self._capability_discovery_results.get(discovery_signature)
+            if cached_discovery is not None:
+                repeated_result = copy.deepcopy(cached_discovery)
+                if isinstance(repeated_result, Mapping):
+                    repeated_result = dict(repeated_result)
+                    repeated_result["duplicate_suppressed"] = True
+                    repeated_result["note"] = (
+                        "This exact capability search has already been completed in this task "
+                        "session. No new search was run. Use the returned capability names and "
+                        "schemas now: invoke the relevant capability. Do not search again."
+                    )
+                return call, repeated_result
+
         # update_roblox_studio_plugin updates KxkoBridge only. Permit one
         # successful update per agent run; return the recorded result for any
         # subsequent identical request instead of repeatedly restarting Studio
@@ -607,6 +628,11 @@ class ContinuousToolAgent:
         except Exception:
             failed = self._is_failure(result)
         if not failed:
+            if name == "discover_capabilities":
+                discovery_signature = hashlib.sha256(
+                    json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+                ).hexdigest()
+                self._capability_discovery_results[discovery_signature] = copy.deepcopy(result)
             if name == "update_roblox_studio_plugin":
                 self._roblox_bridge_update_result = result
             if cache_key is not None:
