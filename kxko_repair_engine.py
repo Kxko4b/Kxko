@@ -1,7 +1,8 @@
-"""Bounded NVIDIA-authored code repair: isolated clone, fixed validation, push-only handoff.
+"""Bounded NVIDIA-authored code repair: isolated clone, fixed validation, direct-main push.
 
 NVIDIA supplies a unified diff, never shell commands. This module validates paths,
-tests changes in a temporary clone, and only pushes a candidate branch.
+tests changes in a temporary clone, then makes a normal fast-forward-only push to main.
+It never force-pushes, merges, deploys, or bypasses the high-confidence/no-approval gate.
 """
 from __future__ import annotations
 
@@ -217,12 +218,14 @@ def apply_nvidia_repair(
     paths = _changed_paths(diff)
 
     safe_task = re.sub(r"[^a-zA-Z0-9-]", "-", task_id)[:32]
-    branch = f"nvidia/repair-{safe_task}-{int(time.time())}-{os.getpid()}"
     temp_root = Path(tempfile.mkdtemp(prefix="kxko-nvidia-repair-"))
     repo = temp_root / "repo"
     try:
         # A separate clone avoids changing the live checkout or racing the
         # sync service's pull/restart loop while the repair is being tested.
+        # Keep the clone on main: the owner explicitly requested verified fixes
+        # be pushed directly, without opening a PR. The final push is ordinary
+        # fast-forward-only Git behaviour; concurrent updates cause rejection.
         remote_url = _run(["git", "remote", "get-url", "origin"], repo_root, 20).strip()
         if not remote_url:
             raise RepairRejected("The repository has no origin remote.")
@@ -231,7 +234,6 @@ def apply_nvidia_repair(
             repo_root,
             300,
         )
-        _run(["git", "checkout", "-b", branch], repo, 30)
 
         check = subprocess.run(
             ["git", "apply", "--check", "-"], cwd=repo, input=diff,
@@ -257,13 +259,14 @@ def apply_nvidia_repair(
         _run(["git", "diff", "--check"], repo, 30)
         _run(["git", "add", "--", *paths], repo, 30)
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
-        _run(["git", "push", "-u", "origin", branch], repo, 180)
+        _run(["git", "push", "origin", "HEAD:main"], repo, 180)
         return {
-            "status": "verified_branch_pushed",
-            "branch": branch,
+            "status": "verified_main_pushed",
+            "branch": "main",
+            "pushed_to_main": True,
             "changed_files": paths,
             "verification": verification,
-            "merged": False,
+            "force_pushed": False,
             "deployed": False,
         }
     finally:
