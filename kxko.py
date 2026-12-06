@@ -6430,10 +6430,21 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             word in str(goal_context[0] or "").casefold()
             for word in ("roblox", "roblox studio", "studio plugin", "studio bridge")
         ) and not ROBLOX_BRIDGE.has_verified_integration():
+            missing_checks = ROBLOX_BRIDGE.missing_verification_operations()
+            labels = {
+                "status": "Studio status",
+                "explorer": "Explorer inspection",
+                "create_instance": "temporary instance creation",
+                "playtest": "running playtest",
+            }
+            missing_text = ", ".join(labels.get(item, item) for item in missing_checks)
             return (
-                "Goal completion blocked: live Roblox Studio integration has not been "
-                "verified in the current place. Complete status, Explorer, instance-creation, "
-                "and running-playtest checks before marking this goal complete."
+                "Goal completion blocked: live Roblox Studio integration is not yet verified "
+                "for the current place. The exact missing or stale checks are: "
+                + (missing_text or "unknown; inspect the bridge evidence file")
+                + ". Do not retry complete_goal. Perform only these missing checks, "
+                "then continue the actual active task. A successful status or Explorer "
+                "check does not substitute for instance creation or a running playtest."
             )
 
         with database_connection() as con:
