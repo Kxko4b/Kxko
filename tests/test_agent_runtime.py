@@ -3,6 +3,7 @@ import json
 import threading
 import time
 import unittest
+from unittest import mock
 
 from kxko_runtime.agent import ActionToolAdapter, ContinuousToolAgent, ToolSpec, tool_specs_from_action_fields, filter_action_tools_for_task_scope
 
@@ -258,6 +259,58 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(maximum_active, 1)
         self.assertEqual(result.tool_calls, 2)
+
+    def test_owner_messages_are_polled_during_resource_recovery_wait(self):
+        resource_states = iter([
+            {"allow_work": False, "wait_for_recovery": True, "reason": "critical memory"},
+            {"allow_work": False, "wait_for_recovery": True, "reason": "critical memory"},
+            {"allow_work": True, "max_parallel_tools": 1},
+        ])
+        owner_message_delivered = False
+        observed_requests = []
+        checkpoints = []
+
+        def resource_check():
+            return next(resource_states)
+
+        def poll_owner_messages():
+            nonlocal owner_message_delivered
+            if owner_message_delivered:
+                return []
+            owner_message_delivered = True
+            return [{
+                "message_id": "owner-during-memory-wait",
+                "conversation_id": "conversation-1",
+                "type": "message",
+                "text": "Please prioritise the house modelling task.",
+            }]
+
+        def transport(messages, tools, model):
+            observed_requests.append(copy.deepcopy(messages))
+            return {"message": {"role": "assistant", "content": "I received the updated priority."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            checkpoint=lambda value: checkpoints.append(copy.deepcopy(value)),
+            resource_check=resource_check,
+            poll_owner_messages=poll_owner_messages,
+            owner_poll_interval_seconds=0.25,
+        )
+        with mock.patch("kxko_runtime.agent.time.sleep", return_value=None):
+            result = agent.run(system_prompt="s", task="continue the active task")
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(observed_requests), 1)
+        self.assertTrue(any(
+            "owner-during-memory-wait" in str(message.get("content", ""))
+            for message in observed_requests[0]
+        ))
+        self.assertTrue(any(
+            item.get("status") == "active"
+            for item in checkpoints
+        ))
 
     def test_same_conversation_continues_until_final_answer(self):
         requests = []
