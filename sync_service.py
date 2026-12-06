@@ -884,12 +884,18 @@ def forward_console_logs(bridge: PhoneBridge, offsets: dict[str, int]) -> None:
     """Forward bounded, redacted Kxko/sync output into the private activity feed."""
     if not bridge.enabled:
         return
-    for label, path in (("kxko_stdout_stderr", AGENT_LOG_FILE), ("sync_service", LOG_FILE)):
+    for label, path in (
+        ("kxko_stdout_stderr", AGENT_LOG_FILE),
+        ("sync_service", LOG_FILE),
+        ("nvidia_recovery_supervisor", SUPERVISOR_LOG_FILE),
+    ):
         try:
             if not path.exists():
                 continue
             size = path.stat().st_size
-            previous_offset = offsets.get(label, 0)
+            # On first observation, begin at the most recent bounded tail rather
+            # than replaying days of old log data into the activity board.
+            previous_offset = offsets.get(label, max(0, size - 12000))
             offset = 0 if size < previous_offset else previous_offset
             with path.open("rb") as stream:
                 stream.seek(offset)
@@ -974,7 +980,7 @@ def main() -> int:
     recovery_supervisor = None
     bridge = PhoneBridge()
     logging.info("Phone bridge console forwarding: %s", "enabled" if bridge.enabled else "DISABLED (KXKO_AGENT_SECRET missing)")
-    logging.info("Console sources: %s | %s", AGENT_LOG_FILE, LOG_FILE)
+    logging.info("Console sources: %s | %s | %s", AGENT_LOG_FILE, LOG_FILE, SUPERVISOR_LOG_FILE)
     recovery_supervisor_restart_delay = 10
     recovery_supervisor_next_start = 0.0
     recovery_supervisor_started_at = 0.0
