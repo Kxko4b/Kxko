@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -725,6 +726,49 @@ def process_incidents() -> None:
                 max(0, len(incidents) - processed_this_cycle),
             )
             break
+
+
+SUPERVISOR_CYCLE_TIMEOUT_SECONDS = 900
+
+
+def run_supervisor_cycle_with_watchdog() -> None:
+    """Run one diagnosis/repair cycle; terminate if it becomes permanently stuck.
+
+    The parent sync manager already restarts an exited supervisor. A daemon
+    worker plus this process-level watchdog also handles a live-but-hung
+    provider/repair call, which a simple Popen.poll() check cannot detect.
+    """
+    finished = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_cycle() -> None:
+        try:
+            run_supervisor_cycle_with_watchdog()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            finished.set()
+
+    worker = threading.Thread(
+        target=run_cycle,
+        name="kxko-recovery-cycle",
+        daemon=True,
+    )
+    worker.start()
+    if not finished.wait(SUPERVISOR_CYCLE_TIMEOUT_SECONDS):
+        LOG.critical(
+            "Recovery cycle exceeded %s seconds; exiting so the sync manager "
+            "can restart the stalled supervisor.",
+            SUPERVISOR_CYCLE_TIMEOUT_SECONDS,
+        )
+        for handler in LOG.handlers:
+            try:
+                handler.flush()
+            except Exception:
+                pass
+        os._exit(70)
+    if errors:
+        raise errors[0]
 
 
 def _stop(*_args: Any) -> None:
