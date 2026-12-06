@@ -6,15 +6,18 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, messagebox
+from desktop_output import (
+    CYCLE_MARKER,
+    INITIAL_FALLBACK_BYTES,
+    INITIAL_TAIL_BYTES,
+    MAX_VISIBLE_CYCLES,
+    select_initial_output,
+)
 
 STATE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 CMD = STATE / "desktop_command.json"
 STATUS = STATE / "desktop_status.json"
 LOG = STATE / "kxko_console.log"
-MAX_VISIBLE_CYCLES = 30
-INITIAL_TAIL_BYTES = 4 * 1024 * 1024
-INITIAL_FALLBACK_BYTES = 300_000
-CYCLE_MARKER = "KXKO CYCLE BRIEF"
 
 BG = "#101318"
 PANEL = "#191e26"
@@ -38,20 +41,6 @@ def locate():
 
 ROOT = locate()
 
-
-def select_initial_output(raw: str) -> str:
-    """Return a bounded initial log view containing at most 30 cycle sections."""
-    positions = []
-    cursor = 0
-    while True:
-        pos = raw.find(CYCLE_MARKER, cursor)
-        if pos < 0:
-            break
-        positions.append(pos)
-        cursor = pos + len(CYCLE_MARKER)
-    if len(positions) >= MAX_VISIBLE_CYCLES:
-        return raw[positions[-MAX_VISIBLE_CYCLES]:]
-    return raw[-INITIAL_FALLBACK_BYTES:]
 
 
 class App:
