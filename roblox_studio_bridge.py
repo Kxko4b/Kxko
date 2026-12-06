@@ -635,6 +635,19 @@ class RobloxStudioBridge:
         result = pending["result"] if isinstance(pending["result"], dict) else {
             "success": False, "error": "Plugin returned an invalid result."
         }
+        if operation == "playtest" and result.get("success") is True:
+            # The plugin's playtest operation reads Output and RunService state;
+            # it does not start Play mode. Make that distinction explicit so a
+            # successful query cannot be mistaken for a verified running test.
+            running = result.get("is_playing") is True
+            result["verification_status"] = "verified" if running else "not_running"
+            result["verified"] = running
+            if not running:
+                result["next_step"] = (
+                    "The Studio query succeeded, but Play mode is not running. "
+                    "Start a Play test in the existing Roblox Studio window, then "
+                    "run this check once more. Do not retry complete_goal meanwhile."
+                )
         if result.get("success") is True:
             self._record_evidence(operation, result)
         return result
