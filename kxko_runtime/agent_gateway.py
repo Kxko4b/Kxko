@@ -134,7 +134,8 @@ class SupabaseToolTransport:
                     parts.append(candidate[:3000])
             elif isinstance(value, dict):
                 for key, child in value.items():
-                    if key in {"content", "instruction", "goal", "summary", "text", "body", "message", "description"}:
+                    if key in {"content", "instruction", "owner_instruction", "goal", "current_goal",
+                               "summary", "text", "body", "message", "description"}:
                         visit(child, depth + 1)
                     elif isinstance(child, (dict, list)):
                         visit(child, depth + 1)
