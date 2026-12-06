@@ -6414,7 +6414,7 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
             "success": False,
             "status": "approval_tool_call_missing",
             "approval_required": False,
-            "proceed": False,
+        "proceed": False,
             "error": "The exact native tool-call ID is unavailable; no permission request was assumed.",
             "error_type": "approval_tool_call_missing",
         }
