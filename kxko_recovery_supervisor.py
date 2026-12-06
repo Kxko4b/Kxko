@@ -146,7 +146,7 @@ def already_recorded(fingerprint: str) -> bool:
 
 def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnosis: dict[str, Any]) -> None:
     stamp = time.time()
-    with sqlite3.connect(INCIDENT_DB, timeout=10) as con:
+    with closing(sqlite3.connect(INCIDENT_DB, timeout=10)) as con, con:
         con.execute(
             "INSERT OR REPLACE INTO incidents "
             "(fingerprint,task_id,reason,status,diagnosis_json,created_at,updated_at) "
