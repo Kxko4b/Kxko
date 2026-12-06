@@ -143,9 +143,21 @@ def read_paused_tasks() -> list[dict[str, Any]]:
 
 def already_recorded(fingerprint: str) -> bool:
     with closing(sqlite3.connect(INCIDENT_DB, timeout=10)) as con, con:
-        return con.execute(
-            "SELECT 1 FROM incidents WHERE fingerprint=?", (fingerprint,)
-        ).fetchone() is not None
+        row = con.execute(
+            "SELECT status, updated_at FROM incidents WHERE fingerprint=?", (fingerprint,)
+        ).fetchone()
+    if row is None:
+        return False
+    status, updated_at = row
+    # A transient network/auth endpoint failure should not permanently consume
+    # an incident fingerprint. Retry escalation after a short cooldown; keep
+    # completed diagnoses and repair decisions idempotent.
+    if status == "escalation_failed":
+        try:
+            return time.time() - float(updated_at) < 120
+        except (TypeError, ValueError):
+            return False
+    return True
 
 
 def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnosis: dict[str, Any]) -> None:
