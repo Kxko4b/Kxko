@@ -7776,7 +7776,7 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                         "Kxko encountered a problem.",
                         (tool_name + ((" · " + operation) if operation else "")
                          + "\n" + outcome + "\n" + safe_detail[:900]
-                         + "\nNVIDIA has received the same diagnostic context."),
+                         + "\nThe same diagnostic context is queued for NVIDIA."),
                         "nvidia-tool-problem:" + call_id,
                     )
                     sync_phone_outbox()
@@ -11029,7 +11029,7 @@ def autonomous_cycle(run_deadline=None):
                 queue_phone_notification(
                     "problem",
                     "Kxko's agent session failed.",
-                    safe_v2_error[:1200] + "\nNVIDIA has received the same diagnostic context.",
+                    safe_v2_error[:1200] + "\nThe same diagnostic context is queued for NVIDIA.",
                     incident_id,
                 )
                 sync_phone_outbox()
