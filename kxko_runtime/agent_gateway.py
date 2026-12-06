@@ -31,7 +31,7 @@ class SupabaseToolTransport:
         fallback_timeout_seconds: int = 90,
         local_url: str | None = None,
         local_model: str | None = None,
-        local_timeout_seconds: int = 90,
+        local_timeout_seconds: int = 120,
     ):
         self.url = (
             url
@@ -64,7 +64,7 @@ class SupabaseToolTransport:
         ).strip().rstrip("/")
         self.local_model = (
             local_model
-            or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "nemotron-3.5-bolt:e4b")
+            or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "qwen3:4b")
         ).strip()
         self.local_timeout_seconds = max(10, min(300, int(local_timeout_seconds)))
         self._assist_only = False
@@ -251,11 +251,11 @@ class SupabaseToolTransport:
             "messages": self._ollama_compatible_messages(messages),
             "tools": local_tools,
             "stream": False,
-            "keep_alive": "10m",
+            "keep_alive": "2m",
             "options": {
                 "temperature": 0.1,
-                "num_ctx": 8192,
-                "num_predict": 1200,
+                "num_ctx": 4096,
+                "num_predict": 700,
             },
         }
         request = urllib.request.Request(
