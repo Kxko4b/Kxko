@@ -2681,6 +2681,21 @@ def roblox_plugin_repair_explicitly_paused(messages):
     return bool(explicit_pause or explicit_switch)
 
 
+def rail_builder_plugin_issue_from_message_history(message_bodies):
+    """Return True/False for the latest Rail Builder issue state, or None if unknown."""
+    issue_active = None
+    for raw_body in message_bodies or []:
+        body = str(raw_body or "").strip()
+        if not body:
+            continue
+        row = (None, None, "message", body)
+        if roblox_plugin_repair_explicitly_paused([row]):
+            issue_active = False
+        elif rail_builder_plugin_visibility_issue([row]):
+            issue_active = True
+    return issue_active
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -7756,7 +7771,44 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" in saved_system_prompt
     )
 
-    explicit_rail_builder_cancel = roblox_plugin_repair_explicitly_paused(owner_task_messages)
+    # The saved tool-use transcript may omit the system message, so recover
+    # the subtask from recent owner chat as well. A later explicit cancellation
+    # clears the state; an unrelated follow-up leaves it unchanged.
+    recent_owner_bodies = [
+        str(entry.get("text") or "")
+        for entry in context.get("recent_phone_conversation", [])
+        if isinstance(entry, dict)
+        and str(entry.get("speaker", "")).casefold() == "user"
+    ]
+    if not recent_owner_bodies:
+        for saved_message in saved_agent_messages:
+            if not isinstance(saved_message, dict) or saved_message.get("role") != "user":
+                continue
+            try:
+                payload = json.loads(str(saved_message.get("content") or ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            for owner_message in payload.get("owner_messages", []):
+                if isinstance(owner_message, dict) and owner_message.get("text"):
+                    recent_owner_bodies.append(str(owner_message["text"]))
+            saved_context = payload.get("current_context", {})
+            if isinstance(saved_context, dict):
+                recent_owner_bodies.extend(
+                    str(entry.get("text") or "")
+                    for entry in saved_context.get("recent_phone_conversation", [])
+                    if isinstance(entry, dict)
+                    and str(entry.get("speaker", "")).casefold() == "user"
+                )
+    recent_history_issue_state = rail_builder_plugin_issue_from_message_history(
+        recent_owner_bodies
+    )
+
+    explicit_rail_builder_cancel = (
+        roblox_plugin_repair_explicitly_paused(owner_task_messages)
+        or recent_history_issue_state is False
+    )
     if explicit_rail_builder_cancel:
         if persistent_rail_builder_issue or legacy_saved_rail_builder_issue:
             checkpoint_state.pop("rail_builder_plugin_issue", None)
@@ -7768,7 +7820,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             runtime_task = runtime_journal.get(runtime_task_id)
         rail_builder_plugin_issue = False
-    elif rail_builder_plugin_issue or persistent_rail_builder_issue or legacy_saved_rail_builder_issue:
+    elif (
+        rail_builder_plugin_issue
+        or persistent_rail_builder_issue
+        or legacy_saved_rail_builder_issue
+        or recent_history_issue_state is True
+    ):
         rail_builder_plugin_issue = True
         if not persistent_rail_builder_issue:
             checkpoint_state["rail_builder_plugin_issue"] = True
