@@ -7123,8 +7123,9 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                     outcome = "DEFERRED"
                 elif (
                     result_value.get("success") is False
+                    or result_value.get("scenery_batch_blocked") is True
                     or result_value.get("error")
-                    or result_status in {"error", "failed", "failure"}
+                    or result_status in {"error", "failed", "failure", "blocked"}
                     or reported_errors > 0
                 ):
                     outcome = "FAILED"
