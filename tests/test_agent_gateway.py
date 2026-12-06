@@ -60,7 +60,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         )
         messages = [{"role": "user", "content": "finish the task"}]
         tools = [{"type": "function", "function": {"name": "write_file"}}]
-        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model,third-model"}), \\
+        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model,third-model"}), \
              patch("kxko_runtime.agent_gateway.urllib.request.urlopen",
                    side_effect=[error, FakeResponse({
                        "message": {"role": "assistant", "content": "continue"}
@@ -89,7 +89,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             "https://gateway.invalid", 401, "unauthorized", {},
             io.BytesIO(b'{"error":"bad key"}')
         )
-        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model"}), \\
+        with patch.dict("os.environ", {"KXKO_AGENT_MODEL_FALLBACKS": "backup-model"}), \
              patch("kxko_runtime.agent_gateway.urllib.request.urlopen", side_effect=error) as send:
             client = SupabaseToolTransport(
                 url="https://gateway.invalid", agent_secret="test-secret",
