@@ -99,6 +99,143 @@ class ToolGatewayClientTests(unittest.TestCase):
                 client([{"role": "user", "content": "task"}], [])
         self.assertEqual(send.call_count, 1)
 
+
+    def test_502_uses_multi_provider_tool_decision_fallback(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid", 502, "upstream models failed", {},
+            io.BytesIO(b'{"error":"All selected free tool-capable OpenRouter models failed."}')
+        )
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "roblox_studio",
+                "description": "Operate Studio",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {"type": "string"},
+                        "arguments": {"type": "object"},
+                    },
+                    "required": ["operation", "arguments"],
+                },
+            },
+        }]
+        assist_response = FakeResponse({
+            "provider": "groq",
+            "model": "llama-tool-model",
+            "text": json.dumps({
+                "kind": "tool_call",
+                "name": "roblox_studio",
+                "arguments": {
+                    "operation": "status",
+                    "arguments": {},
+                },
+            }),
+            "attempts": [
+                {"provider": "cohere", "model": "command-a", "status": 429, "elapsed_ms": 40},
+                {"provider": "groq", "model": "llama-tool-model", "status": 200, "elapsed_ms": 450},
+            ],
+        })
+
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, assist_response],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+                model="openrouter/free",
+            )
+            result = client(
+                [{"role": "user", "content": "Check the live Studio place."}],
+                tools,
+            )
+
+        self.assertEqual(send.call_count, 2)
+        fallback_request = send.call_args_list[1].args[0]
+        self.assertEqual(fallback_request.full_url, "https://gateway.invalid/ai-assist")
+        self.assertEqual(fallback_request.get_header("X-kxko-agent-key"), "test-secret")
+        sent = json.loads(fallback_request.data.decode("utf-8"))
+        self.assertEqual(sent["task"], "agent_tool_decision")
+        self.assertIn("available_tools", sent["prompt"])
+        self.assertTrue(result["multi_provider_fallback"])
+        self.assertEqual(result["provider"], "groq")
+        self.assertEqual(result["message"]["tool_calls"][0]["function"]["name"], "roblox_studio")
+        arguments = json.loads(result["message"]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(arguments["operation"], "status")
+
+    def test_multi_provider_fallback_can_return_final_assistant_message(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid", 502, "upstream failed", {},
+            io.BytesIO(b'{"error":"OpenRouter unavailable"}')
+        )
+        assist_response = FakeResponse({
+            "provider": "cohere",
+            "model": "command-a",
+            "text": json.dumps({
+                "kind": "final",
+                "content": "The task is already complete.",
+            }),
+        })
+
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, assist_response],
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+            )
+            result = client(
+                [{"role": "user", "content": "Check whether the task is done."}],
+                [],
+            )
+
+        self.assertEqual(result["message"]["content"], "The task is already complete.")
+        self.assertNotIn("tool_calls", result["message"])
+        self.assertEqual(result["provider"], "cohere")
+
+    def test_multi_provider_fallback_rejects_unregistered_tool(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid", 502, "upstream failed", {},
+            io.BytesIO(b'{"error":"OpenRouter unavailable"}')
+        )
+        assist_response = FakeResponse({
+            "provider": "groq",
+            "model": "tool-model",
+            "text": json.dumps({
+                "kind": "tool_call",
+                "name": "arbitrary_shell",
+                "arguments": {"command": "echo unsafe"},
+            }),
+        })
+
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, assist_response],
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+            )
+            with self.assertRaisesRegex(RuntimeError, "unregistered tool"):
+                client(
+                    [{"role": "user", "content": "Do something."}],
+                    [{"type": "function", "function": {"name": "roblox_studio"}}],
+                )
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
