@@ -99,19 +99,32 @@ def recent_log_context(limit: int = 18000) -> str:
 
 def read_paused_tasks() -> list[dict[str, Any]]:
     if not RUNTIME_DB.exists():
+        LOG.error(
+            "Runtime task journal is missing; NVIDIA diagnosis cannot inspect paused tasks | db=%s",
+            RUNTIME_DB,
+        )
         return []
     uri = RUNTIME_DB.resolve().as_uri() + "?mode=ro"
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=3)) as con, con:
             con.row_factory = sqlite3.Row
+            # Scan every paused task. A fixed LIMIT could silently hide the active
+            # owner task behind unrelated, newer approval-paused checkpoints.
             rows = con.execute(
                 "SELECT task_id,goal,status,checkpoint_json,updated_at "
-                "FROM runtime_tasks WHERE status='paused' ORDER BY updated_at DESC LIMIT 20"
+                "FROM runtime_tasks WHERE status='paused' ORDER BY updated_at DESC"
             ).fetchall()
     except (sqlite3.Error, OSError) as error:
-        LOG.warning("Runtime journal read failed: %s", error)
+        LOG.exception(
+            "Runtime journal read failed; NVIDIA diagnosis cannot inspect paused tasks | db=%s | error=%s",
+            RUNTIME_DB, error,
+        )
         return []
 
+    LOG.info(
+        "Runtime task journal scan completed | db=%s | paused_rows=%s",
+        RUNTIME_DB, len(rows),
+    )
     incidents = []
     for row in rows:
         try:
@@ -338,7 +351,11 @@ def process_incidents() -> None:
     logs = recent_log_context()
     paused = read_paused_tasks()
     if not paused:
-        LOG.info("No paused runtime incidents currently require NVIDIA diagnosis.")
+        LOG.info(
+            "No paused runtime incidents currently require NVIDIA diagnosis | "
+            "runtime_db=%s | incident_journal=%s",
+            RUNTIME_DB, INCIDENT_DB,
+        )
     for item in paused:
         material = json.dumps({
             "recovery_policy_version": 2,
