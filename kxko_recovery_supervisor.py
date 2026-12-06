@@ -327,6 +327,9 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         '{"unified_diff":""}. Otherwise return ONLY JSON with one key '
         "unified_diff containing a standard git diff. Keep changes minimal and include "
         "or update regression tests where practical.\n\n"
+        "The current dashboard authorization mode is: " + str(item.get("authorization_mode") or "normal") +
+        ". If dashboard_approve_everything is active, owner approval is already granted; "
+        "a tested patch may proceed at confidence_score >= 25. Be honest about uncertainty.\n\n"
         "DIAGNOSIS:\n" + json.dumps(diagnosis.get("analysis", {}), ensure_ascii=False) +
         "\n\nINCIDENT:\n" + json.dumps(item, ensure_ascii=False) +
         "\n\nREDACTED SOURCE EXCERPTS:\n" + source_context +
@@ -448,12 +451,16 @@ def read_tool_incidents() -> list[dict[str, Any]]:
         evidence = {key: event.get(key) for key in (
             "event_id", "tool", "operation", "arguments", "result", "outcome", "created_at"
         )}
+        try:
+            created_at = float(event.get("created_at") or time.time())
+        except (TypeError, ValueError):
+            created_at = time.time()
         incidents.append({
             "event_id": str(event["event_id"])[:200],
             "task_id": str(event.get("task_id") or "tool-event-" + str(event["event_id"]))[:200],
             "goal": str(event.get("goal") or "Autonomous Kxko tool execution")[:1500],
             "reason": str(event.get("reason") or "tool_failure")[:300],
-            "updated_at": float(event.get("created_at") or time.time()),
+            "updated_at": created_at,
             "turns": 0, "tool_calls": 1,
             "evidence": redact(json.dumps(evidence, ensure_ascii=False, default=str))[:9000],
             "source": "tool_notification",
