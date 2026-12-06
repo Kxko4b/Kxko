@@ -20,6 +20,22 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             (True, "strict_high_confidence_no_approval_gate"),
         )
 
+    def test_repeated_identical_tool_failure_is_preventively_repaired(self):
+        analysis = {
+            "confidence": "high",
+            "confidence_score": 90,
+            "requires_owner_approval": False,
+            "code_change_required": False,
+            "safe_repair_plan": ["Stop repeating the failed tool call"],
+            "verification_plan": ["Verify a different action is selected"],
+        }
+        item = {"reason": "repeated_identical_tool_failure"}
+        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertEqual(
+            repair_gate(analysis, False, item),
+            (True, "strict_high_confidence_no_approval_gate"),
+        )
+
     def test_other_no_code_diagnoses_remain_handoff_only(self):
         analysis = {
             "confidence": "high",
