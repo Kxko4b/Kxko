@@ -660,6 +660,47 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(saved_wait_task["status"], "completed")
         self.assertNotEqual(saved_wait_task["task_id"], task_id)
 
+    def test_recent_approval_wait_checkpoint_is_throttled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "pending-approval-task"
+            approval_hash = "pending-approval-hash"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            wait_task_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "kxko-approval-wait:" + task_id + ":" + approval_hash,
+            ))
+            journal.create("Independent work", task_id=wait_task_id)
+            journal.set_status(wait_task_id, "paused")
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS": "120",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Open the local preview."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+            saved_primary = journal.get(task_id)
+
+        self.assertTrue(result)
+        self.assertEqual(saved_primary["status"], "paused")
+        self.assertEqual(saved_primary["failure_signature"], "owner_approval_pending")
+
     def test_completed_approval_wait_work_skips_further_model_calls(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
