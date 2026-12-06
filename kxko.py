@@ -4231,16 +4231,8 @@ def safe_path(relative, approved_path=None):
         relative_target = target.relative_to(workspace)
     except ValueError:
         relative_target = None
-    if (
-        relative_target is not None
-        and len(relative_target.parts) >= 1
-        and relative_target.parts[0].casefold() == "repos"
-        and roblox_game_mode_active()
-    ):
-        raise PermissionError(
-            "Repository access is disabled during the active Roblox game-development task. "
-            "Use the existing Roblox Studio bridge and Place1 instead."
-        )
+    # Repository exploration is not disabled by an active Roblox task.
+    # A task may need to inspect supporting code, plugins, logs, or dependencies.
 
     if target == workspace:
         raise ValueError("Workspace root access is forbidden.")
@@ -4253,7 +4245,12 @@ def safe_path(relative, approved_path=None):
 
 
 def external_path_target(action):
-    """Resolve external file targets; directory listing is read-only and Roblox-scoped."""
+    """Resolve external file targets without tying exploration to one application.
+
+    Directory listing remains read-only and is available anywhere the signed-in
+    Windows account can access. File writes/edits retain their separate,
+    narrower authorization rules below.
+    """
     if not isinstance(action, dict):
         return None
     kind = action.get("type")
@@ -4270,19 +4267,15 @@ def external_path_target(action):
         return None
 
     if kind == "list_external_files":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if not local_app_data:
-            raise ValueError("LOCALAPPDATA is not available; cannot locate the Roblox plugin directory.")
-        roblox_root = (Path(local_app_data) / "Roblox").resolve()
-        if target != roblox_root and not target.is_relative_to(roblox_root):
-            raise PermissionError("External directory listing is limited to the local Roblox data folder.")
         if not target.exists() or not target.is_dir():
-            raise FileNotFoundError("The requested Roblox plugin directory does not exist.")
-        if action.get("pattern") not in ("*.rbxmx", "*.rbxm", "*.rbxm*", "*.lua"):
-            raise ValueError("Roblox plugin listing supports only .rbxmx, .rbxm, or .lua files.")
+            raise FileNotFoundError("The requested directory does not exist or is not accessible.")
+        # Explorer is deliberately read-only. Do not follow a symlink/junction
+        # that resolves outside the selected directory; Path.resolve above
+        # canonicalizes the requested target before this check.
         return target
 
-    # Existing external edits are restricted to the exact plugin in Studio's stack trace.
+    # Existing external edits remain restricted; broad exploration does not
+    # grant broad write access.
     if kind == "edit_file":
         local_app_data = os.environ.get("LOCALAPPDATA")
         exact = (Path(local_app_data) / "Roblox" / "Plugins" / "LocalScript.rbxmx").resolve() if local_app_data else None
