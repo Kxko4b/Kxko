@@ -6905,6 +6905,21 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 result_value = json.loads(raw_result)
             except (TypeError, ValueError):
                 result_value = raw_result[:1800]
+            # Tool adapters may wrap the real operation result in a JSON string.
+            # Unwrap it so a bridge-level HTTP success cannot hide an operation failure.
+            for _ in range(3):
+                if not isinstance(result_value, dict):
+                    break
+                nested_result = result_value.get("result")
+                if not isinstance(nested_result, str):
+                    break
+                try:
+                    decoded_result = json.loads(nested_result)
+                except (TypeError, ValueError):
+                    break
+                if not isinstance(decoded_result, dict):
+                    break
+                result_value = decoded_result
             if isinstance(result_value, dict):
                 result_status = str(result_value.get("status") or "").casefold()
                 if result_value.get("approval_required") is True or result_status == "approval_required":
