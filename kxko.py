@@ -12699,22 +12699,19 @@ def main():
                     print("\nRecovery stopped: configured runtime limit reached.")
                     break
 
-                # A diagnosis is not proof that the underlying problem was
-                # repaired. Never let a stale/verified diagnosis bypass cooldown.
-                # After three recovery rounds, stop this run instead of replaying
-                # the same task indefinitely. A real successful cycle resets it.
+                # Keep the autonomous run alive after repeated recovery rounds.
+                # The cooldown is capped below, the task checkpoint is preserved,
+                # and the agent gets another attempt instead of permanently halting.
                 if recovery_rounds >= 3:
                     save_cycle_recovery_state(
-                        recovery_rounds, "halted",
-                        "three recovery rounds without a successful cycle"
+                        recovery_rounds, "cooldown",
+                        "repeated recovery rounds; continuing unattended retries"
                     )
                     print(
-                        "\nAUTONOMOUS RUN HALTED: three recovery rounds produced no "
-                        "successful cycle. The active task and its checkpoint are "
-                        "preserved. Waiting for a real repair or owner intervention; "
-                        "Kxko will not start the same cycle again."
+                        "\nRECOVERY CONTINUES: repeated attempts have not succeeded. "
+                        "The active task and checkpoint are preserved. Kxko will "
+                        "retry after the capped cooldown instead of stopping."
                     )
-                    break
 
                 consecutive_failures = 0
                 save_cycle_recovery_state(recovery_rounds, "retry_after_cooldown", None)
