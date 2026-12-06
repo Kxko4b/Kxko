@@ -6922,11 +6922,20 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 result_value = decoded_result
             if isinstance(result_value, dict):
                 result_status = str(result_value.get("status") or "").casefold()
+                try:
+                    reported_errors = int(result_value.get("errors", 0) or 0)
+                except (TypeError, ValueError):
+                    reported_errors = 0
                 if result_value.get("approval_required") is True or result_status == "approval_required":
                     outcome = "WAITING_FOR_APPROVAL"
                 elif result_status == "deferred":
                     outcome = "DEFERRED"
-                elif result_value.get("success") is False or result_value.get("error") or result_status in {"error", "failed", "failure"}:
+                elif (
+                    result_value.get("success") is False
+                    or result_value.get("error")
+                    or result_status in {"error", "failed", "failure"}
+                    or reported_errors > 0
+                ):
                     outcome = "FAILED"
                 else:
                     outcome = "SUCCESS"
@@ -6936,7 +6945,11 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                     or result_value.get("message")
                     or result_value.get("status")
                     or result_value.get("result")
-                    or result_value
+                    or (
+                        "Studio reported " + str(reported_errors) + " error(s), "
+                        + str(int(result_value.get("warnings", 0) or 0)) + " warning(s)"
+                        if reported_errors > 0 else result_value
+                    )
                 )
             else:
                 outcome = "FAILED" if str(result_value).lstrip().casefold().startswith(("error:", "failed:", "action failed:")) else "SUCCESS"
