@@ -1,6 +1,7 @@
 """Durable task checkpoints independent of whichever model is active."""
 from __future__ import annotations
 import json
+from contextlib import contextmanager
 import sqlite3
 import time
 import uuid
@@ -14,10 +15,15 @@ class TaskJournal:
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         self.ensure_schema()
 
+    @contextmanager
     def _connect(self):
         con = sqlite3.connect(self.database_path, timeout=15)
         con.row_factory = sqlite3.Row
-        return con
+        try:
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def ensure_schema(self) -> None:
         with self._connect() as con:
