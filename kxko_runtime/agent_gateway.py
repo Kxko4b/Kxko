@@ -55,6 +55,8 @@ class SupabaseToolTransport:
         self.profile = profile if profile in {"fast", "owner_decision", "engineering", "research", "evaluation"} else "fast"
         self.timeout_seconds = max(10, min(900, int(timeout_seconds)))
         self.fallback_timeout_seconds = max(10, min(180, int(fallback_timeout_seconds)))
+        self._assist_only = False
+        self._fallback_turns = 0
 
     @staticmethod
     def _compact_fallback_context(
@@ -273,7 +275,23 @@ class SupabaseToolTransport:
         if not self.agent_secret:
             raise RuntimeError("KXKO_AGENT_SECRET is not configured.")
 
-        primary = (model or self.model).strip()
+        # Once the native OpenRouter route fails, stay on the multi-provider
+        # transport for this conversation. Probe the native route every fifth
+        # turn so recovery is detected without wasting a failed request each turn.
+        if self._assist_only:
+            self._fallback_turns += 1
+            if self._fallback_turns % 5 != 0:
+                result = self._multi_provider_fallback(
+                    messages, tools,
+                    "native tool gateway is in cooldown after a recent upstream failure",
+                )
+                result["fallback_from"] = "kxko-agent-v2"
+                result["fallback_reason"] = "native_gateway_cooldown"
+                return result
+            primary = self.model
+        else:
+            primary = (model or self.model).strip()
+
         configured_fallbacks = [
             item.strip()
             for item in os.environ.get("KXKO_AGENT_MODEL_FALLBACKS", "").split(",")
@@ -364,10 +382,14 @@ class SupabaseToolTransport:
             if candidate != primary:
                 result["quota_fallback_from"] = primary
                 result["quota_fallback_to"] = candidate
+            self._assist_only = False
+            self._fallback_turns = 0
             return result
 
         if fallback_reason:
             result = self._multi_provider_fallback(messages, tools, fallback_reason)
+            self._assist_only = True
+            self._fallback_turns = 0
             result["fallback_from"] = "kxko-agent-v2"
             result["fallback_reason"] = fallback_reason
             return result
