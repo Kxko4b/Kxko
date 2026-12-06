@@ -2192,7 +2192,6 @@ def _scenery_part(name, position, size, material, color, shape="Block",
     properties = {
         "Anchored": True,
         "CanCollide": bool(can_collide),
-        "CastShadow": True,
         "Material": material,
         "Color": color,
         "Shape": shape,
