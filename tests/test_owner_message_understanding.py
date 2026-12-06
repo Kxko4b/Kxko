@@ -31,6 +31,20 @@ class OwnerMessageUnderstandingTests(unittest.TestCase):
         self.assertTrue(kxko.owner_message_requires_action(message))
         self.assertTrue(kxko.owner_task_replaces_active_work(message))
 
+    def test_rail_builder_disappearing_report_is_routed_as_work(self):
+        message = self.message(
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.rail_builder_plugin_visibility_issue(message))
+
+    def test_rail_builder_missing_after_restart_handles_shorthand(self):
+        message = self.message(
+            "Rail Builder is gone from the Plugins toolbar after the restart."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.rail_builder_plugin_visibility_issue(message))
+
     def test_direct_question_stays_in_conversation_handler(self):
         message = self.message("Do you understand what I said?")
         self.assertFalse(kxko.owner_message_requires_action(message))
