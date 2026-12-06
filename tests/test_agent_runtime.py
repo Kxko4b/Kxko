@@ -947,5 +947,42 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(calls[0][-1]["role"], "user")
         self.assertNotIn("Do not duplicate", calls[0][-1]["content"])
 
+    def test_duplicate_diary_write_is_suppressed_within_agent_run(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("diary", "Save diary", {"type": "object"})],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True, "saved": True},
+        )
+        call = {"id": "d1", "name": "diary", "arguments": {"content": "same entry"}}
+        first = agent._execute_one(call)[1]
+        second = agent._execute_one({**call, "id": "d2"})[1]
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(first["saved"])
+        self.assertTrue(second["duplicate_suppressed"])
+
+    def test_duplicate_roblox_observation_is_cached_and_invalidated_after_edit(self):
+        executed = []
+        def execute(name, args):
+            executed.append(dict(args))
+            if args["operation"] == "explorer":
+                return {"success": True, "tree_version": len(executed)}
+            return {"success": True}
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
+            execute_tool=execute,
+        )
+        explorer = {"id": "e1", "name": "roblox_studio", "arguments": {"operation": "explorer"}}
+        first = agent._execute_one(explorer)[1]
+        cached = agent._execute_one({**explorer, "id": "e2"})[1]
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(cached["duplicate_suppressed"])
+        agent._execute_one({"id": "w1", "name": "roblox_studio",
+                            "arguments": {"operation": "create_instance"}})
+        refreshed = agent._execute_one({**explorer, "id": "e3"})[1]
+        self.assertEqual(len(executed), 3)
+        self.assertNotIn("duplicate_suppressed", refreshed)
+
 if __name__ == "__main__":
     unittest.main()
