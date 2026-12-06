@@ -42,6 +42,30 @@ class FakePhone:
 
 
 class V2HostIntegrationTests(unittest.TestCase):
+    def test_provider_transport_failure_uses_a_bounded_retry_cooldown(self):
+        failed_at = 1000.0
+        task = {
+            "updated_at": failed_at,
+            "checkpoint": {"agent_session": {
+                "reason": "model_transport_failed: all providers returned quota errors",
+                "updated_at": failed_at,
+            }},
+        }
+        with patch.dict(os.environ, {"KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS": "300"}):
+            self.assertEqual(kxko._v2_provider_retry_remaining(task, current_time=1120), 180)
+            self.assertEqual(kxko._v2_provider_retry_remaining(task, current_time=1301), 0)
+
+    def test_provider_cooldown_does_not_throttle_non_transport_pauses(self):
+        task = {
+            "updated_at": 1000.0,
+            "checkpoint": {"agent_session": {
+                "reason": "repeated_identical_tool_failure",
+                "updated_at": 1000.0,
+            }},
+        }
+        with patch.dict(os.environ, {"KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS": "300"}):
+            self.assertEqual(kxko._v2_provider_retry_remaining(task, current_time=1010), 0)
+
     def test_diary_action_publishes_entry_to_the_app_diary_feed(self):
         with tempfile.TemporaryDirectory() as directory:
             diary_path = Path(directory) / "diary.txt"

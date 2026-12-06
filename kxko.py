@@ -6662,6 +6662,33 @@ def continuous_agent_enabled():
     return bool(os.environ.get("KXKO_AGENT_SECRET", "").strip())
 
 
+def _v2_provider_retry_remaining(runtime_task, current_time=None):
+    """Avoid hammering exhausted AI providers after a transport-wide failure."""
+    checkpoint = runtime_task.get("checkpoint") if isinstance(runtime_task, dict) else {}
+    session = checkpoint.get("agent_session") if isinstance(checkpoint, dict) else {}
+    if not isinstance(session, dict):
+        return 0
+    reason = str(session.get("reason") or "")
+    if not reason.startswith((
+        "model_transport_failed",
+        "model_transport_failed_after_nvidia_escalation",
+    )):
+        return 0
+    try:
+        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "300"))
+    except (TypeError, ValueError):
+        retry_seconds = 300
+    retry_seconds = max(30, min(1800, retry_seconds))
+    try:
+        failed_at = float(session.get("updated_at") or runtime_task.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        failed_at = 0
+    if failed_at <= 0:
+        return 0
+    now_value = time.time() if current_time is None else float(current_time)
+    return max(0, int(retry_seconds - (now_value - failed_at)))
+
+
 def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
     """Return a high-confidence, no-approval NVIDIA diagnosis for this exact incident."""
     state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
@@ -6905,6 +6932,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         saved = runtime_task.get("checkpoint") or {}
         session = saved.get("agent_session", {}) if isinstance(saved, dict) else {}
         pause_reason = str(session.get("reason") or "")
+        provider_retry_remaining = _v2_provider_retry_remaining(runtime_task)
+        if provider_retry_remaining > 0:
+            print(
+                "KXKO V2: all configured AI providers recently failed; "
+                "holding this checkpoint instead of repeating quota-limited requests.",
+                "| retry_in_seconds=" + str(provider_retry_remaining),
+                "| task=" + runtime_task_id,
+            )
+            return True
         if pause_reason in {
             "repeated_identical_tool_failure",
             "repeated_identical_invalid_tool_call",
