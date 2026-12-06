@@ -2740,6 +2740,28 @@ def rail_builder_plugin_issue_from_message_history(message_bodies):
     return issue_active
 
 
+def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
+    """Keep the Rail Builder repair on relevant, approved tools only."""
+    excluded = {
+        "run_shell", "powershell", "cmd",
+        "update_roblox_studio_plugin",  # Installs KxkoBridge, not Rail Builder.
+        "list_files", "write_file", "edit_file",
+        "complete_goal", "create_goal", "update_goal",
+        "register_project", "create_project_plan", "update_project_task", "update_project",
+        "save_blender_project", "list_blender_projects", "create_blender_scene",
+        "add_blender_objects", "inspect_blender_file", "add_blender_objects_to_file",
+    }
+    filtered = []
+    for tool in tools or []:
+        name = str(getattr(tool, "name", "")).casefold()
+        if name in excluded:
+            continue
+        if name == "phone_reply" and not has_owner_messages:
+            continue
+        filtered.append(tool)
+    return filtered
+
+
 def rail_builder_repair_evident_in_saved_session(messages):
     """Recover a plugin-repair subtask from the saved tool transcript if inbox context is gone."""
     try:
@@ -8560,13 +8582,19 @@ Important distinctions:
         and isinstance(nvidia_recovery_diagnosis.get("verified_recovery"), dict)
         and nvidia_recovery_diagnosis["verified_recovery"].get("mode") == "restricted_alternative"
     )
-    agent_tools = list(adapter.tools) + [owner_reply_tool]
+    agent_tools = list(adapter.tools)
+    # A phone reply is useful only while an unprocessed owner message is
+    # actually attached to this task. Never let the model invent a reply target.
+    if owner_task_messages:
+        agent_tools.append(owner_reply_tool)
     # The one-click plugin updater only reinstalls KxkoBridge. Rail Builder is
     # a separate plugin, so exposing that updater during its repair repeatedly
     # changes the wrong plugin and creates misleading restart instructions.
     if not rail_builder_plugin_issue:
         agent_tools.append(plugin_update_tool)
-    if restricted_recovery_mode or rail_builder_plugin_issue:
+    if rail_builder_plugin_issue:
+        agent_tools = filter_rail_builder_agent_tools(agent_tools, bool(owner_task_messages))
+    elif restricted_recovery_mode:
         agent_tools = [
             tool for tool in agent_tools
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
