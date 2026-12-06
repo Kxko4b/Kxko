@@ -106,6 +106,9 @@ class ContinuousToolAgent:
         # Suppress duplicate diary writes and cache identical read-only Roblox
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
+        # Cache successful read-only Roblox observations so repeated model
+        # requests receive the actual prior data instead of a synthetic failure.
+        self._observation_results: dict[str, Any] = {}
         self._observation_signatures: set[str] = set()
         # Permit staged modelling, while rejecting exact duplicate batches and runaway churn.
         self._scenery_batch_count = 0
@@ -525,27 +528,18 @@ class ContinuousToolAgent:
         if observation:
             canonical_observation = self._canonical_roblox_arguments(arguments, operation)
             signature = self._failure_signature(name, canonical_observation, "observation")
-            if signature in self._observation_signatures:
-                failure_signature = self._failure_signature(
-                    name, canonical_observation, "duplicate_observation_blocked"
-                )
-                with self._failure_lock:
-                    occurrence = self._failure_counts.get(failure_signature, 0) + 1
-                    self._failure_counts[failure_signature] = occurrence
-                return call, {
-                    "success": False,
-                    "status": "blocked",
-                    "duplicate_suppressed": True,
-                    "error_type": "duplicate_observation",
-                    "repeated_count": occurrence,
-                    "error": (
-                        "Repeated identical read-only Studio observation blocked. "
-                        "No fresh status/Explorer request was sent. Use the earlier result, "
-                        "or choose a genuinely different diagnostic/action. This repeated "
-                        "request is counted toward the identical-failure circuit breaker."
-                    ),
-                }
-            self._observation_signatures.add(signature)
+            if signature in self._observation_results:
+                cached_observation = self._observation_results[signature]
+                if isinstance(cached_observation, Mapping):
+                    cached_observation = dict(cached_observation)
+                    cached_observation["cached_observation"] = True
+                    cached_observation["duplicate_suppressed"] = True
+                    cached_observation["note"] = (
+                        "Returned the successful result of this identical read-only Studio "
+                        "observation. No new Studio request was sent. Use this data and choose "
+                        "a different diagnostic or a concrete development action."
+                    )
+                return call, cached_observation
         # Diary writes are idempotent and may reuse their exact prior result.
         cacheable = name == "diary"
         if cacheable:
@@ -589,6 +583,13 @@ class ContinuousToolAgent:
         if not failed:
             if cache_key is not None:
                 self._idempotent_results[cache_key] = result
+            if observation and isinstance(result, Mapping) and result.get("success") is not False:
+                canonical_observation = self._canonical_roblox_arguments(arguments, operation)
+                observation_signature = self._failure_signature(
+                    name, canonical_observation, "observation"
+                )
+                self._observation_results[observation_signature] = result
+                self._observation_signatures.add(observation_signature)
             if name == "roblox_studio" and operation == "scenery_batch":
                 self._scenery_batch_count += 1
                 if scenery_signature:
@@ -599,6 +600,7 @@ class ContinuousToolAgent:
             }:
                 # A successful edit makes the next Explorer/read observation fresh.
                 self._observation_signatures.clear()
+                self._observation_results.clear()
         if failed:
             signature_arguments = call["arguments"]
             if (
