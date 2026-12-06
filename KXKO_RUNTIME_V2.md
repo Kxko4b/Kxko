@@ -92,6 +92,15 @@ Local AI must not silently override, re-plan or execute a different task. Prefer
 
 NVIDIA is Kxko V2's dedicated problem-solving specialist, not an ordinary planner. Invoke the configured NVIDIA escalation route whenever a tool execution fails, the hosted model transport fails, all configured model providers are exhausted, or the agent encounters a runtime exception. Send the actual error, sanitized traceback, attempted operation and relevant task context. NVIDIA must return evidence-based root cause, diagnosis, concrete repair steps and verification criteria. The primary task session receives that diagnosis, applies the repair through its available tools, and verifies the result. If the repair fails, the new failure is escalated again. A diagnosis is never counted as a successful fix until the real operation passes verification.
 
+## Verified NVIDIA recovery handoff
+
+The independent recovery supervisor may release a paused repeated-tool-failure task in either of two narrowly verified cases:
+
+- NVIDIA returns a high-confidence diagnosis, explicitly says no source-code change is required, requires no owner approval, and supplies a concrete repair plan plus verification criteria. The primary agent receives that exact diagnosis in a fresh conversation and must still inspect, repair and verify the live application state.
+- A source-code change is genuinely required and the separate repair engine has validated the patch, run the focused tests, and pushed it to `main` without force-pushing.
+
+A diagnosis that is uncertain, asks for owner approval, omits a verification plan, or requires an unverified source change does not release the task. The supervisor journals the reason so the host can report the actual hold state rather than printing a generic waiting message. A new recovery-policy version is included in incident fingerprints so an old terminal decision cannot permanently suppress a fresh diagnosis after a policy update.
+
 ## Model profile terminology
 
 A profile is a routing/configuration label, not a special Claude personality or an extra reasoning stage. For example, `anthropic_fast` can point at a configured Claude Haiku model ID. In the previous design, `anthropic_fast` and `anthropic_reasoning` could be separate providers for different categories of calls. **The target design does not use a fast model to decide what another model should do.** It chooses the task's actual agent model and that model both decides and emits tool calls. Any model change during a task must be explicit and preserve the conversation/tool state.
