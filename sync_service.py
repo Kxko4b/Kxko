@@ -851,6 +851,27 @@ def should_reload_recovery_supervisor_after_sync(updated: bool, paused: bool) ->
     return bool(updated and paused)
 
 
+def recovery_supervisor_is_stale(
+    process: subprocess.Popen | None,
+    log_path: Path,
+    started_at: float,
+    *,
+    now_monotonic: float | None = None,
+    now_wall: float | None = None,
+    stale_after: float = 900.0,
+) -> bool:
+    """Detect a live-but-stalled supervisor from its flushed log activity."""
+    if process is None or process.poll() is not None:
+        return False
+    monotonic_now = time.monotonic() if now_monotonic is None else now_monotonic
+    wall_now = time.time() if now_wall is None else now_wall
+    try:
+        last_activity = log_path.stat().st_mtime
+    except OSError:
+        return monotonic_now - started_at >= stale_after
+    return wall_now - last_activity >= stale_after
+
+
 def start_agent(mode: str = "full") -> subprocess.Popen:
     """Start Kxko and persist its stdout/stderr for remote diagnostics."""
     _rotate_agent_log()
@@ -998,11 +1019,28 @@ def main() -> int:
 
         now = time.monotonic()
         if recovery_supervisor is not None and recovery_supervisor.poll() is None:
-            # A supervisor that has remained healthy for a minute resets the
-            # crash-loop backoff for any later, unrelated failure.
-            if now - recovery_supervisor_started_at >= 60:
-                recovery_supervisor_restart_delay = 10
-            return
+            if recovery_supervisor_is_stale(
+                recovery_supervisor,
+                SUPERVISOR_LOG_FILE,
+                recovery_supervisor_started_at,
+            ):
+                logging.error(
+                    "NVIDIA recovery supervisor is alive but has produced no log activity "
+                    "for at least 900 seconds; restarting it. Diagnostics: %s.",
+                    SUPERVISOR_LOG_FILE,
+                )
+                stop_managed_process(recovery_supervisor, "stalled NVIDIA recovery supervisor")
+                recovery_supervisor = None
+                recovery_supervisor_next_start = now + recovery_supervisor_restart_delay
+                recovery_supervisor_restart_delay = min(
+                    recovery_supervisor_restart_delay * 2, 300
+                )
+            else:
+                # A supervisor that has remained healthy for a minute resets the
+                # crash-loop backoff for any later, unrelated failure.
+                if now - recovery_supervisor_started_at >= 60:
+                    recovery_supervisor_restart_delay = 10
+                return
 
         if recovery_supervisor is not None:
             exit_code = recovery_supervisor.poll()
