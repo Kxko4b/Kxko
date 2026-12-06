@@ -12,6 +12,11 @@ class FakeProcess:
 
 
 class ManagedAgentRestartTests(unittest.TestCase):
+    def test_paused_update_reloads_supervisor_without_resuming_agent(self):
+        self.assertTrue(sync_service.should_reload_recovery_supervisor_after_sync(True, True))
+        self.assertFalse(sync_service.should_reload_recovery_supervisor_after_sync(True, False))
+        self.assertFalse(sync_service.should_reload_recovery_supervisor_after_sync(False, True))
+
     def test_missing_agent_needs_start(self):
         self.assertTrue(sync_service.managed_agent_needs_start(None))
 
