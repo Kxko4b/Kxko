@@ -153,7 +153,7 @@ def _normalize_git_diff_path_prefixes(diff: str) -> str:
         if (
             old_token.startswith("b/") or new_token.startswith("a/")
             or old_path != new_path or not old_path
-            or old_path.startswith("/") or "\" in old_path
+            or old_path.startswith("/") or chr(92) in old_path
             or any(part in {"", ".", ".."} for part in old_path.split("/"))
             or any(char.isspace() for char in old_path) or '"' in old_path
         ):
