@@ -8682,7 +8682,76 @@ Important distinctions:
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
         ]
 
+    # Goal 36 is a verification-only task, not a game-building session.
+    # Narrow the native schema to the checks that are still missing for Place1.
+    studio_integration_goal_active = any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and goal[2] == "active"
+        and "roblox" in str(goal[1]).casefold()
+        and "integration" in str(goal[1]).casefold()
+        and any(term in str(goal[1]).casefold() for term in ("verify", "not verified", "verification"))
+        for goal in goals
+    )
+    studio_integration_missing_checks = (
+        ROBLOX_BRIDGE.missing_verification_operations()
+        if studio_integration_goal_active else []
+    )
+    if studio_integration_goal_active:
+        agent_tools = [
+            tool for tool in agent_tools
+            if str(getattr(tool, "name", "")).casefold() != "roblox_studio"
+        ]
+        if studio_integration_missing_checks:
+            agent_tools.append(ToolSpec(
+                name="roblox_studio",
+                description=(
+                    "Complete only the outstanding live Place1 integration verification checks. "
+                    "The only permitted operations for this task are: "
+                    + ", ".join(studio_integration_missing_checks)
+                    + ". Do not inspect scripts, build scenery, or repeat completed checks. "
+                    "The playtest operation only reads Output and current RunService state; it "
+                    "does not start Play mode. If it reports is_playing=false, use the existing "
+                    "Roblox Studio window's Play control, then query playtest once."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": list(studio_integration_missing_checks),
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": (
+                                "Only arguments for the selected missing check. For playtest, "
+                                "use an empty object {}. Never include a nested operation key."
+                            ),
+                        },
+                    },
+                    "required": ["operation", "arguments"],
+                    "additionalProperties": False,
+                },
+                parallel_safe=False,
+            ))
+
     def execute_agent_tool(name, arguments):
+        if name == "roblox_studio" and studio_integration_goal_active:
+            current_missing = ROBLOX_BRIDGE.missing_verification_operations()
+            operation = str(arguments.get("operation") or "")
+            if operation not in current_missing:
+                return {
+                    "success": False,
+                    "status": "blocked",
+                    "error_type": "roblox_goal_scope_guard",
+                    "missing_checks": current_missing,
+                    "error": (
+                        "This active goal is limited to its outstanding Studio integration "
+                        "verification checks. Do not inspect scripts or build scenery. "
+                        "Currently missing: " + (", ".join(current_missing) or "none")
+                        + ". Use only the matching verification operation."
+                    ),
+                }
         if name == "update_roblox_studio_plugin":
             if rail_builder_plugin_issue:
                 return {
