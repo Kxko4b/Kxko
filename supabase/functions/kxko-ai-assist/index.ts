@@ -1485,13 +1485,9 @@ Deno.serve(async (req) => {
       });
     }
     const credential = { name: "Kxko_Api#6", provider: "nvidia", key: setting("Kxko_Api#6") };
-    if (!credential.key) {
-      return json(503, { error: "NVIDIA escalation credential is not configured", provider: "nvidia" });
-    }
-    const models = await modelsFor("nvidia", task, credential.key);
-    if (!models.length) {
-      return json(503, { error: "No available NVIDIA model found; check AI_NVIDIA_MODEL and the live catalogue", provider: "nvidia" });
-    }
+    // Missing credentials or an unavailable NVIDIA catalogue must not prevent
+    // independent free-tier recovery providers from taking over.
+    const models = credential.key ? await modelsFor("nvidia", task, credential.key) : [];
     const attempts: Array<{ credential: string; provider: string; model: string; status: number; elapsed_ms: number; detail: string | null }> = [];
     const cycleId = crypto.randomUUID();
     // NVIDIA can take longer on reasoning prompts, and an individual model
@@ -1507,9 +1503,19 @@ Deno.serve(async (req) => {
     // Keep NVIDIA first, but reserve most of the request budget for independent
     // free-tier providers if NVIDIA is rate-limited or times out.
     const nvidiaDeadline = Math.min(totalDeadline, Date.now() + 26000);
-    let winner = await attemptProviderModelsInParallel(
-      credential, escalationCandidates, prompt, nvidiaDeadline, attempts,
-    );
+    let winner = models.length && credential.key
+      ? await attemptProviderModelsInParallel(
+        credential, escalationCandidates, prompt, nvidiaDeadline, attempts,
+      )
+      : null;
+    if (!winner) {
+      attempts.push({
+        credential: credential.name, provider: "nvidia", model: "",
+        status: 0, elapsed_ms: 0,
+        detail: credential.key ? "NVIDIA model catalogue unavailable; proceeding to independent fallbacks"
+          : "NVIDIA credential unavailable; proceeding to independent fallbacks",
+      });
+    }
     let winningProvider = "nvidia";
     let winningCredential = credential.name;
 
