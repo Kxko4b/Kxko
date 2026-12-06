@@ -5067,7 +5067,9 @@ def validate_action(action):
                 raise ValueError("Roblox Studio arguments must decode to an object.")
             operation = action.get("operation")
             if operation == "scenery_batch":
+                decoded_arguments = normalize_scenery_batch_arguments(decoded_arguments)
                 validate_scenery_batch_arguments(decoded_arguments)
+                action[field] = json.dumps(decoded_arguments, ensure_ascii=False)
             if operation == "create_instance":
                 properties = decoded_arguments.get("properties")
                 if isinstance(properties, dict) and "Source" in properties:
