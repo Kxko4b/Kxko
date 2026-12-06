@@ -661,6 +661,65 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIsNone(mapping)
 
 
+    def test_missing_mapping_is_reconstructed_from_exact_tool_call_id(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+        }
+        approval_hash = kxko.action_failure_signature(action)
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-missing-mapping-task"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "DELETE FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko.PHONE, "permission_status", return_value={"status": "missing"}),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+
+            saved = journal.get(task_id)
+            with closing(sqlite3.connect(database_path)) as con, con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                ).fetchone()
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "active")
+        session = saved["checkpoint"]["agent_session"]
+        tool_result = next(
+            item for item in session["messages"]
+            if item.get("role") == "tool" and item.get("tool_call_id") == "browser-open-1"
+        )
+        replacement = json.loads(tool_result["content"])
+        self.assertEqual(replacement["result"]["status"], "approval_request_missing")
+        self.assertIsNone(mapping)
+
+
     def test_missing_live_permission_resumes_original_task_without_replaying_action(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
