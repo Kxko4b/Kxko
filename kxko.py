@@ -51,6 +51,7 @@ from kxko_runtime.agent import (
 from kxko_runtime.agent_gateway import SupabaseToolTransport
 from kxko_runtime.shell_policy import shell_approval_reason, references_retired_v2_path
 from kxko_runtime.capabilities import CapabilityRegistry
+from kxko_extra_capabilities import register_extra_capabilities
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
@@ -8771,6 +8772,9 @@ Important distinctions:
         handler=capability_phone_connection_status,
         source="phone_bridge",
     )
+
+    extra_capability_count = register_extra_capabilities(capabilities, ROOT, WORKSPACE)
+    print("KXKO EXTRA CAPABILITIES: registered " + str(extra_capability_count) + " read-only diagnostics/research tools.")
 
     owner_reply_tool = ToolSpec(
         name="phone_reply",
