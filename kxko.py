@@ -12589,7 +12589,37 @@ def main():
     print("\nAutonomous mode started. Press Ctrl+C to stop.")
     completed_cycles = 0
     consecutive_failures = 0
-    recovery_rounds = 0
+    # Persist recovery rounds across process restarts. A supervisor restart must
+    # not erase evidence that the same unattended task has repeatedly failed.
+    recovery_state_path = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync" / "cycle_recovery_state.json"
+    recovery_state_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        recovery_state = json.loads(recovery_state_path.read_text(encoding="utf-8"))
+        recovery_rounds = max(0, int(recovery_state.get("recovery_rounds", 0)))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        recovery_state = {}
+        recovery_rounds = 0
+
+    def save_cycle_recovery_state(rounds, status, reason=None):
+        payload = {
+            "recovery_rounds": int(rounds),
+            "status": status,
+            "reason": reason,
+            "updated_at": time.time(),
+        }
+        try:
+            recovery_state_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError as error:
+            print("RECOVERY STATE WARNING:", type(error).__name__, str(error))
+
+    if recovery_rounds:
+        print(
+            "PERSISTENT RECOVERY HISTORY:",
+            recovery_rounds,
+            "previous recovery rounds; the counter survives process restarts."
+        )
     STOP_EVENT.clear()
     watcher_stop = threading.Event()
     watcher = threading.Thread(
@@ -12646,6 +12676,8 @@ def main():
             completed_cycles += 1
             if succeeded:
                 consecutive_failures = 0
+                recovery_rounds = 0
+                save_cycle_recovery_state(0, "healthy", None)
             else:
                 consecutive_failures += 1
                 print(
@@ -12657,6 +12689,10 @@ def main():
 
             if consecutive_failures >= limits["max_consecutive_failures"]:
                 recovery_rounds += 1
+                save_cycle_recovery_state(
+                    recovery_rounds, "cooldown",
+                    "repeated unsuccessful autonomous cycles"
+                )
                 cooldown_seconds = min(
                     900,
                     30 * (2 ** min(recovery_rounds - 1, 5))
@@ -12685,7 +12721,6 @@ def main():
                     time.monotonic() < recovery_deadline
                     and time.monotonic() < run_deadline
                     and not STOP_EVENT.is_set()
-                    and not _v2_nvidia_verified_recovery_waiting()
                 ):
                     remaining = min(
                         recovery_deadline - time.monotonic(),
@@ -12701,14 +12736,29 @@ def main():
                     print("\nRecovery stopped: configured runtime limit reached.")
                     break
 
-                consecutive_failures = 0
-                if _v2_nvidia_verified_recovery_waiting():
-                    print(
-                        "\nRECOVERY INTERRUPTED: NVIDIA has verified a repair handoff. "
-                        "Resuming immediately."
+                # A diagnosis is not proof that the underlying problem was
+                # repaired. Never let a stale/verified diagnosis bypass cooldown.
+                # After three recovery rounds, stop this run instead of replaying
+                # the same task indefinitely. A real successful cycle resets it.
+                if recovery_rounds >= 3:
+                    save_cycle_recovery_state(
+                        recovery_rounds, "halted",
+                        "three recovery rounds without a successful cycle"
                     )
-                else:
-                    print("\nRECOVERY COMPLETE. Resuming autonomous operation.")
+                    print(
+                        "\nAUTONOMOUS RUN HALTED: three recovery rounds produced no "
+                        "successful cycle. The active task and its checkpoint are "
+                        "preserved. Waiting for a real repair or owner intervention; "
+                        "Kxko will not start the same cycle again."
+                    )
+                    break
+
+                consecutive_failures = 0
+                save_cycle_recovery_state(recovery_rounds, "retry_after_cooldown", None)
+                print(
+                    "\nRECOVERY COMPLETE. Retrying only after cooldown. "
+                    "A diagnosis alone does not count as a repair."
+                )
 
             if completed_cycles >= cycle_limit:
                 break
