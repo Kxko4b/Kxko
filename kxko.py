@@ -34,7 +34,7 @@ from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT,
 import application_manager
 DESKTOP_BUDGET = {"used": 0}
 from phone_bridge import PhoneBridge, PhoneBridgeError
-from roblox_studio_bridge import RobloxStudioBridge, validate_scenery_batch_arguments
+from roblox_studio_bridge import RobloxStudioBridge, normalize_scenery_batch_arguments, validate_scenery_batch_arguments
 from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
 from pathlib import Path
@@ -1349,18 +1349,43 @@ def record_phone_activity(action, result, outcome, source_event_id=None):
         key: value for key, value in action.items()
         if key not in ("content",)
     }
-    summary = redact_sensitive(str(result))[:1800]
+    action_type = str(action.get("type", "unknown"))
+    action_label = {
+        "roblox_studio": "Roblox Studio",
+        "diary": "Diary entry",
+        "phone_reply": "Owner message reply",
+        "phone_question": "Question for owner",
+        "read_file": "Read project file",
+        "write_file": "Updated project file",
+        "browser_search": "Web research",
+        "browser_open": "Opened webpage",
+        "create_blender_scene": "Created Blender scene",
+        "add_blender_objects": "Added Blender objects",
+    }.get(action_type, action_type.replace("_", " ").strip().capitalize())
+    operation = str(action.get("operation") or "")
+    target = str(action.get("path") or action.get("name") or action.get("parent_path") or "")
+    result_text = redact_sensitive(str(result))[:1800]
+    result_lower = result_text.casefold()
+    status_word = "Failed" if outcome == "failed" else ("In progress" if outcome == "running" else "Completed")
+    summary = f"{action_label}{' · ' + operation.replace('_', ' ') if operation else ''}"
+    if target:
+        summary += f" · {target[:120]}"
+    summary += f" — {status_word}"
+    if outcome == "failed" and result_text:
+        summary += f": {result_text[:500]}"
+    elif outcome == "succeeded" and result_text and len(result_text) < 260:
+        summary += f": {result_text}"
 
     queue_phone_command(
         "activity",
         {
             "source_event_id": source_event_id,
-            "kind": action.get("type", "unknown"),
-            "summary": summary or "Action completed.",
+            "kind": action_type,
+            "summary": summary[:900],
             "outcome": outcome,
             "details": {
                 "action": action_summary,
-                "result": summary,
+                "result": result_text,
             },
         },
         event_id=queue_event_id,
