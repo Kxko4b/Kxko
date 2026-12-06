@@ -7333,19 +7333,181 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 approval_hash = str(tool_result.get("approval_id") or "")
                 break
 
-        mapping_exists = False
-        if approval_hash:
-            with database_connection() as con:
-                row = con.execute(
-                    "SELECT value FROM agent_state WHERE key=?",
-                    ("v2_approval:" + approval_hash,),
-                ).fetchone()
-            mapping_exists = row is not None
+        if not approval_hash:
+            runtime_journal.set_status(runtime_task_id, "failed", "approval_state_orphaned")
+            print(
+                "KXKO V2: paused transcript has no exact approval identifier; "
+                "keeping the protected tool call blocked.",
+                "| task=" + runtime_task_id,
+            )
+            return True
 
-        # Keep the exact tool-call transcript parked until its one-time decision
-        # arrives. Never resume this conversation or replay its pending action.
-        reason = "owner_approval_pending" if mapping_exists else "owner_approval_mapping_missing"
-        runtime_journal.set_status(runtime_task_id, "paused", reason)
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key=?",
+                ("v2_approval:" + approval_hash,),
+            ).fetchone()
+        mapping = {}
+        if row:
+            try:
+                parsed_mapping = json.loads(row[0])
+                if isinstance(parsed_mapping, dict):
+                    mapping = parsed_mapping
+            except (TypeError, ValueError):
+                mapping = {}
+
+        tool_reference = _v2_find_approval_tool_reference(
+            saved_session.get("messages", []),
+            approval_hash,
+        )
+        tool_call_id = str(
+            mapping.get("tool_call_id")
+            or (tool_reference or {}).get("tool_call_id")
+            or ""
+        )
+        tool_name = str(
+            mapping.get("tool_name")
+            or (tool_reference or {}).get("tool_name")
+            or ""
+        )
+
+        try:
+            status_ttl = int(os.environ.get("KXKO_V2_APPROVAL_STATUS_TTL_SECONDS", "120"))
+        except (TypeError, ValueError):
+            status_ttl = 120
+        status_ttl = max(30, min(900, status_ttl))
+        remote_status = str(mapping.get("remote_status") or "")
+        try:
+            last_checked_at = float(mapping.get("last_checked_at") or 0)
+        except (TypeError, ValueError):
+            last_checked_at = 0.0
+
+        status_is_fresh = (
+            remote_status in {"pending", "approved", "unavailable"}
+            and time.time() - last_checked_at < status_ttl
+        )
+        remote_request = {}
+        if not status_is_fresh:
+            if not phone_enabled():
+                remote_status = "unavailable"
+            else:
+                try:
+                    remote_request = PHONE.permission_status(approval_hash)
+                    remote_status = str(remote_request.get("status") or "unavailable")
+                except (PhoneBridgeError, TypeError, ValueError, OSError) as error:
+                    remote_status = "unavailable"
+                    print(
+                        "KXKO V2 APPROVAL STATUS CHECK FAILED:",
+                        redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
+                    )
+            last_checked_at = time.time()
+
+        if remote_status in {"pending", "approved"}:
+            if not tool_call_id:
+                runtime_journal.set_status(runtime_task_id, "paused", "approval_status_unavailable")
+                print(
+                    "KXKO V2: a live permission exists, but its original tool-call mapping "
+                    "cannot be reconstructed; the protected action remains blocked.",
+                    "| task=" + runtime_task_id,
+                )
+                return True
+            mapping = _v2_store_approval_mapping(
+                approval_hash,
+                runtime_task_id,
+                tool_call_id,
+                request_id=remote_request.get("request_id") or mapping.get("request_id"),
+                event_id=mapping.get("event_id"),
+                remote_status=remote_status,
+                last_checked_at=last_checked_at,
+                tool_name=tool_name,
+            )
+            mapping_exists = bool(mapping)
+            runtime_journal.set_status(runtime_task_id, "paused", "owner_approval_pending")
+        elif remote_status == "unavailable":
+            if tool_call_id:
+                _v2_store_approval_mapping(
+                    approval_hash,
+                    runtime_task_id,
+                    tool_call_id,
+                    request_id=mapping.get("request_id"),
+                    event_id=mapping.get("event_id"),
+                    remote_status="unavailable",
+                    last_checked_at=last_checked_at,
+                    tool_name=tool_name,
+                )
+            runtime_journal.set_status(runtime_task_id, "paused", "approval_status_unavailable")
+            print(
+                "KXKO V2: cannot verify whether an owner permission request is live. "
+                "The protected operation remains parked; no approval is assumed.",
+                "| task=" + runtime_task_id,
+            )
+            return True
+        else:
+            if not tool_call_id:
+                runtime_journal.set_status(runtime_task_id, "failed", "approval_request_state_orphaned")
+                print(
+                    "KXKO V2: no live permission request exists and the original tool-call "
+                    "cannot be matched; refusing to replay it.",
+                    "| task=" + runtime_task_id,
+                )
+                return True
+            _v2_store_approval_mapping(
+                approval_hash,
+                runtime_task_id,
+                tool_call_id,
+                request_id=mapping.get("request_id"),
+                event_id=mapping.get("event_id"),
+                remote_status=remote_status or "missing",
+                last_checked_at=last_checked_at,
+                tool_name=tool_name,
+            )
+            if remote_status == "consumed":
+                failure = {
+                    "success": False,
+                    "approved": False,
+                    "rejected": False,
+                    "status": "approval_already_consumed",
+                    "reason": (
+                        "The exact one-time approval has already been consumed and no live "
+                        "request remains. Do not repeat the protected operation; inspect its "
+                        "current state first."
+                    ),
+                }
+            elif remote_status == "rejected":
+                failure = {
+                    "success": False,
+                    "approved": False,
+                    "rejected": True,
+                    "status": "approval_rejected",
+                    "reason": "The owner rejected this exact operation; no request is pending.",
+                }
+            else:
+                failure = {
+                    "success": False,
+                    "approved": False,
+                    "rejected": False,
+                    "status": "approval_request_missing",
+                    "reason": (
+                        "No live owner permission request exists for this exact tool call. "
+                        "The protected operation was not executed. Continue with safe independent "
+                        "work, and request permission again only if the operation is still necessary."
+                    ),
+                }
+            if resume_v2_approval_session(
+                approval_hash,
+                failure,
+                succeeded=False,
+                escalate_failure=False,
+            ):
+                print(
+                    "KXKO V2: stale permission wait cleared; the original task was resumed "
+                    "with a safe failure result. The blocked action was not replayed.",
+                    "| task=" + runtime_task_id,
+                    "| remote_status=" + str(remote_status or "missing"),
+                )
+                return True
+            runtime_journal.set_status(runtime_task_id, "failed", "approval_request_state_orphaned")
+            return True
 
         if context.get("_approval_wait_sidecar"):
             # A side-task is not allowed to spawn more side-tasks or create
@@ -7922,7 +8084,7 @@ def resume_v2_approval_session(action_hash, result, *, succeeded, escalate_failu
 
 
 def _v2_active_work_waiting_for_approval(goal_rows, project_rows):
-    """Detect approval-paused runtime tasks belonging to currently active work."""
+    """Throttle only tasks with a matching persisted owner-permission mapping."""
     task_ids = []
     for goal in goal_rows or []:
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active":
@@ -7950,13 +8112,42 @@ def _v2_active_work_waiting_for_approval(goal_rows, project_rows):
     journal = TaskJournal(DB)
     for task_id in task_ids:
         task = journal.get(task_id)
+        if not task or task.get("status") != "paused" or task.get("failure_signature") not in {
+            "owner_approval_pending",
+            "approval_status_unavailable",
+        }:
+            continue
+        session = (task.get("checkpoint") or {}).get("agent_session") or {}
+        approval_hash = None
+        for message in reversed(session.get("messages", [])):
+            if not isinstance(message, dict) or message.get("role") != "tool":
+                continue
+            try:
+                result = json.loads(message.get("content", ""))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(result, dict) and result.get("status") == "approval_required":
+                approval_hash = str(result.get("approval_id") or "")
+                break
+        if not approval_hash:
+            continue
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key=?",
+                ("v2_approval:" + approval_hash,),
+            ).fetchone()
+        if not row:
+            continue
+        try:
+            mapping = json.loads(row[0])
+        except (TypeError, ValueError):
+            continue
         if (
-            task
-            and task.get("status") == "paused"
-            and task.get("failure_signature") in {
-                "owner_approval_pending",
-                "owner_approval_mapping_missing",
-            }
+            isinstance(mapping, dict)
+            and str(mapping.get("task_id")) == str(task_id)
+            and mapping.get("action_hash") == approval_hash
+            and isinstance(mapping.get("tool_call_id"), str)
+            and mapping.get("remote_status") in {"pending", "approved", "unavailable", None}
         ):
             return True
     return False
