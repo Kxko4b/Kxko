@@ -57,6 +57,34 @@ class RecoverySupervisorTests(unittest.TestCase):
             self.assertEqual(row[1], "diagnosed_owner_review_required")
             self.assertEqual(json.loads(row[2])["provider"], "nvidia")
 
+    def test_high_confidence_diagnosis_without_source_change_can_resume(self):
+        analysis = {
+            "confidence": "high",
+            "requires_owner_approval": False,
+            "code_change_required": False,
+            "safe_repair_plan": ["Inspect the live Studio connection and recover it."],
+            "verification_plan": ["Confirm a fresh Studio request succeeds."],
+        }
+        self.assertTrue(supervisor.diagnosis_is_safe_to_resume(analysis))
+
+    def test_diagnosis_only_handoff_rejects_missing_patch_decision_or_owner_approval(self):
+        base = {
+            "confidence": "high",
+            "requires_owner_approval": False,
+            "safe_repair_plan": ["Inspect the current application state."],
+            "verification_plan": ["Verify the real operation."],
+        }
+        self.assertFalse(supervisor.diagnosis_is_safe_to_resume(base))
+        self.assertFalse(supervisor.diagnosis_is_safe_to_resume({
+            **base, "code_change_required": True,
+        }))
+        self.assertFalse(supervisor.diagnosis_is_safe_to_resume({
+            **base, "code_change_required": False, "requires_owner_approval": True,
+        }))
+        self.assertFalse(supervisor.diagnosis_is_safe_to_resume({
+            **base, "code_change_required": False, "confidence": "medium",
+        }))
+
     def test_redaction_removes_common_credentials(self):
         text = "Authorization: Bearer abcdef123456 api_key=sk-abcdefghijklmnop"
         result = supervisor.redact(text)
