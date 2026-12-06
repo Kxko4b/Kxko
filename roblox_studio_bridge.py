@@ -84,6 +84,22 @@ def normalize_scenery_batch_arguments(arguments):
                     continue
                 props = part["properties"]
                 shape = props.get("Shape")
+                # Some model outputs mistakenly put the Roblox class name in
+                # Material (e.g. "WedgePart"). It is not an Enum.Material.
+                # Recover it as geometry metadata instead of letting Studio's
+                # Enum.Material lookup abort the entire scenery transaction.
+                material_class = {
+                    "WedgePart": "WedgePart",
+                    "CornerWedgePart": "CornerWedgePart",
+                    "Wedge": "WedgePart",
+                    "CornerWedge": "CornerWedgePart",
+                }.get(props.get("Material"))
+                if material_class:
+                    if part.get("class_name") in (None, "Part"):
+                        part["class_name"] = material_class
+                    props["Material"] = "SmoothPlastic"
+                    props.pop("Shape", None)
+                    shape = None
                 if part.get("class_name") is None and shape == "Wedge":
                     part["class_name"] = "WedgePart"
                     props.pop("Shape", None)
