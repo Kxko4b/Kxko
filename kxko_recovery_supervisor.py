@@ -591,8 +591,11 @@ def process_incidents() -> None:
                 details={
                     "root_cause": redact(str(analysis.get("root_cause", "")))[:2000] if isinstance(analysis, dict) else "",
                     "confidence": analysis.get("confidence") if isinstance(analysis, dict) else None,
+                    "confidence_score": analysis.get("confidence_score") if isinstance(analysis, dict) else None,
                     "code_change_required": analysis.get("code_change_required") if isinstance(analysis, dict) else None,
                     "requires_owner_approval": analysis.get("requires_owner_approval") if isinstance(analysis, dict) else None,
+                    "authorization_mode": item.get("authorization_mode", "normal"),
+                    "authorization_expires_at": item.get("authorization_expires_at"),
                     "do_not_resume_until": redact(str(analysis.get("do_not_resume_until", "")))[:1000] if isinstance(analysis, dict) else "",
                 },
             )
