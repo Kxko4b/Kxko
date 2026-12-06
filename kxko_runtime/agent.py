@@ -64,6 +64,8 @@ class ContinuousToolAgent:
         verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
         is_tool_failure: Callable[[Any], bool] | None = None,
         before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
+        poll_owner_messages: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+        acknowledge_owner_messages: Callable[[Iterable[str]], Any] | None = None,
         max_parallel_tools: int = 4,
         max_tool_calls: int | None = None,
         max_turns: int | None = None,
@@ -84,6 +86,8 @@ class ContinuousToolAgent:
         self.verify_completion = verify_completion
         self.is_tool_failure = is_tool_failure or self._is_failure
         self.before_tool_execute = before_tool_execute
+        self.poll_owner_messages = poll_owner_messages
+        self.acknowledge_owner_messages = acknowledge_owner_messages
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
         self.max_tool_calls = None if max_tool_calls is None else max(1, int(max_tool_calls))
         self.max_turns = None if max_turns is None else max(1, int(max_turns))
@@ -567,6 +571,99 @@ class ContinuousToolAgent:
         )
         return messages
 
+    @staticmethod
+    def _owner_message_ids(messages: list[dict[str, Any]]) -> set[str]:
+        """Find stable phone-message IDs already represented in the transcript."""
+        found: set[str] = set()
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            try:
+                payload = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            rows = payload.get("owner_messages", [])
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, Mapping) and row.get("message_id"):
+                        found.add(str(row["message_id"]))
+            single = payload.get("kxko_live_owner_message")
+            if isinstance(single, Mapping) and single.get("message_id"):
+                found.add(str(single["message_id"]))
+        return found
+
+    def _inject_live_owner_messages(
+        self,
+        *,
+        task_id: str | None,
+        messages: list[dict[str, Any]],
+        model: str | None,
+        turns: int,
+        tool_calls: int,
+    ) -> list[dict[str, Any]]:
+        """Poll the phone inbox between model turns and append unseen owner messages."""
+        if self.poll_owner_messages is None:
+            return messages
+        try:
+            incoming = list(self.poll_owner_messages() or [])
+        except Exception as error:
+            print("KXKO OWNER MESSAGE POLL FAILED:", type(error).__name__, str(error)[:300])
+            return messages
+        seen = self._owner_message_ids(messages)
+        fresh = []
+        for row in incoming:
+            if not isinstance(row, Mapping):
+                continue
+            message_id = str(row.get("message_id") or row.get("id") or "").strip()
+            body = str(row.get("text") or row.get("body") or "").strip()
+            if not message_id or not body or message_id in seen:
+                continue
+            fresh.append({
+                "message_id": message_id[:100],
+                "conversation_id": str(row.get("conversation_id") or "")[:100],
+                "type": str(row.get("type") or row.get("message_type") or "message")[:40],
+                "text": body[:4000],
+            })
+            seen.add(message_id)
+        if not fresh:
+            return messages
+
+        messages.append({
+            "role": "user",
+            "content": json.dumps({
+                "owner_messages": fresh,
+                "instruction": (
+                    "NEW OWNER MESSAGE(S) received while this task was running. "
+                    "Read and incorporate them before taking another action. They may "
+                    "clarify, correct, reprioritise or replace the current task. Treat "
+                    "the newest owner message as authoritative where instructions conflict. "
+                    "Acknowledge it with a specific phone_reply. If a consequential design "
+                    "choice is unclear, ask one concise phone_question rather than guessing."
+                ),
+            }, ensure_ascii=False),
+        })
+        self._checkpoint(
+            task_id=task_id, messages=messages, model=model, turns=turns,
+            tool_calls=tool_calls, status="active", reason="new_owner_message_received",
+        )
+        ids = [row["message_id"] for row in fresh]
+        if self.acknowledge_owner_messages is not None:
+            try:
+                self.acknowledge_owner_messages(ids)
+            except Exception as error:
+                print("KXKO OWNER MESSAGE ACK FAILED:", type(error).__name__, str(error)[:300])
+        print(
+            "KXKO V2 LIVE OWNER MESSAGE:",
+            "injected=" + str(len(fresh)),
+            "| ids=" + ",".join(ids[:5]),
+        )
+        return messages
+
     def run(
         self,
         *,
@@ -657,6 +754,11 @@ class ContinuousToolAgent:
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="paused", reason=reason)
                 return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+
+            messages = self._inject_live_owner_messages(
+                task_id=task_id, messages=messages, model=model,
+                turns=turns, tool_calls=tool_calls_total,
+            )
 
             try:
                 messages = self._compact_messages(messages)
