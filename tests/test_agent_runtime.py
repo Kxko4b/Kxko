@@ -59,6 +59,16 @@ class RobloxToolContractTests(unittest.TestCase):
             execute_action=lambda action: captured.append(action) or {"success": True},
         )
 
+    def test_canonical_arguments_keep_outer_operation_authoritative(self):
+        canonical = ContinuousToolAgent._canonical_roblox_arguments(
+            {"operation": "scenery_batch", "arguments": {"operation": "complete_status"}},
+            "scenery_batch",
+        )
+        self.assertEqual(canonical.get("operation"), "scenery_batch")
+        self.assertEqual(canonical.get("arguments"), {
+            "name": "Kxko_Scenery", "parent_path": "game.Workspace"
+        })
+
     def test_nested_operation_is_rejected_instead_of_overriding_top_level(self):
         captured = []
         result = self.make_adapter(captured).execute("roblox_studio", {
