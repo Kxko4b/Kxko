@@ -20,12 +20,13 @@ const DEFAULT_ROUTING: Record<string, string> = {
   "Kxko_Api#5": "cloudflare",
   "KXKO_API#10": "requesty",
   OPENROUTER_API_KEY: "openrouter",
+  "KXKO_API#11": "openai",
   // Kxko_Api#6 is reserved exclusively for explicit NVIDIA problem escalation.
 };
 
 // Only configured providers with supported request adapters are allowed.
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "gemini", "cloudflare", "cohere", "requesty", "nvidia",
+  "openrouter", "groq", "gemini", "cloudflare", "cohere", "requesty", "nvidia", "openai", "novita", "sambanova",
   ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
 ]);
 
@@ -33,6 +34,7 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   // OpenRouter is pinned to its free-model router below; environment variables
   // cannot switch it to a paid model.
   openrouter: { env: "", fallback: "openrouter/free" },
+  openai: { env: "AI_OPENAI_MODEL", fallback: "gpt-4.1-mini" },
   groq: { env: "AI_GROQ_MODEL", fallback: "openai/gpt-oss-120b", fallbackEnv: "AI_GROQ_FALLBACK_MODEL" },
   gemini: { env: "AI_GEMINI_MODEL", fallback: "gemini-3.8-flash", fallbackEnv: "AI_GEMINI_FALLBACK_MODEL" },
   cloudflare: { env: "AI_CLOUDFLARE_MODEL", fallback: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", fallbackEnv: "AI_CLOUDFLARE_FALLBACK_MODEL" },
@@ -44,6 +46,7 @@ const MODEL_SETTINGS: Record<string, { env: string; fallback: string; fallbackEn
   requesty: { env: "", fallback: "nvidia/nemotron-3-super-120b-a12b" },
   nvidia: { env: "AI_NVIDIA_MODEL", fallback: "" },
   cerebras: { env: "AI_CEREBRAS_MODEL", fallback: "llama3.1-8b" },
+  sambanova: { env: "AI_SAMBANOVA_MODEL", fallback: "Meta-Llama-3.3-70B-Instruct" },
 };
 
 const setting = (name: string, fallback = "") =>
@@ -124,6 +127,25 @@ async function modelsFor(
   if (!cfg) return [];
   // OpenRouter uses a fixed router ID and has no model env var.
   // Handle it before reading cfg.env (which is intentionally empty).
+  if (provider === "openai") {
+    try {
+      const response = await fetch("https://api.openai.com/v1/models", {
+        headers: { Authorization: "Bearer " + credentialKey },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const live = (data?.data ?? []).map((m: any) => m?.id)
+          .filter((id: any) => typeof id === "string" && id.length > 0)
+          .filter((id: string) => !/embedding|whisper|tts|speech|audio|image|video|moderation|realtime|transcri|search/i.test(id));
+        return [...new Set([setting(cfg.env, cfg.fallback), ...live].filter(Boolean))];
+      }
+      console.log("[KXKO_AI] openai_model_discovery_failed", JSON.stringify({ status: response.status }));
+    } catch (error) {
+      console.log("[KXKO_AI] openai_model_discovery_failed", safeDetail(error, credentialKey));
+    }
+    return [setting(cfg.env, cfg.fallback)].filter(Boolean);
+  }
   if (provider === "openrouter") {
     try {
       const response = await fetch("https://openrouter.ai/api/v1/models", {
@@ -182,9 +204,9 @@ async function modelsFor(
         // This account's successful structured-output model is command-a-03-2025.
         // Prefer it alone instead of parallel-probing Aya models that reject response_format.
         const structuredOutputModel = live.find((id: string) => id === "command-a-03-2025");
-        if (structuredOutputModel) return [structuredOutputModel];
-        const compatible = live.filter((id: string) => !/aya|vision|embed|rerank/i.test(id));
-        if (compatible.length) return [compatible[0]];
+        const compatible = live.filter((id: string) => !/vision|embed|rerank/i.test(id));
+        if (structuredOutputModel) return [...new Set([structuredOutputModel, ...compatible])];
+        if (compatible.length) return [...new Set(compatible)];
       }
       console.log("[KXKO_AI] cohere_model_discovery_failed", JSON.stringify({ status: response.status }));
     } catch (error) {
@@ -351,7 +373,7 @@ async function modelsFor(
           .filter((id: string) => id !== "openai/gpt-oss-120b");
         const proven: string[] = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
           .filter((id) => live.includes(id));
-        const selected: string[] = proven.length ? proven : live.slice(0, 3);
+        const selected: string[] = [...proven, ...live.filter((id: string) => !proven.includes(id))];
         if (selected.length) {
           console.log("[KXKO_AI] groq_safe_models_selected", JSON.stringify({
             available_count: live.length,
@@ -684,7 +706,7 @@ function validateAgentToolDecision(
 }
 
 function extractText(provider: string, data: any): string {
-  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras" || provider === "novita" || provider === "requesty" || provider === "nvidia") {
+  if (provider === "openrouter" || provider === "groq" || provider === "cloudflare" || provider === "cerebras" || provider === "novita" || provider === "requesty" || provider === "nvidia" || provider === "openai" || provider === "sambanova") {
     const raw = data?.choices?.[0]?.message?.content;
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) {
@@ -738,6 +760,18 @@ function requestFor(
   });
 
   switch (provider) {
+    case "openai":
+      return {
+        url: "https://api.openai.com/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_completion_tokens: 4096 }),
+      };
+    case "sambanova":
+      return {
+        url: "https://api.sambanova.ai/v1/chat/completions",
+        headers: bearer,
+        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 4096 }),
+      };
     case "openrouter":
       return {
         url: "https://openrouter.ai/api/v1/chat/completions",
@@ -978,7 +1012,7 @@ async function attemptGroqModelsInParallel(
     elapsed_ms: number; detail: string | null;
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
-  const candidates = [...new Set(models)].slice(0, 4);
+  const candidates = [...new Set(models)];
   // Keep Groq's free-tier input + 1,024-token output inside its conservative
   // 5,000-token/minute budget. Preserve the system instructions and newest
   // context while dropping only the middle of oversized history snapshots.
@@ -1017,7 +1051,8 @@ async function attemptGroqModelsInParallel(
     // A daily token cap can be model-specific. Try the next allowlisted
     // Groq model for TPD failures, but stop on credential-wide auth or RPM errors.
     if ([401, 403].includes(result.status) ||
-        (result.status === 429 && !isDailyQuotaError(result.detail ?? ""))) break;
+        (result.status === 429 && quotaKind(result.detail ?? "") !== "token" &&
+          !isDailyQuotaError(result.detail ?? ""))) break;
   }
   return null;
 }
@@ -1028,7 +1063,7 @@ async function attemptProviderModelsInParallel(
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
   // Probe models sequentially so one credential never exceeds its concurrency
   // allowance. RPD exhaustion is distinguished from token and short-window limits.
-  const candidates = [...new Set(models)].slice(0, 4);
+  const candidates = [...new Set(models)];
   for (const model of candidates) {
     const started = Date.now();
     const remaining = deadline - started;
@@ -1080,7 +1115,8 @@ async function attemptProviderModelsInParallel(
           model, status: response.status, elapsed_ms, detail,
         }));
 
-        if ([401, 403, 429].includes(response.status)) {
+        if ([401, 403].includes(response.status) ||
+            (response.status === 429 && quotaKind(raw) !== "token" && !isDailyQuotaError(raw))) {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
             model, status: response.status, daily_quota: isDailyQuotaError(raw),
@@ -1479,7 +1515,7 @@ Deno.serve(async (req) => {
       continue;
     }
 
-    if (credential.provider === "groq" || credential.provider === "openrouter" ||
+    if (credential.provider === "groq" || credential.provider === "openrouter" || credential.provider === "openai" || credential.provider === "sambanova" ||
         credential.provider === "gemini" || credential.provider === "cloudflare" ||
         credential.provider === "cohere" || credential.provider === "cerebras" ||
         credential.provider === "novita" || credential.provider === "requesty") {
