@@ -194,11 +194,26 @@ def _extract_diff(payload: dict[str, Any]) -> str:
             path = new_path[2:] if new_path.startswith("b/") else new_path
             preamble = f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
         else:
-            if not old_path.startswith("a/") or not new_path.startswith("b/"):
-                raise RepairRejected("Unified patch paths must use a/ and b/ prefixes.")
-            if old_path[2:] != new_path[2:]:
+            # Some providers return ordinary unified headers without Git's
+            # a/ and b/ prefixes. Normalize only an identical, unquoted path;
+            # _changed_paths still applies the strict repository allowlist.
+            if old_path.startswith("a/") and new_path.startswith("b/"):
+                old_relative, new_relative = old_path[2:], new_path[2:]
+            elif not old_path.startswith(("a/", "b/")) and not new_path.startswith(("a/", "b/")):
+                old_relative, new_relative = old_path, new_path
+            else:
+                raise RepairRejected("Unified patch uses inconsistent old/new path prefixes.")
+            if old_relative != new_relative:
                 raise RepairRejected("Renaming files is not supported.")
-            preamble = f"diff --git {old_path} {new_path}\n"
+            if (
+                not old_relative or old_relative.startswith("/")
+                or "\\\\" in old_relative or any(char.isspace() for char in old_relative)
+                or '"' in old_relative or any(part in {"", ".", ".."} for part in old_relative.split("/"))
+            ):
+                raise RepairRejected("Unified patch contains an unsafe file path.")
+            preamble = f"diff --git a/{old_relative} b/{old_relative}\n"
+            lines[0] = f"--- a/{old_relative}"
+            lines[1] = f"+++ b/{old_relative}"
         diff = preamble + "\n".join(lines)
 
     if not diff.startswith("diff --git "):
