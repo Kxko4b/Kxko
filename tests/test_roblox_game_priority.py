@@ -395,6 +395,24 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertEqual(kxko.validate_action(fallback), None)
 
+    def test_recent_history_restores_rail_builder_subtask_after_inbox_ack(self):
+        state = kxko.rail_builder_plugin_issue_from_message_history([
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
+        ])
+        self.assertIs(state, True)
+
+    def test_recent_history_clears_rail_builder_subtask_after_explicit_cancel(self):
+        state = kxko.rail_builder_plugin_issue_from_message_history([
+            "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore.",
+            "Stop the Rail Builder repair for now and focus on Place1 game development instead.",
+        ])
+        self.assertIs(state, False)
+
+    def test_recent_history_keeps_unknown_state_when_no_relevant_messages_exist(self):
+        self.assertIsNone(kxko.rail_builder_plugin_issue_from_message_history([
+            "Thanks for the update."
+        ]))
+
     def test_rail_builder_subtask_persists_without_a_new_owner_message(self):
         message = self.owner_message(
             "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
