@@ -911,6 +911,35 @@ class ContinuousToolAgent:
                 continue
 
             messages.append(assistant)
+
+            # The owner may have sent a correction while the provider was
+            # generating this response. Poll again before executing any of its
+            # proposed actions, not merely at the start of the next model turn.
+            owner_message_count_before = len(messages)
+            messages = self._inject_live_owner_messages(
+                task_id=task_id, messages=messages, model=model,
+                turns=turns, tool_calls=tool_calls_total,
+            )
+            if len(messages) > owner_message_count_before:
+                for call in calls:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "name": call["name"],
+                        "content": self._json_text({
+                            "success": False,
+                            "status": "deferred",
+                            "error_type": "new_owner_message",
+                            "reason": "A new owner message arrived after this model response. This proposed action was not executed; read the owner message and reconsider.",
+                        }, self.result_char_limit),
+                    })
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="active",
+                    reason="new_owner_message_before_action",
+                )
+                continue
+
             if not calls:
                 if finish_reason == "length":
                     reason = "model_output_truncated"
