@@ -6403,6 +6403,7 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
     if not phone_enabled():
         return {
             "success": False,
+            "proceed": False,
             "error": "The Kxko-brief approval channel is not configured for this exact external action.",
             "error_type": "approval_channel_unavailable",
         }
