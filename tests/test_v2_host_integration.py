@@ -539,7 +539,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 "id": "browser-open-1",
                 "function": {
                     "name": "browser_open",
-                    "arguments": "{\\"url\\":\\"http://192.168.1.20:8080\\"}",
+                    "arguments": json.dumps({"url": "http://192.168.1.20:8080"}),
                 },
             }]},
             {"role": "tool", "tool_call_id": "browser-open-1", "name": "browser_open",
