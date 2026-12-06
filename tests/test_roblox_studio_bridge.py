@@ -66,6 +66,23 @@ class RobloxStudioBridgeTests(unittest.TestCase):
             result = self.bridge.execute("write_script", {"path": "game.ServerScriptService.Main", "source": "print('x')"})
         self.assertTrue(result["success"])
 
+    def test_explorer_path_is_translated_to_plugin_root_path(self):
+        captured = {}
+        def complete(command, timeout=2):
+            captured.update(command)
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "tree": {"path": "Workspace.Kxko_Scenery"}}
+            pending["event"].set()
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            result = self.bridge.execute(
+                "explorer", {"path": "Workspace.Kxko_Scenery"}
+            )
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            captured["arguments"],
+            {"root_path": "game.Workspace.Kxko_Scenery"},
+        )
+
     def test_instance_edit_and_delete_are_supported(self):
         self.assertIn("update_instance", __import__("roblox_studio_bridge").ALLOWED_OPERATIONS)
         self.assertIn("delete_instance", __import__("roblox_studio_bridge").ALLOWED_OPERATIONS)
