@@ -807,6 +807,21 @@ class ContinuousToolAgent:
                     return future.result()
                 self._poll_owner_inbox()
 
+    def _execute_one_with_owner_poll(self, call):
+        """Receive owner corrections while a potentially long action is executing."""
+        if self.poll_owner_messages is None:
+            return self._execute_one(call)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self._execute_one, call)
+            while True:
+                completed, _ = wait((future,), timeout=self.owner_poll_interval_seconds)
+                if future in completed:
+                    result = future.result()
+                    # Catch a message that arrived just as the tool returned.
+                    self._poll_owner_inbox()
+                    return result
+                self._poll_owner_inbox()
+
     def _inject_live_owner_messages(
         self,
         *,
@@ -1324,7 +1339,7 @@ class ContinuousToolAgent:
                         task_id=task_id, messages=messages, model=model, turns=turns,
                         tool_calls=tool_calls_total, status="executing_tool",
                     )
-                    executed_call, result = self._execute_one(call)
+                    executed_call, result = self._execute_one_with_owner_poll(call)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": executed_call["id"],
