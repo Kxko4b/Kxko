@@ -1,6 +1,6 @@
 import unittest
 
-from kxko_desktop import (
+from desktop_output import (
     CYCLE_MARKER,
     INITIAL_FALLBACK_BYTES,
     MAX_VISIBLE_CYCLES,
