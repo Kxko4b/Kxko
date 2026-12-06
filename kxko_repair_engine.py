@@ -1,7 +1,7 @@
-"""Bounded NVIDIA-authored code repair: isolated worktree, fixed validation, push-only PR handoff.
+"""Bounded NVIDIA-authored code repair: isolated clone, fixed validation, push-only handoff.
 
-NVIDIA supplies a unified diff, never shell commands. This module owns every local
-operation and only publishes a branch after path checks and tests pass.
+NVIDIA supplies a unified diff, never shell commands. This module validates paths,
+tests changes in a temporary clone, and only pushes a candidate branch.
 """
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -106,8 +104,13 @@ def _changed_paths(diff: str) -> list[str]:
         if old_header != new_header:
             raise RepairRejected("Renaming files is not supported.")
 
-        old_markers = [line[4:] for line in lines if line.startswith("--- ")]
-        new_markers = [line[4:] for line in lines if line.startswith("+++ ")]
+        hunk_start = next(
+            (index for index, line in enumerate(lines) if line.startswith("@@")),
+            len(lines),
+        )
+        file_headers = lines[:hunk_start]
+        old_markers = [line[4:] for line in file_headers if line.startswith("--- ")]
+        new_markers = [line[4:] for line in file_headers if line.startswith("+++ ")]
         if len(old_markers) != 1 or len(new_markers) != 1:
             raise RepairRejected("Each diff block must contain exactly one old/new file marker.")
 
