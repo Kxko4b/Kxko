@@ -821,8 +821,12 @@ def flush_phone_outbox(limit=5):
 
     return sent
 
-def receive_phone_messages():
-    """Persist inbound messages locally before acknowledging them to Supabase."""
+def receive_phone_messages(*, include_permissions=True):
+    """Persist inbound messages locally before acknowledging them to Supabase.
+
+    Active continuous sessions poll messages between model turns while leaving
+    permission decisions for the normal autonomous-cycle approval handler.
+    """
     if not phone_enabled() or CONFIG.get("communication", {}).get("poll_messages", True) is not True:
         return []
     try:
@@ -867,6 +871,10 @@ def receive_phone_messages():
         except PhoneBridgeError as error:
             print("Phone message acknowledgement will retry:", error)
 
+    if include_permissions is not True:
+        # Do not consume permission decisions from inside an active model
+        # session; the normal autonomous-cycle handler owns those decisions.
+        return []
     permissions = response.get("permissions", [])
     permissions = permissions if isinstance(permissions, list) else []
     rejected_ids = [row.get("id") for row in permissions if isinstance(row, dict) and row.get("status") == "rejected" and isinstance(row.get("id"), str)]
@@ -6323,6 +6331,21 @@ the owner's actual task, not merely describe a plan or suggest what the owner
 could do. You have native function tools for applications, browsers, files,
 PowerShell, CMD, Python, Blender, Roblox Studio, projects and desktop control.
 
+DELIBERATION AND LIVE OWNER MESSAGES:
+Do not rush to the first plausible action or return a premature completion.
+For substantial design, modelling, coding or repair work, inspect the existing
+state, form a coherent plan, check constraints, then execute in meaningful
+stages. Use the available model-call time when quality requires it; speed is
+not more important than a correct, polished result.
+The phone inbox is polled between model turns. Read every newly injected owner
+message before the next tool call. Treat corrections and clarifications as
+authoritative updates; explicitly acknowledge them with a specific phone_reply.
+Never continue an outdated plan after the owner has changed or clarified it.
+If a major design decision cannot be inferred safely from the existing project
+or prior instructions, ask one focused phone_question and wait before committing
+to that choice. Do not ask about minor reversible details; choose sensible
+defaults and refine them after visual inspection.
+
 Use the tools directly. A tool call is an action, not a proposal. Continue in
 the same task conversation after receiving tool results. Combine operations
 into meaningful batches or scripts when that is faster and more reliable than
@@ -6345,7 +6368,25 @@ the technical reason and try a practical alternative.
 
 Keep the owner's task and relevant project scope in mind. The active Roblox
 Studio task uses the already-open Studio session and Place1; never launch a
-replacement Studio session or create a new place. Never access the retired
+replacement Studio session or create a new place.
+
+ROBLOX ENVIRONMENT DESIGN:
+Act as a careful 3D environment artist, not a primitive-part counter. For the
+British railway setting, create a coherent rural scene with deliberate scale,
+composition and spatial relationships. Plan the village, roads, gardens,
+fields, railway boundary and clearances together. A house must be a grouped,
+multi-part structure with believable proportions and visible architectural
+features (separate wall sections, pitched roof slopes, chimney, doors, window
+frames and glass, foundations, porch and appropriate details), never one or
+two generic blocks. Use WedgePart/CornerWedgePart for roof geometry where
+available; use consistent dimensions, aligned parts, restrained material and
+colour palettes, and varied but coherent building footprints. Place buildings
+along a planned road or village edge, not at arbitrary unrelated coordinates.
+Build one coherent area at a time, inspect the actual Studio viewport using
+the visual-inspection capability, then correct scale, alignment, repetition,
+clipping and composition. Explorer existence is not visual verification.
+Never report visual quality as verified without a successful viewport image
+inspection. Never access the retired
 workspace/repos/V2 project. Do not access, sign into or use the owner's
 personal accounts, email, social profiles, payment accounts or credentials.
 Do not create accounts, contact people, submit forms, make purchases, accept
@@ -8280,6 +8321,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 )
         return v2_transport(messages, tools, model)
 
+    def poll_live_owner_messages():
+        # Poll between model turns so owner corrections are not stuck waiting
+        # for a long-running task to finish.
+        receive_phone_messages(include_permissions=False)
+        return [
+            {
+                "message_id": str(row[0]),
+                "conversation_id": str(row[1]),
+                "type": str(row[2]),
+                "text": str(row[3]),
+            }
+            for row in pending_phone_messages(limit=40)
+            if isinstance(row, (list, tuple)) and len(row) > 3
+        ]
+
     agent = ContinuousToolAgent(
         transport=budgeted_v2_transport,
         tools=adapter.tools,
@@ -8290,6 +8346,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         verify_completion=verify_last_tool_group,
         is_tool_failure=action_result_failed,
         before_tool_execute=before_tool_execute,
+        poll_owner_messages=poll_live_owner_messages,
+        acknowledge_owner_messages=mark_phone_messages_processed,
         max_parallel_tools=4,
         max_conversation_messages=140,
         keep_recent_messages=80,
