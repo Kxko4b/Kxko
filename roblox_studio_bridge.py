@@ -663,22 +663,37 @@ class RobloxStudioBridge:
             temporary.write_text(json.dumps(evidence), encoding="utf-8")
             temporary.replace(self.evidence_path)
 
-    def has_verified_integration(self, max_age_seconds=86400):
+    def missing_verification_operations(self, max_age_seconds=86400):
+        """Return the exact live-Studio checks still missing for the current place."""
+        required = ("status", "explorer", "create_instance", "playtest")
         try:
             evidence = json.loads(self.evidence_path.read_text(encoding="utf-8"))
             operations = evidence.get("operations", {})
             place_id = evidence.get("place_id")
-            required = {"status", "explorer", "create_instance", "playtest"}
-            if place_id is None or not required.issubset(operations):
-                return False
+            if not isinstance(operations, dict) or place_id is None:
+                return list(required)
             now = time.time()
-            return all(
-                operations[name].get("place_id") == place_id
-                and now - float(operations[name].get("at", 0)) <= max_age_seconds
-                for name in required
-            )
+            missing = []
+            for name in required:
+                item = operations.get(name)
+                if not isinstance(item, dict):
+                    missing.append(name)
+                    continue
+                try:
+                    valid = (
+                        item.get("place_id") == place_id
+                        and 0 <= now - float(item.get("at", 0)) <= max_age_seconds
+                    )
+                except (TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    missing.append(name)
+            return missing
         except (OSError, ValueError, TypeError, AttributeError):
-            return False
+            return list(required)
+
+    def has_verified_integration(self, max_age_seconds=86400):
+        return not self.missing_verification_operations(max_age_seconds)
 
     def close(self):
         if self.server:
