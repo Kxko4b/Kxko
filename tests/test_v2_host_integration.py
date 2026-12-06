@@ -759,6 +759,64 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIsNone(mapping)
 
 
+    def test_recent_approved_permission_is_rechecked_instead_of_cached(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-recheck-task"
+            approval_hash = "approval-recheck-hash"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "UPDATE agent_state SET value=? WHERE key=?",
+                    (
+                        json.dumps({
+                            "task_id": task_id,
+                            "tool_call_id": "browser-open-1",
+                            "action_hash": approval_hash,
+                            "remote_status": "approved",
+                            "last_checked_at": time.time(),
+                            "tool_name": "browser_open",
+                        }),
+                        "v2_approval:" + approval_hash,
+                    ),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko.PHONE, "permission_status", return_value={
+                    "status": "consumed"
+                }) as status_check,
+                patch.object(kxko, "resume_v2_approval_session", return_value=True) as resume,
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                status_check.assert_called_once_with(approval_hash)
+                transport.assert_not_called()
+
+            self.assertTrue(result)
+            resume.assert_called_once()
+            self.assertEqual(
+                resume.call_args.args[1]["status"],
+                "approval_already_consumed",
+            )
+
+
     def test_missing_live_permission_resumes_original_task_without_replaying_action(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"

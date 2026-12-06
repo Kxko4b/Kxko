@@ -7465,8 +7465,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         except (TypeError, ValueError):
             last_checked_at = 0.0
 
+        # Pending requests can be cached briefly. Approved requests cannot:
+        # the owner may approve and Kxko may claim one between scheduler ticks.
+        # Re-check approved states on every resume so consumed approvals cannot
+        # leave the task parked indefinitely.
         status_is_fresh = (
-            remote_status in {"pending", "approved", "unavailable"}
+            remote_status in {"pending", "unavailable"}
             and time.time() - last_checked_at < status_ttl
         )
         remote_request = {}
