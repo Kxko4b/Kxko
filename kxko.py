@@ -6698,20 +6698,7 @@ ROBLOX ENVIRONMENT ART QUALITY:
 When the owner asks for village/environment modelling, treat it as proper
 environment art rather than a quick prop dump. Survey the existing map and
 track alignment, establish scale and safe build footprints, and plan the layout
-before placing geometry. For a three-house brief, build three clearly separated,
-visually distinct houses with coherent yards and paths rather than one dense
-cluster. Each house should be a complete model with a foundation, varied wall
-sections, a shaped roof with ridge/eaves/gables, door and steps, framed windows,
-trim, chimney or other silhouette details, and appropriate exterior materials.
-Aim for roughly 25-60 meaningfully placed parts per house where the design
-needs them; vary proportions and details so the houses do not look copied.
-Place every part at its intended world position; never stack a prop collection
-at the origin. Use up to twelve meaningful scenery batches across a resumed task session for
-staged building and refinement, but never resend an identical batch or create
-endless fence-only snippets. The host rejects tiny fence-only batches, root-name
-as child-group mistakes, and groups whose parts all occupy the same position.
-After each successful stage, inspect the resulting Explorer state and continue
-with a different useful modelling step instead of repeating geometry.
+before placing geometry. For every substantial object (each house, barn, bridge, platform, or fence section), reserve at least five minutes of actual focused modelling work before declaring it complete or moving to the next object. This is a minimum quality budget, not permission to idle: use the time to plan dimensions and placement, build meaningful structural detail in stages, inspect the result, correct defects, and refine materials and proportions. If the current agent turn/time budget expires before five minutes of real work on that object, checkpoint the exact object and resume it in the next cycle; never fake the time with sleep or claim completion early. For a three-house brief, build three clearly separated, visually distinct houses with coherent yards and paths rather than one dense cluster. Each house must be a complete grouped model with a foundation, multiple wall sections, a genuinely pitched roof (two or more aligned slopes plus ridge/eaves/gables), door and steps, framed windows with visible trim/glass, chimney, and deliberate architectural details. Target roughly 35-60 meaningful parts per house where appropriate; do not pad counts with microscopic filler. Before construction, record a footprint, centre, ground height, facing direction and clearances relative to the existing track, roads, buildings and scene boundaries. Compute every part's world position from that object layout; check its bounding box, ground contact, wall/roof alignment, door/window placement, spacing and overlap before writing. Never place a whole object at (0,0,0), stack unrelated parts, or scatter objects at arbitrary coordinates. Build and visually inspect one object at a time; after each stage inspect Explorer and the actual viewport, compare the result against the planned footprint, then correct misplaced, floating, intersecting, mis-scaled or poorly aligned parts before adding more. A fence is a reusable designed asset: first spend the full five-minute minimum creating and checking one complete, attractive fence bay/section with consistent posts, rails, spacing, height and endpoints; only after it passes position and visual checks may you duplicate/clone that finished section and align copies along the planned boundary. Do not regenerate near-identical fence geometry from scratch or copy a flawed section. Use up to twelve meaningful scenery batches across a resumed task session for staged construction/refinement, and never resend an identical batch. The host rejects root-name-as-child-group mistakes and groups whose parts all occupy the same position.
 
 For exterior images, prefer Roblox Creator Store assets whose IDs and usage
 permissions have been checked. Use repeating Texture instances for brick/wood
@@ -6742,11 +6729,7 @@ defaults and refine them after visual inspection.
 Use the tools directly. A tool call is an action, not a proposal. Continue in
 the same task conversation after receiving tool results. Combine operations
 into meaningful batches or scripts when that is faster and more reliable than
-many tiny GUI operations. For Roblox scenery, a successful scenery_batch is a
-complete write for this task run: never issue another scenery_batch merely with
-a renamed group or shifted coordinates. After one succeeds, inspect existing
-scenery and move to a genuinely different task; do not generate endless
-fence-only groups or scatter repeated geometry far from the intended scene.
+many tiny GUI operations. For Roblox scenery, use multiple purposeful scenery_batch stages when needed to finish one object properly: foundation and structure, architectural details, then inspection-driven corrections/refinement. A successful batch is not proof that the object is finished. Do not repeat an identical batch, pad the scene with renamed copies, or scatter geometry. Keep a persistent per-object work log with its start time, planned footprint, completed stages, elapsed focused-work time, inspection findings and remaining corrections. Do not mark the object complete or begin another substantial object until at least 300 seconds of focused modelling work have elapsed for it and visual/position checks pass. If a cycle ends sooner, preserve the object as in-progress and resume it. A completed fence section may be cloned and carefully positioned as a reusable asset after its original has passed inspection.
 Run independent read-only work in parallel when safe;
 keep dependent state changes in the correct order. Do not stop because one
 component is complete if the owner's overall task remains unfinished.
