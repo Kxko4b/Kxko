@@ -7758,7 +7758,12 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                         "event_id": "v2-tool:" + call_id,
                         "task_id": str(task_id),
                         "goal": "",
-                        "reason": "tool_failure" if outcome == "FAILED" else "tool_diagnostics",
+                        "reason": (
+                            "read_only_no_progress_loop"
+                            if isinstance(result_value, dict)
+                            and result_value.get("error_type") == "read_only_no_progress_loop"
+                            else "tool_failure" if outcome == "FAILED" else "tool_diagnostics"
+                        ),
                         "tool": tool_name,
                         "operation": operation,
                         "arguments": safe_arguments[:1400],
