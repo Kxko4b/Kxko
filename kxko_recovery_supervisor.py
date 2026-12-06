@@ -449,7 +449,8 @@ def read_tool_incidents() -> list[dict[str, Any]]:
         if not isinstance(event, dict) or not event.get("event_id"):
             continue
         evidence = {key: event.get(key) for key in (
-            "event_id", "tool", "operation", "arguments", "result", "outcome", "created_at"
+            "event_id", "tool", "operation", "arguments", "result",
+            "diagnostic_context", "outcome", "created_at"
         )}
         try:
             created_at = float(event.get("created_at") or time.time())
