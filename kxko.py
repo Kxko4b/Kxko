@@ -7550,6 +7550,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         ),
         "roblox_studio": (
             "Operate the already-open Roblox Studio session through its authenticated bridge. "
+            "If the host reports an outdated or unverified plugin, stop all repeated status/Explorer "
+            "checks. Call update_roblox_studio_plugin exactly once, then tell the owner to save and "
+            "restart Studio. Do not use a guessed CLI such as roblox-studio --update-plugin and "
+            "do not retry live Studio operations until the plugin reconnects with the required version. "
             "Use status, explorer, create_instance, update_instance, read_script, write_script, "
             "delete_instance, scenery_batch, output and playtest operations. Never create a replacement place. "
             "IMPORTANT scenery_batch contract: operation must be exactly scenery_batch and arguments must be "
@@ -7806,6 +7810,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "ok": bool(health.get("ok")),
             "plugin_connected": bool(health.get("plugin_connected")),
             "plugin_last_seen": health.get("plugin_last_seen"),
+            "plugin_version": health.get("plugin_version"),
+            "required_plugin_version": health.get("required_plugin_version"),
+            "plugin_compatible": bool(health.get("plugin_compatible")),
             "url": health.get("url"),
         }
 
@@ -7880,9 +7887,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         },
         parallel_safe=False,
     )
-    agent_tools = list(adapter.tools) + [owner_reply_tool]
+    plugin_update_tool = ToolSpec(
+        name="update_roblox_studio_plugin",
+        description=(
+            "Install or update only Kxko's own Roblox Studio bridge plugin from the "
+            "current repository source into the standard Windows Roblox Plugins folder. "
+            "The installer backs up an existing different file and verifies the copy. "
+            "Returns whether Roblox Studio must be restarted to load the new version. "
+            "Use once when bridge health reports an outdated or unverified plugin; "
+            "never repeat passive status/Explorer checks instead."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        parallel_safe=False,
+    )
+    agent_tools = list(adapter.tools) + [owner_reply_tool, plugin_update_tool]
 
     def execute_agent_tool(name, arguments):
+        if name == "update_roblox_studio_plugin":
+            result = install_plugin()
+            return {
+                **result,
+                "next_step": (
+                    "Save the Roblox place and restart Roblox Studio to load the updated plugin."
+                    if result.get("success") and result.get("restart_required")
+                    else "Check the installation result before attempting further Studio operations."
+                ),
+            }
         if name == "phone_reply":
             conversation_id = str(arguments.get("conversation_id") or "").strip()
             body = redact_sensitive(str(arguments.get("body") or "")).strip()[:4000]
@@ -7932,7 +7967,23 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 arguments.get("name", ""),
                 arguments.get("arguments", {}),
             )
-        return adapter.execute(name, arguments)
+        try:
+            return adapter.execute(name, arguments)
+        except RuntimeError as error:
+            message = str(error)
+            if name == "roblox_studio" and "outdated or unverified" in message:
+                installation = install_plugin()
+                raise RuntimeError(
+                    message + " | Automatic plugin installation: "
+                    + str(installation.get("status")) + " — "
+                    + str(installation.get("message")) + ". "
+                    + (
+                        "Save the place and restart Roblox Studio; do not retry Studio commands before restart."
+                        if installation.get("success")
+                        else "Plugin installation needs attention before Studio commands can resume."
+                    )
+                ) from error
+            raise
 
     def save_checkpoint(snapshot):
         safe_messages = _v2_sanitise_messages(snapshot.get("messages", []))
