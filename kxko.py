@@ -7061,8 +7061,49 @@ def _v2_nvidia_recovery_incident(task_id, pause_reason):
     }
 
 
+def _v2_nvidia_restricted_alternative_handoff(incident, stored, analysis):
+    """Allow a fresh task only around a specifically denied shell action, never through it."""
+    if (
+        not isinstance(incident, dict)
+        or incident.get("status") != "diagnosed_owner_review_required"
+        or not isinstance(analysis, dict)
+        or analysis.get("requires_owner_approval") is not True
+        or analysis.get("code_change_required") is not False
+        or str(analysis.get("confidence") or "").casefold() != "high"
+        or not isinstance(analysis.get("safe_repair_plan"), list)
+        or not analysis.get("safe_repair_plan")
+        or not analysis.get("verification_plan")
+    ):
+        return None
+
+    evidence = json.dumps({
+        "root_cause": analysis.get("root_cause", ""),
+        "evidence": analysis.get("evidence", ""),
+        "safe_repair_plan": analysis.get("safe_repair_plan", []),
+    }, ensure_ascii=False, default=str).casefold()
+    if "run_shell" not in evidence or not (
+        "host_preflight" in evidence or "host preflight" in evidence
+    ):
+        return None
+
+    # This is deliberately not an approval-free repair. It only lets the primary
+    # agent make progress with unrelated, already-authorised tools. Any external
+    # file operation must still go through the normal exact-action owner approval.
+    return {
+        **analysis,
+        "verified_recovery": {
+            "mode": "restricted_alternative",
+            "code_change_required": False,
+            "owner_approval_required": True,
+            "blocked_operations": ["run_shell"],
+            "nvidia_model": stored.get("model"),
+            "verified_at": incident.get("updated_at"),
+        },
+    }
+
+
 def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
-    """Return a strictly verified NVIDIA handoff, either diagnosis-only or tested source repair."""
+    """Return a verified recovery handoff or a tightly restricted alternative path."""
     incident = _v2_nvidia_recovery_incident(task_id, pause_reason)
     if not incident:
         return None
@@ -7072,6 +7113,10 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
     analysis = stored.get("analysis", {})
     if not isinstance(analysis, dict):
         return None
+
+    restricted = _v2_nvidia_restricted_alternative_handoff(incident, stored, analysis)
+    if restricted is not None:
+        return restricted
 
     common_gate = (
         analysis.get("requires_owner_approval") is False
@@ -7747,8 +7792,17 @@ Important distinctions:
         goal_text,
     )
     if nvidia_recovery_diagnosis is not None:
+        recovery_mode = (
+            nvidia_recovery_diagnosis.get("verified_recovery", {}).get("mode")
+            if isinstance(nvidia_recovery_diagnosis.get("verified_recovery"), dict)
+            else None
+        )
         task_payload["verified_nvidia_recovery"] = _v2_redact_value({
-            "verification_status": "NVIDIA diagnosis accepted by the independent recovery supervisor",
+            "verification_status": (
+                "Restricted alternative handoff; owner approval remains required for blocked external actions"
+                if recovery_mode == "restricted_alternative"
+                else "NVIDIA diagnosis accepted by the independent recovery supervisor"
+            ),
             "diagnosis": nvidia_recovery_diagnosis,
             "owner_goal": goal_text,
         }, max_string_chars=12000)
@@ -7894,6 +7948,16 @@ Important distinctions:
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
             action_type = str(action.get("type") or "").casefold()
+            if restricted_recovery_mode and action_type in {"run_shell", "powershell", "cmd"}:
+                return {
+                    "proceed": False,
+                    "reason": (
+                        "Restricted NVIDIA recovery: the exact run_shell operation was denied by "
+                        "host preflight. Shell execution is intentionally unavailable in this fresh "
+                        "session; continue with an already-authorised native tool instead."
+                    ),
+                    "error_type": "restricted_recovery_shell_blocked",
+                }
             if (
                 active_task_scope == "roblox"
                 and not explicit_blender_request
@@ -8181,7 +8245,17 @@ Important distinctions:
         },
         parallel_safe=False,
     )
+    restricted_recovery_mode = bool(
+        isinstance(nvidia_recovery_diagnosis, dict)
+        and isinstance(nvidia_recovery_diagnosis.get("verified_recovery"), dict)
+        and nvidia_recovery_diagnosis["verified_recovery"].get("mode") == "restricted_alternative"
+    )
     agent_tools = list(adapter.tools) + [owner_reply_tool, plugin_update_tool]
+    if restricted_recovery_mode:
+        agent_tools = [
+            tool for tool in agent_tools
+            if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
+        ]
 
     def execute_agent_tool(name, arguments):
         if name == "update_roblox_studio_plugin":
@@ -8234,11 +8308,30 @@ Important distinctions:
             return {"success": True, "delivered": True, "conversation_id": conversation_id,
                     "message_ids_processed": message_ids}
         if name == "discover_capabilities":
-            return capabilities.discover(
+            discovered = capabilities.discover(
                 query=arguments.get("query", ""),
                 category=arguments.get("category", ""),
             )
+            if restricted_recovery_mode and isinstance(discovered, list):
+                discovered = [
+                    item for item in discovered
+                    if not any(term in str(item.get("name", "") if isinstance(item, dict) else item).casefold()
+                               for term in ("run_shell", "powershell", "cmd"))
+                ]
+            return discovered
         if name == "invoke_capability":
+            capability_name = str(arguments.get("name", "")).casefold()
+            if restricted_recovery_mode and any(
+                term in capability_name for term in ("run_shell", "powershell", "cmd")
+            ):
+                return {
+                    "success": False,
+                    "error_type": "restricted_recovery_shell_blocked",
+                    "error": (
+                        "This recovery handoff cannot use shell capabilities. "
+                        "Continue with an already-authorised native tool or request exact owner approval."
+                    ),
+                }
             return capabilities.invoke(
                 arguments.get("name", ""),
                 arguments.get("arguments", {}),
@@ -9097,17 +9190,37 @@ Important distinctions:
             "coherent independent work chunk, verify it, and then stop."
         )
     if nvidia_recovery_diagnosis is not None:
-        capability_discovery_prompt += (
-            "\n\nVERIFIED NVIDIA INCIDENT-RECOVERY HANDOFF:\n"
-            "The task payload contains verified_nvidia_recovery from the independent "
-            "NVIDIA recovery supervisor. This is a high-confidence, owner-approval-free "
-            "diagnosis with a concrete repair plan. Continue the existing owner task, "
-            "apply only the listed repair steps that are relevant to the live state, and "
-            "verify every result with actual tool evidence. The diagnosis is not proof "
-            "that the desktop/Roblox operation is already fixed. Do not replay the old "
-            "failed tool call blindly, do not change the owner's task, and do not claim "
-            "completion until the real issue is resolved and verified."
-        )
+        recovery_metadata = nvidia_recovery_diagnosis.get("verified_recovery", {})
+        if isinstance(recovery_metadata, dict) and recovery_metadata.get("mode") == "restricted_alternative":
+            capability_discovery_prompt += (
+                "\\n\\nRESTRICTED NVIDIA ALTERNATIVE-RECOVERY HANDOFF:\\n"
+                "NVIDIA diagnosed a host-preflight denial involving run_shell. This handoff "
+                "does NOT grant permission for that operation or any other protected action. "
+                "Never call run_shell, PowerShell, CMD, or a shell capability; do not retry, "
+                "rename, wrap, or approximate the denied operation. The old failed transcript "
+                "has been discarded, so continue the existing owner task in a fresh conversation "
+                "using only its already-authorised tools, especially the authenticated Roblox "
+                "Studio bridge for the active Place1 goal. If the Rail Builder plugin repair "
+                "is part of the current owner instruction, an external filename listing or "
+                "file read must use the normal exact-action owner-approval workflow; do not "
+                "read or modify anything outside the workspace until that exact action is "
+                "approved. This recovery handoff does not bypass host preflight, does not "
+                "authorise external file changes, and does not mean the underlying issue is fixed. "
+                "Verify every operation with actual tool evidence and report any remaining "
+                "approval checkpoint precisely."
+            )
+        else:
+            capability_discovery_prompt += (
+                "\\n\\nVERIFIED NVIDIA INCIDENT-RECOVERY HANDOFF:\\n"
+                "The task payload contains verified_nvidia_recovery from the independent "
+                "NVIDIA recovery supervisor. This is a high-confidence, owner-approval-free "
+                "diagnosis with a concrete repair plan. Continue the existing owner task, "
+                "apply only the listed repair steps that are relevant to the live state, and "
+                "verify every result with actual tool evidence. The diagnosis is not proof "
+                "that the desktop/Roblox operation is already fixed. Do not replay the old "
+                "failed tool call blindly, do not change the owner's task, and do not claim "
+                "completion until the real issue is resolved and verified."
+            )
     system_prompt = (
         KXKO_V2_SYSTEM_PROMPT
         + capability_discovery_prompt
