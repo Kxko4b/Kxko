@@ -331,6 +331,8 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(len(sent["messages"][1]["tool_calls"]), 1)
         self.assertEqual(len([m for m in sent["messages"] if m.get("role") == "tool"]), 1)
         self.assertEqual(result["provider"], "ollama_local")
+        self.assertIsNone(send.call_args.kwargs.get("timeout"))
+        self.assertIsNone(client.local_timeout_seconds)
 
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
