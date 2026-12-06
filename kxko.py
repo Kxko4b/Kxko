@@ -6401,7 +6401,7 @@ trim, chimney or other silhouette details, and appropriate exterior materials.
 Aim for roughly 25-60 meaningfully placed parts per house where the design
 needs them; vary proportions and details so the houses do not look copied.
 Place every part at its intended world position; never stack a prop collection
-at the origin. Use up to eight meaningful scenery batches in a task session for
+at the origin. Use up to twelve meaningful scenery batches across a resumed task session for
 staged building and refinement, but never resend an identical batch or create
 endless fence-only snippets. The host rejects tiny fence-only batches, root-name
 as child-group mistakes, and groups whose parts all occupy the same position.
