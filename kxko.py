@@ -6531,7 +6531,26 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if runtime_task is None:
         runtime_journal.create(goal_text, [], task_id=runtime_task_id)
         runtime_task = runtime_journal.get(runtime_task_id)
-    elif runtime_task.get("status") in {"paused", "failed"}:
+    elif runtime_task.get("status") == "paused":
+        saved = runtime_task.get("checkpoint") or {}
+        session = saved.get("agent_session", {}) if isinstance(saved, dict) else {}
+        pause_reason = str(session.get("reason") or "")
+        if pause_reason in {
+            "repeated_identical_tool_failure",
+            "repeated_identical_invalid_tool_call",
+            "repeated_invalid_tool_call",
+        }:
+            # The independent recovery supervisor owns diagnosis for repeated
+            # failures. Never blindly reactivate the same broken checkpoint.
+            print(
+                "KXKO V2: recovery hold remains active; awaiting NVIDIA diagnosis.",
+                "| task=" + runtime_task_id,
+                "| reason=" + pause_reason,
+            )
+            return True
+        runtime_journal.set_status(runtime_task_id, "active")
+        runtime_task = runtime_journal.get(runtime_task_id)
+    elif runtime_task.get("status") == "failed":
         runtime_journal.set_status(runtime_task_id, "active")
         runtime_task = runtime_journal.get(runtime_task_id)
 
