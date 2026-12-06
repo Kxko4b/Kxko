@@ -7014,6 +7014,22 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 for key in ("operation", "action", "method", "path", "name", "query")
                 if arguments.get(key) not in (None, "")
             ), "")
+            # A successful Output/playtest bridge call can report game diagnostics.
+            # Keep transport success distinct from the health of the tested game.
+            if isinstance(result_value, dict) and tool_name.casefold() == "roblox_studio":
+                try:
+                    diagnostic_errors = int(result_value.get("errors", 0) or 0)
+                except (TypeError, ValueError):
+                    diagnostic_errors = 0
+                if operation.casefold() in {"output", "playtest"} and diagnostic_errors > 0:
+                    outcome = "SUCCESS_WITH_DIAGNOSTICS"
+                    detail = (
+                        "Roblox Studio returned diagnostics containing "
+                        + str(diagnostic_errors) + " error(s); inspect error-severity entries."
+                    )
+                elif operation.casefold() == "playtest" and result_value.get("is_playing") is False:
+                    outcome = "SUCCESS_NOT_PLAYING"
+                    detail = "Roblox Studio responded, but is_playing=false; no active playtest is confirmed."
             safe_arguments = redact_sensitive(json.dumps(arguments, ensure_ascii=False, default=str))[:1400]
             safe_detail = redact_sensitive(json.dumps(detail, ensure_ascii=False, default=str))[:2400]
             # Produce an owner-readable outcome instead of dumping the first
