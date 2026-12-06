@@ -503,6 +503,25 @@ class RobloxGamePriorityTests(unittest.TestCase):
         # itself be interpreted as a cancellation of the saved subtask.
         self.assertFalse(kxko.roblox_plugin_repair_explicitly_paused([]))
 
+    def test_plugin_stopped_showing_is_not_a_cancellation_instruction(self):
+        message = self.owner_message(
+            "The Rail Builder plugin stopped showing after I restarted Roblox Studio."
+        )
+        self.assertFalse(kxko.roblox_plugin_repair_explicitly_paused(message))
+        self.assertTrue(kxko.roblox_plugin_repair_requested(message, []))
+
+    def test_explicit_stop_pause_and_cancel_repair_instructions_are_detected(self):
+        for body in (
+            "Stop the Rail Builder repair for now.",
+            "Please pause the plugin repair.",
+            "Cancel the Rail Builder work and focus on Place1.",
+            "Do not resume the Rail Builder repair.",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(
+                    kxko.roblox_plugin_repair_explicitly_paused(self.owner_message(body))
+                )
+
     def test_explicit_new_owner_instruction_cancels_rail_builder_subtask(self):
         message = self.owner_message(
             "Stop the Rail Builder repair for now and focus on Place1 game development instead."
