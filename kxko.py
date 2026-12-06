@@ -10186,7 +10186,7 @@ def autonomous_cycle(run_deadline=None):
         answer_owner_messages(phone_messages)
         sync_phone_outbox()
         return True
-    if phone_messages and owner_message_requires_action(phone_messages):
+    if owner_task_messages and owner_message_requires_action(owner_task_messages):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
@@ -10818,7 +10818,7 @@ def autonomous_cycle(run_deadline=None):
             'checkpoint': runtime_task['checkpoint'],
         }
         print('RUNTIME TASK CHECKPOINT FOUND:', runtime_task_id, 'step', runtime_task['current_step'], '| status', runtime_task['status'])
-    if phone_messages:
+    if owner_task_messages:
         context["instruction"] = (
             "CURRENT TASK: interpret the newest owner message using recent_phone_conversation. "
             "A clear new instruction replaces the active goal; a correction or context update "
@@ -10878,7 +10878,7 @@ def autonomous_cycle(run_deadline=None):
         and runtime_task.get("status") == "paused"
         and isinstance(runtime_checkpoint, dict)
         and runtime_checkpoint.get("owner_review_hold_reported")
-        and not phone_messages
+        and not owner_task_messages
     ):
         print(
             "KXKO V2: owner-review hold; skipped model session and left the task paused.",
