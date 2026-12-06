@@ -6389,8 +6389,11 @@ state, form a coherent plan, check constraints, then execute in meaningful
 stages. Use the available model-call time when quality requires it; speed is
 not more important than a correct, polished result.
 The phone inbox is polled between model turns. Read every newly injected owner
-message before the next tool call. Treat corrections and clarifications as
-authoritative updates; explicitly acknowledge them with a specific phone_reply.
+message before the next tool call. A dedicated phone_reply tool is available:
+call it FIRST, before any project action, using the exact conversation_id and
+message_id from the injected item and a specific reply in your own words. Inbox
+messages remain pending until phone_reply succeeds; injection alone is not an
+acknowledgement. Treat corrections and clarifications as authoritative updates.
 Never continue an outdated plan after the owner has changed or clarified it.
 If a major design decision cannot be inferred safely from the existing project
 or prior instructions, ask one focused phone_question and wait before committing
