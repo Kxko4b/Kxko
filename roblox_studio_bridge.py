@@ -113,18 +113,34 @@ def validate_scenery_batch_arguments(arguments):
             raise ValueError("Scenery group names must be simple identifiers.")
         if name in seen_groups:
             raise ValueError("Scenery group names must be unique within a batch.")
+        if name.casefold() == "kxko_scenery":
+            raise ValueError("Kxko_Scenery is the fixed root model, not a child scenery group. Use names such as House01 or VillageGreen.")
         seen_groups.add(name)
         parts = group["parts"]
         if not isinstance(parts, list) or not 1 <= len(parts) <= 250:
             raise ValueError("Each scenery group must contain 1 to 250 parts.")
         total_parts += len(parts)
+        fence_like_parts = sum(
+            1 for item in parts
+            if isinstance(item, dict)
+            and any(marker in str(item.get("name", "")).casefold() for marker in ("fence", "post", "rail"))
+        )
+        if len(parts) < 16 and fence_like_parts >= max(3, math.ceil(len(parts) * 0.6)):
+            raise ValueError(
+                "Rejected a tiny fence-only batch. Build a complete coherent fence run or move on to houses, roads and village details; do not emit repeated 8-part fence snippets."
+            )
+        distinct_positions = set()
         for part in parts:
             if not isinstance(part, dict) or set(part) not in (
                 {"name", "properties"}, {"name", "properties", "class_name"},
                 {"name", "properties", "textures"},
                 {"name", "properties", "class_name", "textures"},
+                {"name", "properties", "decals"},
+                {"name", "properties", "class_name", "decals"},
+                {"name", "properties", "textures", "decals"},
+                {"name", "properties", "class_name", "textures", "decals"},
             ):
-                raise ValueError("Each scenery part must contain name, properties and optional class_name/textures.")
+                raise ValueError("Each scenery part must contain name, properties and optional class_name/textures/decals.")
             class_name = part.get("class_name", "Part")
             if class_name not in {"Part", "WedgePart", "CornerWedgePart"}:
                 raise ValueError("Scenery class_name must be Part, WedgePart or CornerWedgePart.")
@@ -146,9 +162,11 @@ def validate_scenery_batch_arguments(arguments):
             material = properties["Material"]
             if not isinstance(material, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", material):
                 raise ValueError("Scenery material must be a Roblox Enum.Material name.")
+            position_values = properties["Position"]
+            distinct_positions.add(tuple(round(float(value), 3) for value in position_values))
             textures = part.get("textures", [])
             if not isinstance(textures, list) or len(textures) > 6:
-                raise ValueError("Each scenery part may define up to six face textures.")
+                raise ValueError("Each scenery part may define up to six repeating face textures.")
             for texture in textures:
                 if not isinstance(texture, dict) or set(texture) - {"face", "texture_id", "studs_per_tile_u", "studs_per_tile_v", "transparency"}:
                     raise ValueError("Invalid scenery texture definition.")
@@ -164,6 +182,23 @@ def validate_scenery_batch_arguments(arguments):
                 transparency = texture.get("transparency", 0)
                 if isinstance(transparency, bool) or not isinstance(transparency, (int, float)) or not 0 <= float(transparency) <= 1:
                     raise ValueError("Texture transparency must be between 0 and 1.")
+            decals = part.get("decals", [])
+            if not isinstance(decals, list) or len(decals) > 6:
+                raise ValueError("Each scenery part may define up to six non-repeating face decals.")
+            seen_decal_faces = set()
+            for decal in decals:
+                if not isinstance(decal, dict) or set(decal) - {"face", "image_id", "transparency"}:
+                    raise ValueError("Invalid scenery decal definition.")
+                face = decal.get("face")
+                if face not in {"Front", "Back", "Top", "Bottom", "Left", "Right"} or face in seen_decal_faces:
+                    raise ValueError("Decal face must be a unique Roblox NormalId on each part.")
+                seen_decal_faces.add(face)
+                image_id = decal.get("image_id")
+                if not isinstance(image_id, str) or not re.fullmatch(r"rbxassetid://[0-9]+", image_id):
+                    raise ValueError("Decal image IDs must use rbxassetid://<numeric asset id>; external URLs are not supported.")
+                transparency = decal.get("transparency", 0)
+                if isinstance(transparency, bool) or not isinstance(transparency, (int, float)) or not math.isfinite(float(transparency)) or not 0 <= float(transparency) <= 1:
+                    raise ValueError("Decal transparency must be between 0 and 1.")
             if class_name == "Part" and properties["Shape"] not in SCENERY_SHAPES:
                 raise ValueError("Scenery shape is not allowlisted.")
             color = properties["Color"]
@@ -187,6 +222,10 @@ def validate_scenery_batch_arguments(arguments):
                 for value in orientation
             ):
                 raise ValueError("Orientation must contain three finite angles between -360 and 360.")
+        if len(parts) >= 3 and len(distinct_positions) == 1:
+            raise ValueError(
+                "All parts in this scenery group occupy the same position. Give each component a real, distinct position; never stack a placeholder village at [0,0,0]."
+            )
     if total_parts > 350:
         raise ValueError("A scenery batch cannot create more than 350 parts.")
     return total_parts
@@ -196,7 +235,7 @@ ALLOWED_PROPERTIES = {
     "Name", "Anchored", "CanCollide", "Transparency", "Material",
     "Size", "Position", "Color", "Orientation", "Shape",
     "CastShadow", "Reflectance", "Value", "Enabled", "Brightness",
-    "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureId", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "Rotation", "LightEmission", "ZIndex", "Visible", "Active", "ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "MaterialVariant", "MeshType",
+    "Range", "MaxActivationDistance", "ActionText", "ObjectText", "TextureId", "Texture", "MeshId", "Scale", "Offset", "Face", "StudsPerTileU", "StudsPerTileV", "Text", "TextColor3", "TextSize", "Font", "BackgroundTransparency", "TextTransparency", "Image", "ImageColor3", "ImageTransparency", "PlaybackSpeed", "Volume", "Looped", "SoundId", "AnimationId", "RollOffMinDistance", "RollOffMaxDistance", "EmitterSize", "RollOffMode", "Rotation", "LightEmission", "ZIndex", "Visible", "Active", "ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "MaterialVariant", "MeshType",
     # Common ScreenGui/GuiObject properties used by the track-builder interface.
     "AnchorPoint", "AutomaticSize", "BackgroundColor3", "BorderColor3", "BorderSizePixel",
     "CanvasPosition", "CanvasSize", "ClipsDescendants", "DisplayOrder", "IgnoreGuiInset",
