@@ -22,6 +22,35 @@ class NvidiaRepairEngineTests(unittest.TestCase):
             ["kxko.py", "tests/test_repair.py"],
         )
 
+    def test_normalizes_unprefixed_unified_diff_paths(self):
+        patch = (
+            "--- kxko.py\n"
+            "+++ kxko.py\n"
+            "@@ -1 +1 @@\n"
+            "-before\n"
+            "+after\n"
+        )
+        normalized = _extract_diff({
+            "text": __import__("json").dumps({"unified_diff": patch})
+        })
+        self.assertIn("diff --git a/kxko.py b/kxko.py", normalized)
+        self.assertIn("--- a/kxko.py", normalized)
+        self.assertIn("+++ b/kxko.py", normalized)
+        self.assertEqual(_changed_paths(normalized), ["kxko.py"])
+
+    def test_rejects_mismatched_unprefixed_paths(self):
+        patch = (
+            "--- kxko.py\n"
+            "+++ tests/test_other.py\n"
+            "@@ -1 +1 @@\n"
+            "-before\n"
+            "+after\n"
+        )
+        with self.assertRaises(RepairRejected):
+            _extract_diff({
+                "text": __import__("json").dumps({"unified_diff": patch})
+            })
+
     def test_allows_a_new_regular_test_file(self):
         diff = (
             "diff --git a/tests/test_new.py b/tests/test_new.py\n"
