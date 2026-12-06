@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 
 import kxko
@@ -97,7 +98,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                     None,
                 )
 
-            with sqlite3.connect(database_path) as con:
+            with closing(sqlite3.connect(database_path)) as con, con:
                 row = con.execute(
                     "SELECT task_id, status, checkpoint_json FROM runtime_tasks"
                 ).fetchone()
@@ -236,7 +237,7 @@ class V2HostIntegrationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
-            with sqlite3.connect(database_path) as con:
+            with closing(sqlite3.connect(database_path)) as con, con:
                 con.execute(
                     "CREATE TABLE project_tasks (id INTEGER PRIMARY KEY, status TEXT NOT NULL)"
                 )
@@ -247,7 +248,7 @@ class V2HostIntegrationTests(unittest.TestCase):
 
             def execute(action, budget=None):
                 if action["type"] == "update_project_task":
-                    with sqlite3.connect(database_path) as con:
+                    with closing(sqlite3.connect(database_path)) as con, con:
                         con.execute(
                             "UPDATE project_tasks SET status=? WHERE id=?",
                             (action["status"], action["task_id"]),
@@ -304,7 +305,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 "kxko-runtime:project-task:2:41",
             ))
             saved = journal.get(expected_id)
-            with sqlite3.connect(database_path) as con:
+            with closing(sqlite3.connect(database_path)) as con, con:
                 task_status = con.execute(
                     "SELECT status FROM project_tasks WHERE id=41"
                 ).fetchone()[0]
@@ -448,7 +449,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 patch.object(kxko, "DB", database_path),
                 patch.object(kxko, "remember"),
             ):
-                with sqlite3.connect(database_path) as con:
+                with closing(sqlite3.connect(database_path)) as con, con:
                     con.execute(
                         "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
                     )
@@ -512,7 +513,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                     tool_call_id="browser-open-call-7",
                 )
 
-            with sqlite3.connect(database_path) as con:
+            with closing(sqlite3.connect(database_path)) as con, con:
                 mapping = con.execute(
                     "SELECT value FROM agent_state WHERE key=?",
                     ("v2_approval:" + expected_hash,),
@@ -565,7 +566,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 }},
             )
             journal.set_status(task_id, "paused", "owner_approval_pending")
-            with sqlite3.connect(database_path) as con:
+            with closing(sqlite3.connect(database_path)) as con, con:
                 con.execute(
                     "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
                 )
