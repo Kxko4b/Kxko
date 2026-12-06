@@ -1347,6 +1347,29 @@ Deno.serve(async (req) => {
 
   const task = typeof body.task === "string" ? body.task : "";
 
+  // Read the dashboard approval window without exposing the service-role key.
+  if (task === "nvidia_repair_authorization_status") {
+    const base = setting("SUPABASE_URL");
+    const serviceKey = setting("SUPABASE_SERVICE_ROLE_KEY");
+    if (!base || !serviceKey) return json(503, { error: "Supabase authorization lookup unavailable" });
+    try {
+      const endpointBase = base.endsWith("/") ? base.slice(0, -1) : base;
+      const response = await fetch(endpointBase + "/rest/v1/kxko_permission_mode?select=allow_until,updated_at&order=updated_at.desc&limit=1", {
+        headers: { apikey: serviceKey, Authorization: "Bearer " + serviceKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!response.ok) return json(502, { error: "Permission mode lookup failed" });
+      const rows = await response.json();
+      const row = Array.isArray(rows) ? rows[0] : null;
+      const until = row && typeof row.allow_until === "string" ? Date.parse(row.allow_until) : 0;
+      const active = Number.isFinite(until) && until > Date.now();
+      return json(200, { success: true, owner_approval_active: active, authorization_mode: active ? "dashboard_approve_everything" : "normal", allow_until: active ? row.allow_until : null, checked_at: new Date().toISOString() });
+    } catch (error) {
+      console.log("[KXKO_AI] nvidia_authorization_lookup_failed", safeDetail(error, serviceKey));
+      return json(502, { error: "Permission mode lookup failed" });
+    }
+  }
+
   // Authenticated telemetry from the local NVIDIA recovery supervisor.
   // The service-role key never leaves this Edge Function.
   if (task === "nvidia_supervisor_status") {
