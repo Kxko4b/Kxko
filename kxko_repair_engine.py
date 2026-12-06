@@ -77,7 +77,7 @@ def _validate_repair_path(raw: str) -> str:
     if normalized not in ALLOWED_ROOT_FILES and not normalized.startswith(ALLOWED_PREFIXES):
         raise RepairRejected(f"Path is outside the repair allowlist: {raw}")
     if normalized.startswith("supabase/migrations/") and not re.fullmatch(
-        r"supabase/migrations/\\d{14}_[a-z0-9_]+\\.sql", normalized
+        r"supabase/migrations/\d{14}_[a-z0-9_]+\.sql", normalized
     ):
         raise RepairRejected("Supabase migration filenames must use a 14-digit timestamp and a lowercase slug.")
     return normalized
@@ -206,21 +206,21 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     sql_files = [p for p in paths if p.startswith("supabase/migrations/") and p.endswith(".sql")]
     for rel in sql_files:
         sql = (worktree / rel).read_text(encoding="utf-8")
-        sql = re.sub(r"(?m)^\\s*--.*$", "", sql)
-        sql = re.sub(r"/\\*.*?\\*/", "", sql, flags=re.S).strip()
+        sql = re.sub(r"(?m)^\s*--.*$", "", sql)
+        sql = re.sub(r"/\*.*?\*/", "", sql, flags=re.S).strip()
         if re.search(
-            r"(?i)\\b(DROP|TRUNCATE|DELETE|UPDATE|INSERT|GRANT|REVOKE|SECURITY\\s+DEFINER|"
-            r"CREATE\\s+(OR\\s+REPLACE\\s+)?(FUNCTION|TRIGGER|EXTENSION|ROLE)|"
-            r"ALTER\\s+ROLE|COPY|EXECUTE)\\b",
+            r"(?i)\b(DROP|TRUNCATE|DELETE|UPDATE|INSERT|GRANT|REVOKE|SECURITY\s+DEFINER|"
+            r"CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER|EXTENSION|ROLE)|"
+            r"ALTER\s+ROLE|COPY|EXECUTE)\b",
             sql,
         ):
             raise RepairRejected("Supabase migration contains a destructive, privileged, or executable SQL operation.")
         statements = [part.strip() for part in sql.split(";") if part.strip()]
         allowed = (
-            r"(?is)^CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+[a-z0-9_.]+\\s*\\(",
-            r"(?is)^ALTER\\s+TABLE\\s+[a-z0-9_.]+\\s+ADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+[a-z0-9_]+\\s+",
-            r"(?is)^CREATE\\s+(UNIQUE\\s+)?INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+[a-z0-9_]+\\s+ON\\s+[a-z0-9_.]+\\s*\\(",
-            r"(?is)^ALTER\\s+TABLE\\s+[a-z0-9_.]+\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY$",
+            r"(?is)^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+[a-z0-9_.]+\s*\(",
+            r"(?is)^ALTER\s+TABLE\s+[a-z0-9_.]+\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+[a-z0-9_]+\s+",
+            r"(?is)^CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-z0-9_]+\s+ON\s+[a-z0-9_.]+\s*\(",
+            r"(?is)^ALTER\s+TABLE\s+[a-z0-9_.]+\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY$",
         )
         for statement in statements:
             if not any(re.match(pattern, statement) for pattern in allowed):
