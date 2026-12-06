@@ -317,7 +317,7 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "database migrations, dependencies, lockfiles, or approval/security boundaries. "
         "Do not provide shell commands. Do not weaken validation to accept malformed input. "
         "If the diagnosis is uncertain or the correct fix cannot be established, return "
-        "{\\"unified_diff\\":\\"\\"}. Otherwise return ONLY JSON with one key "
+        '{"unified_diff":""}. Otherwise return ONLY JSON with one key '
         "unified_diff containing a standard git diff. Keep changes minimal and include "
         "or update regression tests where practical.\n\n"
         "DIAGNOSIS:\n" + json.dumps(diagnosis.get("analysis", {}), ensure_ascii=False) +
