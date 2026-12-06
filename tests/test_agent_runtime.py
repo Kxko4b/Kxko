@@ -979,6 +979,37 @@ class ContinuousAgentTests(unittest.TestCase):
             for message in result.messages
         ))
 
+    def test_live_rail_builder_visibility_update_is_promoted_to_priority(self):
+        requests = []
+        owner_message = {
+            "message_id": "rail-builder-missing",
+            "conversation_id": "chat-1",
+            "type": "message",
+            "text": "I restarted Roblox Studio, but the Rail Builder plugin isn't shwoing anymore.",
+        }
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            return {"message": {"role": "assistant", "content": "I will investigate Rail Builder visibility."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            poll_owner_messages=lambda: [owner_message],
+        )
+        result = agent.run(system_prompt="s", task="Continue the active Roblox task.")
+
+        self.assertEqual(result.status, "completed")
+        injected = next(
+            message for message in requests[0]
+            if message.get("role") == "user" and "rail-builder-missing" in message.get("content", "")
+        )
+        payload = json.loads(injected["content"])
+        self.assertIn("PRIORITY", payload["instruction"])
+        self.assertIn("Pause Place1 modelling", payload["instruction"])
+        self.assertIn("not KxkoBridge", payload["instruction"])
+
     def test_live_owner_message_poll_deduplicates_already_injected_ids(self):
         calls = []
         def transport(messages, tools, model):
