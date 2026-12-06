@@ -6642,9 +6642,13 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "invoke_capability": {"name", "arguments"},
     })
     if context.get("_approval_wait_sidecar"):
-        # A helper task may work on the project, but it must not complete or
-        # replace the owner's goal while that goal's exact action is pending.
-        tool_fields.pop("complete_goal", None)
+        # A helper task may work on the project, but it cannot rewrite the
+        # owner's goal/project plan or perform destructive Roblox deletions.
+        for protected_tool in (
+            "complete_goal", "update_goal", "create_goal", "register_project",
+            "create_project_plan", "update_project_task",
+        ):
+            tool_fields.pop(protected_tool, None)
     descriptions = {
         "run_shell": (
             "Execute a PowerShell, CMD or Python command as the signed-in Windows user. "
@@ -6711,6 +6715,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
             validate_action(action)
+            if (
+                context.get("_approval_wait_sidecar")
+                and action.get("type") == "roblox_studio"
+                and action.get("operation") == "delete_instance"
+            ):
+                return {
+                    "proceed": False,
+                    "reason": "Approval-wait helper tasks cannot delete existing Roblox instances.",
+                    "error_type": "approval_wait_mode",
+                }
             if isinstance(action.get("path"), str):
                 reject_retired_v2_path(action["path"])
             if action.get("type") == "run_shell":
