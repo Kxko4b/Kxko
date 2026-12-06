@@ -160,6 +160,11 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     source_files = [p for p in paths if not p.startswith("tests/") and Path(p).suffix in {".py", ".ts", ".js"}]
     if source_files and not test_files:
         raise RepairRejected("Code changes must include at least one focused regression test.")
+    for suffix, label in ((".py", "Python"), (".ts", "TypeScript"), (".js", "JavaScript")):
+        changed_sources = [p for p in source_files if p.endswith(suffix)]
+        matching_tests = [p for p in test_files if p.endswith(suffix)]
+        if changed_sources and not matching_tests:
+            raise RepairRejected(f"{label} changes require a focused {label} regression test.")
     for rel in paths:
         target = (worktree / rel).resolve()
         if worktree.resolve() not in target.parents:
