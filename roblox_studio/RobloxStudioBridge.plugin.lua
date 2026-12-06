@@ -83,6 +83,7 @@ help.TextYAlignment = Enum.TextYAlignment.Top
 help.Parent = root
 
 local BASE_URL = "http://127.0.0.1:8765"
+local PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
 local EXPECTED_PLACE_ID = 109680537693500
 local connected = false
 local outputBuffer = {}
@@ -105,6 +106,7 @@ local function request(method, path, token, body)
         Method = method,
         Headers = {
             ["X-Kxko-Token"] = token,
+            ["X-Kxko-Plugin-Version"] = PLUGIN_PROTOCOL_VERSION,
             ["Content-Type"] = "application/json",
         },
     }
@@ -698,7 +700,7 @@ local function connectWithToken(token)
     end
 
     connected = true
-    statusLabel.Text = "Authenticated · waiting for Kxko commands"
+    statusLabel.Text = "Authenticated · plugin " .. PLUGIN_PROTOCOL_VERSION
     statusLabel.TextColor3 = Color3.fromRGB(130, 220, 150)
     if not pollRunning then
         pollRunning = true
