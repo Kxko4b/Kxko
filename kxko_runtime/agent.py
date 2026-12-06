@@ -160,7 +160,11 @@ class ContinuousToolAgent:
     def _canonical_roblox_arguments(arguments: Any, operation: str | None = None) -> dict[str, Any]:
         """Collapse common wrapper/alias variations before deduplication and resume checks."""
         payload = dict(arguments) if isinstance(arguments, Mapping) else {}
-        detected_operation = operation
+        # The operation selected in the top-level native tool call is authoritative.
+        # Older model responses sometimes repeat an unrelated operation inside the
+        # nested arguments object (for example scenery_batch + complete_status).
+        # Never let that inner value silently replace the real operation.
+        detected_operation = str(operation or payload.get("operation") or "") or None
         for _ in range(3):
             nested = payload.get("arguments")
             if isinstance(nested, str):
@@ -171,11 +175,13 @@ class ContinuousToolAgent:
                 if isinstance(decoded_nested, Mapping):
                     nested = decoded_nested
             if isinstance(nested, Mapping):
-                detected_operation = str(payload.get("operation") or detected_operation or "") or None
+                if detected_operation is None:
+                    detected_operation = str(payload.get("operation") or "") or None
                 payload = dict(nested)
                 continue
-            if payload.get("operation"):
-                detected_operation = str(payload.pop("operation"))
+            if detected_operation is None and payload.get("operation"):
+                detected_operation = str(payload.get("operation"))
+            payload.pop("operation", None)
             break
         if detected_operation == "status":
             return {"operation": "status"}
@@ -1624,11 +1630,15 @@ def tool_specs_from_action_fields(
                 properties[field] = {
                     "type": "object",
                     "description": (
-                        "Operation-specific JSON arguments. For scenery_batch, use "
-                        "exactly {name: 'Kxko_Scenery', parent_path: 'game.Workspace', "
-                        "groups: [...]}. Each group has a simple name and a parts array. "
-                        "Do not put the descriptive scenery name in the root name or "
-                        "use game.Workspace.Kxko_Scenery as parent_path."
+                        "Arguments for the selected top-level operation only; NEVER include "
+                        "another 'operation' key inside this object. status and playtest take "
+                        "an empty object {}. explorer takes {root_path: 'game.ServerScriptService', "
+                        "max_depth: 4}. read_script takes {path: 'game.ServerScriptService.ScriptName'} "
+                        "and ONLY path; root_path/max_depth belong to explorer. create_instance "
+                        "takes {class_name, name, parent_path, properties}. scenery_batch takes "
+                        "exactly {name: 'Kxko_Scenery', parent_path: 'game.Workspace', groups: [...]}. "
+                        "Each group has a name and parts array. Never mix arguments from different "
+                        "operations or place a status alias such as complete_status in this object."
                     ),
                 }
             elif field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
