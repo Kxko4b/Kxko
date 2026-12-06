@@ -2,8 +2,8 @@ name: Build Kxko Control EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'architecture/**', 'feat/**']
-    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
+    branches: [main, 'architecture/**', 'feat/**', 'fix/**']
+    paths: ['kxko.py', 'kxko_runtime/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check runtime
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - name: Install test dependencies
         run: python -m pip install playwright pillow
       - uses: denoland/setup-deno@v2
@@ -25,6 +25,8 @@ jobs:
         run: deno check supabase/functions/kxko-agent-v2/index.ts
       - name: Type-check active AI assist Edge Function
         run: deno check supabase/functions/kxko-ai-assist/index.ts
+      - name: Type-check authenticated phone bridge Edge Function
+        run: deno check supabase/functions/kxko-phone-bridge/index.ts
       - name: Test AI gateway context compaction
         run: python -m unittest discover -s tests -p 'test_ai_gateway_compaction.py' -v
       - name: Test Roblox action pipeline
