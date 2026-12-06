@@ -11,6 +11,10 @@ STATE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 CMD = STATE / "desktop_command.json"
 STATUS = STATE / "desktop_status.json"
 LOG = STATE / "kxko_console.log"
+MAX_VISIBLE_CYCLES = 30
+INITIAL_TAIL_BYTES = 4 * 1024 * 1024
+INITIAL_FALLBACK_BYTES = 300_000
+CYCLE_MARKER = "KXKO CYCLE BRIEF"
 
 BG = "#101318"
 PANEL = "#191e26"
@@ -50,6 +54,7 @@ class App:
         self._configure_styles()
         self._build()
         self.refresh()
+        self.load_initial_output()
         self.tail()
 
     def _configure_styles(self):
@@ -318,7 +323,29 @@ class App:
         os.replace(tmp, CMD)
         self.connection.config(text="●  COMMAND SENT", bg="#142b4d", fg=ORANGE_HOVER)
 
+    def _output_is_at_bottom(self):
+        try:
+            return self.out.yview()[1] >= 0.999
+        except tk.TclError:
+            return True
+
+    def _trim_output_cycles(self):
+        # Keep exactly the newest 30 cycle sections in the UI. The source log
+        # remains untouched so diagnostics and explicit copy commands retain
+        # their full history.
+        starts = []
+        cursor = "1.0"
+        while True:
+            found = self.out.search(CYCLE_MARKER, cursor, stopindex="end")
+            if not found:
+                break
+            starts.append(found)
+            cursor = f"{found}+{len(CYCLE_MARKER)}c"
+        if len(starts) > MAX_VISIBLE_CYCLES:
+            self.out.delete("1.0", starts[-MAX_VISIBLE_CYCLES])
+
     def _append_output(self, text):
+        follow_tail = self._output_is_at_bottom()
         start = self.out.index("end-1c")
         self.out.insert("end", text)
         end = self.out.index("end-1c")
@@ -328,10 +355,50 @@ class App:
         )
         if tag:
             self.out.tag_add(tag, start, end)
-        self.out.see("end")
+        self._trim_output_cycles()
+        # Never steal the viewport while the owner is reading or copying an
+        # earlier section. Following resumes naturally once they scroll down.
+        if follow_tail:
+            self.out.see("end")
+
+    def load_initial_output(self):
+        """Load a bounded recent tail instead of replaying the entire log."""
+        try:
+            if not LOG.exists():
+                self.offset = 0
+                return
+            size = LOG.stat().st_size
+            read_from = max(0, size - INITIAL_TAIL_BYTES)
+            with LOG.open("rb") as file:
+                file.seek(read_from)
+                raw = file.read().decode("utf-8", "replace")
+            marker_positions = []
+            cursor = 0
+            while True:
+                pos = raw.find(CYCLE_MARKER, cursor)
+                if pos < 0:
+                    break
+                marker_positions.append(pos)
+                cursor = pos + len(CYCLE_MARKER)
+            if len(marker_positions) >= MAX_VISIBLE_CYCLES:
+                raw = raw[marker_positions[-MAX_VISIBLE_CYCLES]:]
+            elif len(raw) > INITIAL_FALLBACK_BYTES:
+                raw = raw[-INITIAL_FALLBACK_BYTES:]
+            self.offset = size
+            if raw:
+                self._append_output(raw)
+                self.out.see("end")
+        except OSError:
+            self.offset = 0
 
     def clear_output(self):
+        # Clear the visible history and advance the reader to the current EOF,
+        # so old log bytes do not reappear on the next polling tick.
         self.out.delete("1.0", "end")
+        try:
+            self.offset = LOG.stat().st_size if LOG.exists() else 0
+        except OSError:
+            self.offset = 0
 
     def copy_output(self):
         self.root.clipboard_clear()
