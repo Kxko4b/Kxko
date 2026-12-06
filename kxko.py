@@ -7111,6 +7111,89 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if isinstance(saved_session, dict) and isinstance(saved_session.get("messages"), list)
         else None
     )
+
+    # A stable owner-goal task ID deliberately resumes the same transcript.
+    # However, the task payload built above contains the latest owner messages;
+    # without explicitly appending unseen messages, agent.run() ignores task_text
+    # whenever resume_messages is supplied and keeps following stale instructions.
+    if resume_messages:
+        seen_owner_message_ids = set()
+        seen_phone_user_entries = set()
+        for saved_message in resume_messages:
+            if not isinstance(saved_message, dict) or saved_message.get("role") != "user":
+                continue
+            try:
+                saved_payload = json.loads(str(saved_message.get("content") or ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(saved_payload, dict):
+                continue
+            for owner_message in saved_payload.get("owner_messages", []):
+                if isinstance(owner_message, dict) and owner_message.get("message_id"):
+                    seen_owner_message_ids.add(str(owner_message["message_id"]))
+            saved_context = saved_payload.get("current_context", {})
+            if isinstance(saved_context, dict):
+                for entry in saved_context.get("recent_phone_conversation", []):
+                    if isinstance(entry, dict) and str(entry.get("speaker", "")).casefold() == "user":
+                        seen_phone_user_entries.add((
+                            str(entry.get("time", "")),
+                            str(entry.get("text", "")),
+                        ))
+
+        unseen_owner_rows = [
+            row for row in (owner_task_messages or [])
+            if isinstance(row, (list, tuple))
+            and len(row) > 3
+            and str(row[0]) not in seen_owner_message_ids
+        ]
+        unseen_phone_entries = [
+            entry for entry in context.get("recent_phone_conversation", [])
+            if isinstance(entry, dict)
+            and str(entry.get("speaker", "")).casefold() == "user"
+            and (
+                str(entry.get("time", "")),
+                str(entry.get("text", "")),
+            ) not in seen_phone_user_entries
+        ]
+        if unseen_owner_rows or unseen_phone_entries:
+            update_payload = json.loads(task_text)
+            update_payload["owner_messages"] = [
+                {
+                    "message_id": str(row[0])[:100],
+                    "conversation_id": str(row[1])[:100],
+                    "type": str(row[2])[:40],
+                    "text": redact_sensitive(str(row[3]))[:3000],
+                }
+                for row in unseen_owner_rows
+            ]
+            if unseen_owner_rows:
+                update_payload["owner_instruction"] = redact_sensitive(
+                    str(unseen_owner_rows[-1][3])
+                )[:4000]
+            elif unseen_phone_entries:
+                update_payload["owner_instruction"] = redact_sensitive(
+                    str(unseen_phone_entries[-1].get("text", ""))
+                )[:4000]
+            update_context = update_payload.get("current_context")
+            if isinstance(update_context, dict):
+                update_context["recent_phone_conversation"] = [
+                    {
+                        "speaker": str(entry.get("speaker", ""))[:30],
+                        "time": str(entry.get("time", ""))[:60],
+                        "text": redact_sensitive(str(entry.get("text", "")))[:1000],
+                    }
+                    for entry in unseen_phone_entries[-8:]
+                ]
+            resume_messages.append({
+                "role": "user",
+                "content": json.dumps(update_payload, ensure_ascii=False, default=str),
+            })
+            print(
+                "KXKO V2: appended new owner instruction to resumed conversation",
+                "| owner_messages=" + str(len(unseen_owner_rows)),
+                "| phone_updates=" + str(len(unseen_phone_entries)),
+            )
+
     pinned_model = saved_session.get("model") if isinstance(saved_session, dict) else None
     saved_profile = saved_session.get("profile") if isinstance(saved_session, dict) else None
     if isinstance(pinned_model, str) and pinned_model.casefold().startswith("nvidia/"):
