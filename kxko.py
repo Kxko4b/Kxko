@@ -8075,6 +8075,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
 
         return {"verified": True, "reason": "Tool results and the durable owner/project task state are verified."}
 
+    resource_guard_state = {"waiting": False, "healthy_samples": 0}
+
     def resource_check():
         snapshot = ResourceSnapshot.capture()
         plan = ResourcePolicy(
@@ -8088,43 +8090,51 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
 
         if critically_low_resources(snapshot):
+            if resource_guard_state["waiting"]:
+                message = "KXKO RESOURCE GUARD: still waiting for memory recovery."
+            else:
+                message = "KXKO RESOURCE GUARD: pausing tool/model activity until Windows memory recovers."
             print(
-                "KXKO RESOURCE GUARD: pausing tool/model activity until Windows memory recovers.",
+                message,
                 "| memory=" + str(snapshot.memory_percent) + "%",
                 "| available_mb=" + str(snapshot.available_memory_mb),
             )
-            # Keep the same continuous model conversation alive. Do not return
-            # to the outer 1-second scheduler and repeatedly reload the same
-            # checkpoint while the machine is still under pressure.
-            healthy_samples = 0
-            while not STOP_EVENT.is_set():
-                time.sleep(15)
-                snapshot = ResourceSnapshot.capture()
-                if critically_low_resources(snapshot):
-                    healthy_samples = 0
-                    print(
-                        "KXKO RESOURCE GUARD: still waiting for memory recovery.",
-                        "| memory=" + str(snapshot.memory_percent) + "%",
-                        "| available_mb=" + str(snapshot.available_memory_mb),
-                    )
-                    continue
-                healthy_samples += 1
-                if healthy_samples >= 2:
-                    print(
-                        "KXKO RESOURCE GUARD: resources recovered; continuing the same task session.",
-                        "| memory=" + str(snapshot.memory_percent) + "%",
-                        "| available_mb=" + str(snapshot.available_memory_mb),
-                    )
-                    plan = ResourcePolicy(
-                        max_parallel_tasks=4,
-                        memory_reserve_mb=1800,
-                    ).plan(snapshot)
-                    break
-            if STOP_EVENT.is_set():
+            resource_guard_state["waiting"] = True
+            resource_guard_state["healthy_samples"] = 0
+            return {
+                "allow_work": False,
+                "wait_for_recovery": True,
+                "reason": "critical_windows_memory_pressure",
+                "cpu_percent": snapshot.cpu_percent,
+                "memory_percent": snapshot.memory_percent,
+                "available_memory_mb": snapshot.available_memory_mb,
+            }
+
+        if resource_guard_state["waiting"]:
+            resource_guard_state["healthy_samples"] += 1
+            if resource_guard_state["healthy_samples"] < 2:
+                print(
+                    "KXKO RESOURCE GUARD: confirming memory recovery.",
+                    "| sample=" + str(resource_guard_state["healthy_samples"]) + "/2",
+                    "| memory=" + str(snapshot.memory_percent) + "%",
+                    "| available_mb=" + str(snapshot.available_memory_mb),
+                )
                 return {
                     "allow_work": False,
-                    "reason": "owner_stop_requested_while_waiting_for_resource_recovery",
+                    "wait_for_recovery": True,
+                    "reason": "confirming_windows_memory_recovery",
+                    "cpu_percent": snapshot.cpu_percent,
+                    "memory_percent": snapshot.memory_percent,
+                    "available_memory_mb": snapshot.available_memory_mb,
                 }
+
+            print(
+                "KXKO RESOURCE GUARD: resources recovered; continuing the same task session.",
+                "| memory=" + str(snapshot.memory_percent) + "%",
+                "| available_mb=" + str(snapshot.available_memory_mb),
+            )
+            resource_guard_state["waiting"] = False
+            resource_guard_state["healthy_samples"] = 0
 
         return {
             "allow_work": True,
