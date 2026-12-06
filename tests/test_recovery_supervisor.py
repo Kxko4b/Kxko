@@ -1,0 +1,68 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import kxko_recovery_supervisor as supervisor
+
+
+class RecoverySupervisorTests(unittest.TestCase):
+    def test_only_repeated_failure_pauses_become_incidents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "runtime.sqlite3"
+            with sqlite3.connect(database) as con:
+                con.execute("""
+                    CREATE TABLE runtime_tasks (
+                        task_id TEXT, goal TEXT, status TEXT,
+                        checkpoint_json TEXT, updated_at REAL
+                    )
+                """)
+                for task_id, reason in (
+                    ("repeat", "repeated_identical_tool_failure"),
+                    ("approval", "owner_approval_pending"),
+                    ("limit", "emergency_model_turn_limit"),
+                ):
+                    checkpoint = {"agent_session": {
+                        "reason": reason, "turns": 9, "tool_calls": 8,
+                        "messages": [{"role": "tool", "content": "failed"}],
+                    }}
+                    con.execute(
+                        "INSERT INTO runtime_tasks VALUES(?,?,?,?,?)",
+                        (task_id, "test goal", "paused", json.dumps(checkpoint), 10.0),
+                    )
+            with patch.object(supervisor, "RUNTIME_DB", database):
+                incidents = supervisor.read_paused_tasks()
+            self.assertEqual([item["task_id"] for item in incidents], ["repeat"])
+
+    def test_incident_fingerprint_is_recorded_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "incidents.sqlite3"
+            item = {"task_id": "task-1", "reason": "repeated_identical_tool_failure"}
+            with patch.object(supervisor, "INCIDENT_DB", database):
+                supervisor.init_incidents()
+                self.assertFalse(supervisor.already_recorded("fingerprint"))
+                supervisor.record_incident(
+                    item, "fingerprint", "diagnosed_owner_review_required",
+                    {"provider": "nvidia", "analysis": {"root_cause": "test"}},
+                )
+                self.assertTrue(supervisor.already_recorded("fingerprint"))
+                with sqlite3.connect(database) as con:
+                    row = con.execute(
+                        "SELECT task_id,status,diagnosis_json FROM incidents"
+                    ).fetchone()
+            self.assertEqual(row[0], "task-1")
+            self.assertEqual(row[1], "diagnosed_owner_review_required")
+            self.assertEqual(json.loads(row[2])["provider"], "nvidia")
+
+    def test_redaction_removes_common_credentials(self):
+        text = "Authorization: Bearer abcdef123456 api_key=sk-abcdefghijklmnop"
+        result = supervisor.redact(text)
+        self.assertNotIn("abcdef123456", result)
+        self.assertNotIn("sk-abcdefghijklmnop", result)
+        self.assertIn("[REDACTED]", result)
+
+
+if __name__ == "__main__":
+    unittest.main()
