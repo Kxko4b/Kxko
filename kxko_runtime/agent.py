@@ -701,14 +701,13 @@ class ContinuousToolAgent:
             tool_calls=tool_calls, status="active", reason="new_owner_message_received",
         )
         ids = [row["message_id"] for row in fresh]
-        if self.acknowledge_owner_messages is not None:
-            try:
-                self.acknowledge_owner_messages(ids)
-            except Exception as error:
-                print("KXKO OWNER MESSAGE ACK FAILED:", type(error).__name__, str(error)[:300])
+        # Injection is not acknowledgement. Keep the inbox rows pending until
+        # the normal owner-reply path has actually generated and queued a reply.
+        # Otherwise a long-running task can consume a message without answering.
         print(
             "KXKO V2 LIVE OWNER MESSAGE:",
             "injected=" + str(len(fresh)),
+            "| awaiting_reply=" + str(len(ids)),
             "| ids=" + ",".join(ids[:5]),
         )
         return messages
