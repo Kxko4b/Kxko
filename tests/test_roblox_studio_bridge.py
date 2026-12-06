@@ -202,8 +202,12 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         invalid_parent = dict(arguments, parent_path="game.ServerScriptService")
         with self.assertRaisesRegex(ValueError, "restricted to the Kxko_Scenery model"):
             validate_scenery_batch_arguments(invalid_parent)
+        neon_material = json.loads(json.dumps(arguments))
+        neon_material["groups"][0]["parts"][0]["properties"]["Material"] = "Neon"
+        self.assertGreater(validate_scenery_batch_arguments(neon_material), 0)
+
         invalid_material = json.loads(json.dumps(arguments))
-        invalid_material["groups"][0]["parts"][0]["properties"]["Material"] = "Neon"
+        invalid_material["groups"][0]["parts"][0]["properties"]["Material"] = "ForceField"
         with self.assertRaisesRegex(ValueError, "material is not allowlisted"):
             validate_scenery_batch_arguments(invalid_material)
 
