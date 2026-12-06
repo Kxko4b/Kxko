@@ -7231,7 +7231,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 )
                 return True
 
-        summary = "the requested operation" 
+        summary = "the requested operation"
         if approval_hash:
             for message in reversed(saved_session.get("messages", [])):
                 if not isinstance(message, dict) or message.get("role") != "tool":
@@ -7266,7 +7266,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "KXKO V2: original task parked for owner approval; starting a separate "
             "independent-work checkpoint.",
             "| wait_task=" + wait_task_id,
-            "| approval_request_linked=" + str(mapping_exists).lower(),
+            "| approval_mapping_exists=" + str(mapping_exists).lower(),
         )
         try:
             run_kxko_v2_session(
