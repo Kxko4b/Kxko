@@ -184,7 +184,7 @@ class CapabilityRegistry:
         def normalise_category(value: str) -> str:
             # Model tool requests often use schema identifiers (roblox_studio)
             # while capabilities are registered with display labels (Roblox Studio).
-            return re.sub(r"\\s+", " ", value.replace("_", " ").replace("-", " ").strip().casefold())
+            return re.sub(r"\s+", " ", value.replace("_", " ").replace("-", " ").strip().casefold())
 
         query_key = query.strip().casefold()
         category_key = normalise_category(category)
