@@ -963,6 +963,29 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(first["saved"])
         self.assertTrue(second["duplicate_suppressed"])
 
+    def test_only_one_successful_scenery_batch_runs_per_task(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
+            execute_tool=lambda name, args: executed.append(dict(args)) or {
+                "success": True, "created_groups": 1, "created_parts": 8
+            },
+        )
+        first = agent._execute_one({
+            "id": "s1", "name": "roblox_studio",
+            "arguments": {"operation": "scenery_batch", "groups": [{"name": "VillageDetails1"}]},
+        })[1]
+        second = agent._execute_one({
+            "id": "s2", "name": "roblox_studio",
+            "arguments": {"operation": "scenery_batch", "groups": [{"name": "VillageDetails999"}]},
+        })[1]
+        self.assertEqual(len(executed), 1)
+        self.assertTrue(first["success"])
+        self.assertTrue(second["duplicate_suppressed"])
+        self.assertTrue(second["scenery_batch_blocked"])
+        self.assertIn("Do not try another scenery_batch", second["note"])
+
     def test_duplicate_roblox_observation_is_cached_and_invalidated_after_edit(self):
         executed = []
         def execute(name, args):
