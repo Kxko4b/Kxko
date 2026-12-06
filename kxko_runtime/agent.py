@@ -98,6 +98,9 @@ class ContinuousToolAgent:
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
+        # Suppress duplicate diary writes and cache identical read-only Roblox
+        # observations within a run. Invalidate Roblox observations after edits.
+        self._idempotent_results: dict[str, Any] = {}
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
@@ -380,17 +383,41 @@ class ContinuousToolAgent:
 
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         spec = self.tool_specs.get(call["name"])
+        cache_key = None
+        name = call["name"]
+        arguments = call["arguments"]
+        cacheable = name == "diary" or (
+            name == "roblox_studio"
+            and isinstance(arguments, Mapping)
+            and arguments.get("operation") in {"status", "explorer", "read_script", "output"}
+        )
+        if cacheable:
+            cache_key = self._failure_signature(name, arguments, "idempotent-result")
+            if cache_key in self._idempotent_results:
+                cached = self._idempotent_results[cache_key]
+                if isinstance(cached, Mapping):
+                    cached = dict(cached)
+                    cached["duplicate_suppressed"] = True
+                    cached["note"] = (
+                        "This identical read-only observation or diary entry was already handled "
+                        "in this agent run; do not repeat it. Continue with a new development action."
+                    )
+                else:
+                    cached = {"success": True, "duplicate_suppressed": True,
+                              "note": "Duplicate diary write suppressed; continue with a new action."}
+                return call, cached
+
         if spec is None:
             result = {
                 "success": False,
-                "error": "Unknown tool: " + call["name"],
+                "error": "Unknown tool: " + name,
                 "error_type": "unknown_tool",
             }
         else:
             try:
                 if self.before_tool_execute is not None:
                     self.before_tool_execute(call)
-                result = self.execute_tool(call["name"], call["arguments"])
+                result = self.execute_tool(name, arguments)
             except Exception as error:
                 result = {
                     "success": False,
@@ -402,6 +429,19 @@ class ContinuousToolAgent:
             failed = bool(self.is_tool_failure(result))
         except Exception:
             failed = self._is_failure(result)
+        if not failed and isinstance(result, Mapping) and result.get("success") is True:
+            if cache_key is not None:
+                self._idempotent_results[cache_key] = dict(result)
+            if name == "roblox_studio" and isinstance(arguments, Mapping) and arguments.get("operation") in {
+                "create_instance", "scenery_batch", "update_instance", "delete_instance", "write_script"
+            }:
+                self._idempotent_results = {
+                    key: value for key, value in self._idempotent_results.items()
+                    if key not in {
+                        self._failure_signature("roblox_studio", {"operation": op}, "idempotent-result")
+                        for op in ("status", "explorer", "read_script", "output")
+                    }
+                }
         if failed:
             signature_arguments = call["arguments"]
             if (
