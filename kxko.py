@@ -6257,7 +6257,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return path.read_text(encoding="utf-8")
 
     if kind == "list_external_files":
-        path = safe_path(action["path"], approved_path)
+        # Read-only directory enumeration may target any path accessible to
+        # the signed-in account. Resolve the exact canonical target and pass it
+        # as the narrowly scoped safe_path approval; no write/read permission
+        # is granted by this exception.
+        listing_target = external_path_target(action)
+        path = safe_path(
+            action["path"],
+            str(listing_target) if listing_target is not None else approved_path,
+        )
         if not path.exists():
             return json.dumps({
                 "success": True, "status": "not_found",
@@ -8559,7 +8567,11 @@ Important distinctions:
                     shell_cwd = Path(os.path.expandvars(action["cwd"])).resolve()
                 reject_retired_v2_path(str(shell_cwd))
 
-            if action.get("type") in {"read_file", "write_file", "edit_file", "list_external_files"}:
+            # Directory discovery is strictly read-only. It must not be routed
+            # through the external-file mutation/read approval queue: missing or
+            # inaccessible paths are ordinary discovery outcomes handled by the
+            # listing executor. Actual file reads and all mutations retain approval.
+            if action.get("type") in {"read_file", "write_file", "edit_file"}:
                 external_target = external_path_target(action)
                 if external_target is not None:
                     if context.get("_approval_wait_sidecar"):
