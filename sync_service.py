@@ -847,8 +847,8 @@ def stop_managed_process(process: subprocess.Popen | None, label: str) -> None:
 
 
 def should_reload_recovery_supervisor_after_sync(updated: bool, paused: bool) -> bool:
-    """Reload changed supervisor code after every pull without controlling agent pause state."""
-    return bool(updated)
+    """Reload supervisor code after pulls without unpausing/restarting the owner agent."""
+    return bool(updated and paused)
 
 
 def recovery_supervisor_is_stale(
@@ -1098,14 +1098,14 @@ def main() -> int:
                 if args.manage_agent:
                     ensure_recovery_supervisor()
                     if should_reload_recovery_supervisor_after_sync(updated, paused):
-                        # The supervisor must load the freshly pulled repair code
-                        # whether the primary agent is active or paused. Reload
-                        # only this child; never change the agent's pause state.
+                        # A paused primary agent must stay paused, but the
+                        # independent supervisor still needs the freshly pulled
+                        # repair code. Reload only that child process.
                         stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
                         recovery_supervisor = None
                         logging.info(
-                            "GitHub update pulled; reloading only the recovery supervisor "
-                            "without changing the primary agent's pause state."
+                            "GitHub update pulled while Kxko is paused; reloading "
+                            "the recovery supervisor without resuming the primary agent."
                         )
                         ensure_recovery_supervisor()
                     if updated and not paused:
