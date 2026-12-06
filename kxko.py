@@ -6675,9 +6675,9 @@ def _v2_provider_retry_remaining(runtime_task, current_time=None):
     )):
         return 0
     try:
-        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "300"))
+        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "60"))
     except (TypeError, ValueError):
-        retry_seconds = 300
+        retry_seconds = 60
     retry_seconds = max(30, min(1800, retry_seconds))
     try:
         failed_at = float(session.get("updated_at") or runtime_task.get("updated_at") or 0)
