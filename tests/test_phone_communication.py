@@ -322,6 +322,10 @@ class PhoneCommunicationTests(unittest.TestCase):
             with kxko.database_connection() as con:
                 activity_count = con.execute("SELECT COUNT(*) FROM phone_outbox WHERE command='activity'").fetchone()[0]
             self.assertEqual(activity_count, 1)
+            self.assertIn(
+                ("ack_permissions", {"ids": ["permission-1"]}),
+                self.phone.sent,
+            )
 
     def test_existing_file_cannot_be_overwritten_even_with_approval(self):
         workspace = Path(self.temp.name) / "workspace"

@@ -321,10 +321,10 @@ async function permissionStatus(b: any) {
       const actionType = latestClaim.row.action?.action?.type;
       const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionType);
       const age = now - Date.parse(latestClaim.latest.created_at || "");
-      if (retrySafe && age >= 120_000) {
+      if (age < 120_000 || (retrySafe && age >= 120_000)) {
         return { status: "approved", request_id: latestClaim.row.id };
       }
-      return { status: "approved", request_id: latestClaim.row.id };
+      return { status: "consumed", request_id: latestClaim.row.id };
     }
     return { status: "consumed", request_id: approved[0].id };
   }
