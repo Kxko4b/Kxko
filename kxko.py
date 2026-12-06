@@ -7839,6 +7839,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             ]
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
+            if not phone_enabled():
+                raise RuntimeError("Phone messaging is disabled; the owner message will remain pending.")
             reply_id = str(uuid.uuid4())
             queue_phone_command(
                 "message",
