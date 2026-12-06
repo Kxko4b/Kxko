@@ -6841,6 +6841,16 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 arguments = raw_arguments
             if not isinstance(arguments, dict):
                 arguments = {"value": arguments}
+            # Roblox and other adapter tools sometimes wrap their real inputs
+            # inside a JSON-encoded "arguments" field. Unwrap it for readable logs.
+            nested_arguments = arguments.get("arguments")
+            if isinstance(nested_arguments, str):
+                try:
+                    decoded_nested = json.loads(nested_arguments)
+                    if isinstance(decoded_nested, dict):
+                        arguments = {**arguments, **decoded_nested}
+                except (TypeError, ValueError):
+                    pass
             result_message = results_by_id[call_id]
             raw_result = str(result_message.get("content") or "")
             try:
@@ -6873,12 +6883,71 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 for key in ("operation", "action", "method", "path", "name", "query")
                 if arguments.get(key) not in (None, "")
             ), "")
-            safe_arguments = redact_sensitive(json.dumps(arguments, ensure_ascii=False, default=str))[:900]
-            safe_detail = redact_sensitive(json.dumps(detail, ensure_ascii=False, default=str))[:1200]
+            safe_arguments = redact_sensitive(json.dumps(arguments, ensure_ascii=False, default=str))[:1400]
+            safe_detail = redact_sensitive(json.dumps(detail, ensure_ascii=False, default=str))[:2400]
+            # Produce an owner-readable outcome instead of dumping the first
+            # 700 characters of an arbitrary JSON object (often just metadata).
+            if isinstance(result_value, dict):
+                if outcome == "SUCCESS":
+                    facts = []
+                    for key in ("summary", "message", "operation", "path", "old_path", "new_path",
+                                "created", "updated", "deleted", "moved", "renamed", "files_changed",
+                                "created_parts", "created_groups", "count", "total", "exit_code"):
+                        value = result_value.get(key)
+                        if value not in (None, "", [], {}):
+                            facts.append(key + "=" + str(value)[:220])
+                    for key in ("files", "entries", "changed_files", "renamed_files", "moved_files"):
+                        value = result_value.get(key)
+                        if isinstance(value, list):
+                            sample = [str(item.get("path") or item.get("name") or item)[:100]
+                                      if isinstance(item, dict) else str(item)[:100]
+                                      for item in value[:8]]
+                            facts.append(key + "_count=" + str(len(value)))
+                            if sample:
+                                facts.append(key + "_sample=" + ", ".join(sample))
+                    tree = result_value.get("tree")
+                    if isinstance(tree, (dict, list)):
+                        nodes = []
+                        def collect_nodes(node, depth=0):
+                            if depth > 8 or len(nodes) >= 500:
+                                return
+                            if isinstance(node, dict):
+                                path = node.get("path")
+                                if isinstance(path, str) and path:
+                                    nodes.append((path, str(node.get("class_name") or "")))
+                                children = node.get("children")
+                                if isinstance(children, list):
+                                    for child in children:
+                                        collect_nodes(child, depth + 1)
+                            elif isinstance(node, list):
+                                for child in node:
+                                    collect_nodes(child, depth + 1)
+                        collect_nodes(tree)
+                        if nodes:
+                            facts.append("explorer_instances=" + str(len(nodes)))
+                            facts.append("paths=" + ", ".join(
+                                path + ((" [" + cls + "]") if cls else "")
+                                for path, cls in nodes[:10]
+                            ))
+                    if not facts:
+                        facts.append("result_fields=" + ", ".join(str(key) for key in list(result_value)[:18]))
+                    readable_result = "; ".join(facts)
+                else:
+                    readable_result = str(result_value.get("error") or result_value.get("reason")
+                                           or result_value.get("message") or result_value.get("status")
+                                           or safe_detail)
+            elif isinstance(result_value, list):
+                sample = [str(item)[:100] for item in result_value[:8]]
+                readable_result = "items=" + str(len(result_value)) + (
+                    "; sample=" + ", ".join(sample) if sample else ""
+                )
+            else:
+                readable_result = str(result_value)[:1000]
             line = (
                 "KXKO ACTION | " + outcome + " | tool=" + tool_name
                 + (" | operation=" + operation if operation else "")
-                + " | result=" + safe_detail[:700]
+                + " | args=" + safe_arguments[:800]
+                + " | result=" + readable_result[:1400]
             )
             print(line)
             body = (
