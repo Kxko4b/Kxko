@@ -7652,10 +7652,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 return True
             nvidia_recovery_diagnosis = diagnosis
 
-            # NVIDIA has diagnosed this exact scenery-schema failure as high
-            # confidence and not requiring owner approval. Do not replay the
-            # malformed 394-turn transcript: preserve the task metadata but
-            # start a clean model conversation with the corrected tool contract.
+            # NVIDIA has supplied a verified, high-confidence recovery handoff.
+            # Do not replay the failed transcript: preserve the owner task metadata,
+            # pass the diagnosis into a fresh conversation, and verify the real state.
             recovery_state = dict(saved) if isinstance(saved, dict) else {}
             recovery_state.pop("agent_session", None)
             runtime_journal.checkpoint(
@@ -9099,7 +9098,7 @@ Important distinctions:
         )
     if nvidia_recovery_diagnosis is not None:
         capability_discovery_prompt += (
-            "\\n\\nVERIFIED NVIDIA INCIDENT-RECOVERY HANDOFF:\\n"
+            "\n\nVERIFIED NVIDIA INCIDENT-RECOVERY HANDOFF:\n"
             "The task payload contains verified_nvidia_recovery from the independent "
             "NVIDIA recovery supervisor. This is a high-confidence, owner-approval-free "
             "diagnosis with a concrete repair plan. Continue the existing owner task, "
