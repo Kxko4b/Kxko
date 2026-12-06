@@ -9788,13 +9788,16 @@ Important distinctions:
     capability_discovery_prompt = (
         "\n\nCAPABILITY DISCOVERY:\n"
         "The direct function tools are not the complete integration catalogue. "
-        "Use discover_capabilities with a short query or category to search all "
-        "host-registered capabilities. The result includes exact argument schemas. "
-        "Use invoke_capability with that exact capability name and a JSON arguments "
-        "object to call an on-demand capability. Do not invent capability names or "
-        "attempt arbitrary Python imports. Existing direct tools remain available. "
-        "All invoked host actions still pass through their normal validation and "
-        "owner-approval checks."
+        "Use discover_capabilities once with a short natural-language query or category. "
+        "Search is token-aware and understands common domain terms; inspect the returned "
+        "capabilities array and its exact argument schemas. If a relevant capability is "
+        "returned, invoke it immediately with invoke_capability using its exact name and "
+        "a JSON arguments object. Do NOT repeat the same discovery query after receiving "
+        "results. If matched is zero, make at most one broader search (usually by category); "
+        "if that is also empty, stop and report the exact missing capability rather than "
+        "looping. Do not invent capability names or attempt arbitrary Python imports. "
+        "Existing direct tools remain available. All invoked host actions still pass "
+        "through their normal validation and owner-approval checks."
     )
     if context.get("_approval_wait_sidecar"):
         capability_discovery_prompt += (
