@@ -8312,12 +8312,22 @@ Important distinctions:
                 query=arguments.get("query", ""),
                 category=arguments.get("category", ""),
             )
-            if restricted_recovery_mode and isinstance(discovered, list):
-                discovered = [
-                    item for item in discovered
-                    if not any(term in str(item.get("name", "") if isinstance(item, dict) else item).casefold()
-                               for term in ("run_shell", "powershell", "cmd"))
-                ]
+            if restricted_recovery_mode and isinstance(discovered, dict):
+                available = discovered.get("capabilities")
+                if isinstance(available, list):
+                    safe_items = [
+                        item for item in available
+                        if not any(
+                            term in str(item.get("name", "") if isinstance(item, dict) else item).casefold()
+                            for term in ("run_shell", "powershell", "cmd")
+                        )
+                    ]
+                    discovered = {
+                        **discovered,
+                        "matched": len(safe_items),
+                        "returned": len(safe_items),
+                        "capabilities": safe_items,
+                    }
             return discovered
         if name == "invoke_capability":
             capability_name = str(arguments.get("name", "")).casefold()
