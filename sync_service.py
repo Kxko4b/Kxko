@@ -1060,12 +1060,31 @@ def main() -> int:
                             agent = None
                         stop_managed_process(recovery_supervisor, "NVIDIA recovery supervisor")
                         recovery_supervisor = None
-                        logging.info("GitHub update pulled; restarting the sync manager in-place.")
-                        # Release the named mutex before Windows starts the replacement
-                        # process; otherwise the replacement can mistake the old
-                        # process's still-open handle for a second live manager.
+                        logging.info("GitHub update pulled; restarting the sync manager.")
+                        # os.execv is unreliable on Windows and can fail with
+                        # OSError(12, "Not enough space") even when disk space is
+                        # available. Start a replacement interpreter explicitly,
+                        # then let this process exit through its normal cleanup.
+                        # Release the mutex first so the child can acquire it.
                         release_single_instance()
-                        os.execv(sys.executable, [sys.executable, str(ROOT / "sync_service.py"), *sys.argv[1:]])
+                        restart_command = [
+                            sys.executable,
+                            str(ROOT / "sync_service.py"),
+                            *sys.argv[1:],
+                        ]
+                        subprocess.Popen(
+                            restart_command,
+                            cwd=str(ROOT),
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            close_fds=True,
+                            creationflags=getattr(
+                                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                            ),
+                        )
+                        logging.info("Replacement sync manager process launched.")
+                        return 0
                     elif not paused and managed_agent_needs_start(agent):
                         # Recover if Kxko exited before a later GitHub update arrived.
                         if agent is not None:
