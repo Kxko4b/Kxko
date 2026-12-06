@@ -7738,6 +7738,42 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
             )
             print(line)
 
+            # Send the same failure context to the independent NVIDIA supervisor.
+            # The spool is local and append-only; the supervisor consumes it asynchronously.
+            if outcome in {"FAILED", "SUCCESS_WITH_DIAGNOSTICS"}:
+                try:
+                    state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
+                    state_dir.mkdir(parents=True, exist_ok=True)
+                    incident = {
+                        "event_id": "v2-tool:" + call_id,
+                        "task_id": str(task_id),
+                        "goal": "",
+                        "reason": "tool_failure" if outcome == "FAILED" else "tool_diagnostics",
+                        "tool": tool_name,
+                        "operation": operation,
+                        "arguments": safe_arguments[:1400],
+                        "result": safe_detail[:2400],
+                        "outcome": outcome,
+                        "created_at": time.time(),
+                    }
+                    with (state_dir / "nvidia_incident_queue.jsonl").open("a", encoding="utf-8") as spool:
+                        spool.write(json.dumps(incident, ensure_ascii=False) + "\n")
+                    queue_phone_notification(
+                        "problem",
+                        "Kxko encountered a problem.",
+                        (tool_name + ((" · " + operation) if operation else "")
+                         + "\n" + outcome + "\n" + safe_detail[:900]
+                         + "\nNVIDIA has received the same diagnostic context."),
+                        "nvidia-tool-problem:" + call_id,
+                    )
+                    sync_phone_outbox()
+                    print("NVIDIA INCIDENT QUEUED | event=" + call_id + " | task=" + str(task_id))
+                except Exception as incident_error:
+                    print(
+                        "NVIDIA INCIDENT QUEUE FAILED:",
+                        redact_sensitive(type(incident_error).__name__ + ": " + str(incident_error))[:400],
+                    )
+
             # Publish each actual agent tool result to the V2 Activity board.
             # The continuous agent previously wrote only to the local diary,
             # leaving the owner-facing activity feed empty or stale.
