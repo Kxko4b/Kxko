@@ -2031,19 +2031,35 @@ def roblox_action_evaluation(action, result):
         ]
         error_count = int(payload.get("errors", 0) or 0)
         warning_count = int(payload.get("warnings", 0) or 0)
+        if plugin_http_warnings and error_count:
+            return {
+                "assessment": (
+                    "Studio Output retrieval succeeded, but diagnostics contain "
+                    + str(error_count) + " error(s), "
+                    + str(warning_count) + " warning(s), including "
+                    + str(len(plugin_http_warnings))
+                    + " third-party plugin HttpService warning(s). The actual error is not identified "
+                    "by the supplied excerpt and must not be assumed to be caused by that plugin."
+                ),
+                "usefulness": "low",
+                "next_direction": (
+                    "Retrieve or inspect the complete Output entries and isolate entries whose severity "
+                    "is Enum.MessageType.MessageError. Ignore the repeated third-party HttpService "
+                    "warnings. Fix only an error proven to originate from Place1, then re-run Output."
+                ),
+            }
         if plugin_http_warnings:
             return {
                 "assessment": (
-                    "Studio Output was retrieved, but it contains "
+                    "Studio Output was retrieved, and the visible diagnostics include "
                     + str(len(plugin_http_warnings))
-                    + " HttpService permission warning(s) from a third-party plugin. "
-                    "This is a plugin/network-permission issue, not evidence that Place1 itself is broken."
+                    + " HttpService permission warning(s) from a third-party plugin; these do not "
+                    "establish that Place1 itself is broken."
                 ),
                 "usefulness": "low",
                 "next_direction": (
                     "Do not repeat Output polling or edit Place1 to fix this third-party plugin warning. "
-                    "Continue by inspecting the actual Place1 Explorer hierarchy and existing game scripts. "
-                    "Only investigate plugin permissions if the owner explicitly requests plugin repair."
+                    "Continue with the actual Place1 Explorer hierarchy and existing game scripts."
                 ),
             }
         if error_count or warning_count:
@@ -3064,7 +3080,7 @@ class AIProvider:
             timeout = self._timeout(budget, "ollama")
             payload = {
                 "model": selected_model, "messages": messages, "stream": False,
-                "format": self._response_schema(required_fields),
+                "format": "json",  # Ollama's schema parser rejects some nested tool schemas; validate locally below.
                 "options": {
                     "temperature": 0.1 if structured_decision else 0.3,
                     "num_predict": output_limit,
