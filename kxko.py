@@ -1164,7 +1164,7 @@ def rail_builder_plugin_visibility_issue(messages):
     latest = messages[-1]
     if not isinstance(latest, (list, tuple)) or len(latest) < 4:
         return False
-    body = re.sub(r"\\s+", " ", str(latest[3] or "").strip().casefold())
+    body = re.sub(r"\s+", " ", str(latest[3] or "").strip().casefold())
     if not body:
         return False
     identifies_plugin = any(term in body for term in (
@@ -1188,11 +1188,11 @@ def rail_builder_plugin_visibility_issue(messages):
     # Accept a short status report such as "the Rail Builder plugin isn't there
     # anymore", including common typing errors in "showing".
     negative_state = re.search(
-        r"\\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\\b",
+        r"\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\\b",
         body,
     )
     missing_state = re.search(
-        r"\\b(?:show\\w*|shwo\\w*|appear\\w*|visible|load\\w*|listed|there|available)\\b",
+        r"\b(?:show\\w*|shwo\\w*|appear\\w*|visible|load\\w*|listed|there|available)\\b",
         body,
     )
     return bool(negative_state and missing_state and any(
