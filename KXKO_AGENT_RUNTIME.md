@@ -22,14 +22,30 @@ The session engine is intentionally transport- and executor-agnostic. The
 Windows host integration runs by default when `KXKO_AGENT_SECRET` is present;
 setting `KXKO_V2_AGENT_ENABLED=false` is the emergency rollback switch. It
 binds the session engine to the existing action registry and its host
-preflight/approval checks. The deployed Supabase Edge Function
-`kxko-agent-v2` uses the existing server-side `KXKO_AGENT_SECRET` and
-`OPENROUTER_API_KEY` configuration. Capability profiles rank live free
-tool-capable models differently for fast, engineering and research tasks.
-Task routing uses the persistent goal and current owner instruction together,
-not only scheduler boilerplate. Legacy saved NVIDIA task-model pins are
-migrated to the current hosted tool-capable route; NVIDIA remains available
-through its dedicated incident-recovery path.
+preflight/approval checks.
+
+The primary Supabase Edge Function `kxko-agent-v2` currently uses the
+server-side `OPENROUTER_API_KEY` and selects strictly free OpenRouter models
+that advertise native tool calling and at least 32k context. This is only the
+primary tool-call route; it is not the complete provider catalogue.
+
+When the native OpenRouter route is exhausted or unreachable, the Windows
+transport now falls back to the separate `kxko-ai-assist` Edge Function using
+the `agent_tool_decision` task. That function uses the configured
+`AI_CREDENTIAL_PROVIDERS` route and its existing provider adapters (currently
+including Cohere, Cloudflare, Groq, Requesty, Gemini and OpenRouter, subject to
+configured credentials, model availability and quota). It returns one
+structured next-action decision; the Windows host converts that into a single
+tool call and still applies the exact same host validation, preflight and
+approval checks. NVIDIA is explicitly excluded from this ordinary fallback.
+After switching to this fallback, the transport stays on it for the current
+conversation and probes the native OpenRouter route every fifth turn.
+
+Capability profiles rank live free OpenRouter tool-capable models differently
+for fast, engineering and research tasks. Task routing uses the persistent
+goal and current owner instruction together, not only scheduler boilerplate.
+Legacy saved NVIDIA task-model pins are migrated away from the task route.
+NVIDIA remains isolated behind the dedicated `problem_escalation` endpoint.
 
 ## Restart and approval recovery
 
@@ -85,14 +101,20 @@ workspace boundaries, and owner-approval checks. The Edge Function's
 160-entry direct-tool validation limit is not a 33-capability ceiling; the
 on-demand registry is invoked through the two meta-tools.
 
-## Staging status
+## Current status
 
-The native tool-use engine and host integration are in the feature branch.
-The new Edge Function has been deployed to Supabase as `kxko-agent-v2`
-version 5. CI covers native tool-turn continuation, long-context compaction,
-restart reconciliation, exact approval resumption, shell policy, resource
-pressure, the free-model selection policy and Windows EXE packaging. The
-deployed endpoint also passed an unauthenticated request test (HTTP 401).
-The live Windows agent still runs the legacy planner because the feature flag
-is off; no production cutover has occurred. An authenticated Windows,
-Roblox Studio and Kxko-brief approval end-to-end smoke test remains outstanding.
+The native tool-use engine is deployed as `kxko-agent-v2` and the Windows host
+uses it by default when `KXKO_AGENT_SECRET` is configured. The multi-provider
+structured-action fallback is implemented through `kxko-ai-assist`; its
+provider attempts remain server-side and are returned as redacted telemetry.
+Regression tests cover primary-gateway fallback, exact registered-tool
+selection, final responses and the persistent fallback/recheck behaviour.
+The latest changes still require execution of the Windows test suite and a
+live Place1 smoke test.
+
+The independent NVIDIA Recovery Supervisor is a separate follow-on component,
+not yet an active Windows process. At present, NVIDIA is available through the
+dedicated escalation endpoint, which still requires explicit authorization.
+The planned supervisor will have its own process, incident state, read-only
+diagnostics and a staged repair/verification workflow; it must not share the
+main agent's conversation or become another task-generation model.
