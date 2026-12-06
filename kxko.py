@@ -6808,6 +6808,90 @@ def _v2_record_session_diary(task_id, goal_text, result):
     )
 
 
+def _v2_record_tool_activity(task_id, messages, already_logged=None):
+    """Record completed tool operations and their real host results, not model thoughts."""
+    logged = set(str(item) for item in (already_logged or []) if item)
+    if not isinstance(messages, list):
+        return sorted(logged)
+    results_by_id = {
+        str(message.get("tool_call_id")): message
+        for message in messages
+        if isinstance(message, dict)
+        and message.get("role") == "tool"
+        and message.get("tool_call_id")
+    }
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict) or not call.get("id"):
+                continue
+            call_id = str(call["id"])
+            if call_id in logged or call_id not in results_by_id:
+                continue
+            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            tool_name = str(function.get("name") or "unknown_tool")[:100]
+            raw_arguments = function.get("arguments", {})
+            if isinstance(raw_arguments, str):
+                try:
+                    arguments = json.loads(raw_arguments)
+                except (TypeError, ValueError):
+                    arguments = {"raw": raw_arguments[:1200]}
+            else:
+                arguments = raw_arguments
+            if not isinstance(arguments, dict):
+                arguments = {"value": arguments}
+            result_message = results_by_id[call_id]
+            raw_result = str(result_message.get("content") or "")
+            try:
+                result_value = json.loads(raw_result)
+            except (TypeError, ValueError):
+                result_value = raw_result[:1800]
+            if isinstance(result_value, dict):
+                success = result_value.get("success") is not False and not result_value.get("error")
+                outcome = "SUCCESS" if success else "FAILED"
+                detail = (
+                    result_value.get("error")
+                    or result_value.get("summary")
+                    or result_value.get("message")
+                    or result_value.get("status")
+                    or result_value.get("result")
+                    or result_value
+                )
+            else:
+                success = not str(result_value).lstrip().casefold().startswith(("error:", "failed:", "action failed:"))
+                outcome = "SUCCESS" if success else "FAILED"
+                detail = result_value
+            operation = next((
+                str(arguments[key])[:180]
+                for key in ("operation", "action", "method", "path", "name", "query")
+                if arguments.get(key) not in (None, "")
+            ), "")
+            safe_arguments = redact_sensitive(json.dumps(arguments, ensure_ascii=False, default=str))[:900]
+            safe_detail = redact_sensitive(json.dumps(detail, ensure_ascii=False, default=str))[:1200]
+            line = (
+                "KXKO ACTION | " + outcome + " | tool=" + tool_name
+                + (" | operation=" + operation if operation else "")
+                + " | result=" + safe_detail[:700]
+            )
+            print(line)
+            body = (
+                "Completed host operation: " + tool_name
+                + (" (" + operation + ")" if operation else "")
+                + "\nOutcome: " + outcome
+                + "\nArguments: " + safe_arguments
+                + "\nActual result: " + safe_detail
+            )
+            _v2_queue_diary_entry(
+                task_id,
+                "investigation",
+                body,
+                "tool-call:" + call_id,
+            )
+            logged.add(call_id)
+    return sorted(logged)[-500:]
+
+
 
 def _v2_deliver_owner_status_reply(task_id, owner_task_messages, goal_text, status, reason=""):
     """Reply to inbound task messages even when approval recovery exits early."""
@@ -7339,6 +7423,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "reason": snapshot.get("reason"),
             "updated_at": snapshot.get("updated_at"),
         }
+        state["agent_activity_logged_ids"] = _v2_record_tool_activity(
+            runtime_task_id,
+            safe_messages,
+            state.get("agent_activity_logged_ids", []),
+        )
         runtime_journal.checkpoint(
             runtime_task_id,
             current_step=max(0, int(snapshot.get("turns", 0))),
