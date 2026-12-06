@@ -932,20 +932,28 @@ def recent_phone_conversation(conversation_id, limit=16):
 
 
 def recent_owner_message_bodies(conversation_id, limit=40):
-    """Return recent inbound owner messages for a conversation, including processed rows."""
+    """Return processed and pending owner messages; fall back to recent inbox history."""
     conversation = str(conversation_id or "").strip()
-    if not conversation:
-        return []
     try:
         count = max(1, min(100, int(limit)))
     except (TypeError, ValueError):
         count = 40
     with database_connection() as con:
-        rows = con.execute(
-            "SELECT body FROM phone_inbox WHERE conversation_id=? "
-            "ORDER BY created_at DESC LIMIT ?",
-            (conversation, count),
-        ).fetchall()
+        rows = []
+        if conversation:
+            rows = con.execute(
+                "SELECT body FROM phone_inbox WHERE conversation_id=? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (conversation, count),
+            ).fetchall()
+        # A runtime task UUID is not necessarily the phone conversation UUID.
+        # If they do not match (or the matching thread contains no owner posts),
+        # use the latest private inbox history to recover the actual owner request.
+        if not rows:
+            rows = con.execute(
+                "SELECT body FROM phone_inbox ORDER BY created_at DESC LIMIT ?",
+                (count,),
+            ).fetchall()
     return [str(row[0] or "") for row in reversed(rows) if row and row[0]]
 
 
