@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 
 MAX_BODY = 1_000_000
+PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
 ALLOWED_OPERATIONS = {
     "status", "explorer", "read_script", "create_instance", "scenery_batch",
     "write_script", "update_instance", "delete_instance", "output", "playtest",
@@ -281,6 +282,7 @@ class RobloxStudioBridge:
         self.server = None
         self.thread = None
         self.plugin_last_seen = 0.0
+        self.plugin_version = None
 
     def _load_token(self):
         try:
@@ -324,10 +326,14 @@ class RobloxStudioBridge:
             def do_GET(self):
                 path = urlparse(self.path).path
                 if path == "/health":
+                    connected = time.time() - bridge.plugin_last_seen < 30
                     self._reply(200, {
                         "ok": True,
-                        "plugin_connected": time.time() - bridge.plugin_last_seen < 30,
+                        "plugin_connected": connected,
                         "plugin_last_seen": bridge.plugin_last_seen or None,
+                        "plugin_version": bridge.plugin_version,
+                        "required_plugin_version": PLUGIN_PROTOCOL_VERSION,
+                        "plugin_compatible": connected and bridge.plugin_version == PLUGIN_PROTOCOL_VERSION,
                         "bind": bridge.host,
                         "port": bridge.port,
                     })
@@ -337,7 +343,14 @@ class RobloxStudioBridge:
                         self._reply(401, {"error": "unauthorized"})
                         return
                     bridge.plugin_last_seen = time.time()
-                    self._reply(200, {"ok": True, "plugin_connected": True})
+                    bridge.plugin_version = self.headers.get("X-Kxko-Plugin-Version")
+                    self._reply(200, {
+                        "ok": True,
+                        "plugin_connected": True,
+                        "plugin_version": bridge.plugin_version,
+                        "required_plugin_version": PLUGIN_PROTOCOL_VERSION,
+                        "plugin_compatible": bridge.plugin_version == PLUGIN_PROTOCOL_VERSION,
+                    })
                     return
                 if path != "/v1/plugin/poll":
                     self._reply(404, {"error": "not_found"})
@@ -346,6 +359,7 @@ class RobloxStudioBridge:
                     self._reply(401, {"error": "unauthorized"})
                     return
                 bridge.plugin_last_seen = time.time()
+                bridge.plugin_version = self.headers.get("X-Kxko-Plugin-Version")
                 try:
                     command = bridge.commands.get(timeout=15)
                 except queue.Empty:
@@ -376,6 +390,7 @@ class RobloxStudioBridge:
                         item["result"] = data.get("result")
                         item["event"].set()
                     bridge.plugin_last_seen = time.time()
+                    bridge.plugin_version = self.headers.get("X-Kxko-Plugin-Version")
                     self._reply(200, {"ok": True})
                 except (ValueError, UnicodeError, json.JSONDecodeError) as error:
                     self._reply(400, {"error": str(error)[:160]})
@@ -397,6 +412,9 @@ class RobloxStudioBridge:
             "ok": True,
             "plugin_connected": connected,
             "plugin_last_seen": self.plugin_last_seen or None,
+            "plugin_version": self.plugin_version,
+            "required_plugin_version": PLUGIN_PROTOCOL_VERSION,
+            "plugin_compatible": connected and self.plugin_version == PLUGIN_PROTOCOL_VERSION,
             "url": f"http://{self.host}:{self.port}",
             "token_file": str(self.token_path),
         }
@@ -404,6 +422,13 @@ class RobloxStudioBridge:
     def execute(self, operation, arguments, timeout=35, approved=False):
         if operation not in ALLOWED_OPERATIONS:
             raise ValueError("Unsupported Roblox Studio operation.")
+        connected = time.time() - self.plugin_last_seen < 30
+        if connected and self.plugin_version != PLUGIN_PROTOCOL_VERSION:
+            raise RuntimeError(
+                "The connected Roblox Studio plugin is outdated or unverified "
+                f"(reported {self.plugin_version!r}; required {PLUGIN_PROTOCOL_VERSION}). "
+                "Reload/update the Kxko Roblox Studio plugin before sending more commands."
+            )
         if not isinstance(arguments, dict):
             raise ValueError("Roblox Studio arguments must be a JSON object.")
         if len(_json_bytes(arguments)) > MAX_BODY:
