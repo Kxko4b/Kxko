@@ -455,6 +455,33 @@ class RobloxGamePriorityTests(unittest.TestCase):
             )
             connection.close()
 
+    def test_rail_builder_tools_hide_wrong_updater_workspace_and_goal_actions(self):
+        names = [
+            "roblox_studio", "list_external_files", "read_file",
+            "get_active_window", "discover_capabilities", "invoke_capability",
+            "run_shell", "list_files", "write_file", "edit_file",
+            "update_roblox_studio_plugin", "complete_goal", "phone_reply",
+        ]
+        tools = [type("Tool", (), {"name": name})() for name in names]
+        filtered = kxko.filter_rail_builder_agent_tools(tools, has_owner_messages=False)
+        filtered_names = {tool.name for tool in filtered}
+        self.assertTrue({
+            "roblox_studio", "list_external_files", "read_file",
+            "get_active_window", "discover_capabilities", "invoke_capability",
+        }.issubset(filtered_names))
+        self.assertTrue({
+            "run_shell", "list_files", "write_file", "edit_file",
+            "update_roblox_studio_plugin", "complete_goal", "phone_reply",
+        }.isdisjoint(filtered_names))
+
+    def test_rail_builder_tools_include_phone_reply_only_for_pending_owner_message(self):
+        tools = [
+            type("Tool", (), {"name": "phone_reply"})(),
+            type("Tool", (), {"name": "roblox_studio"})(),
+        ]
+        filtered = kxko.filter_rail_builder_agent_tools(tools, has_owner_messages=True)
+        self.assertEqual({tool.name for tool in filtered}, {"phone_reply", "roblox_studio"})
+
     def test_saved_session_recovers_missing_rail_builder_report_without_inbox_history(self):
         saved_messages = [
             {"role": "user", "content": "{\\"owner_messages\\":[{\\"text\\":\\"I restarted Studio but the Rail Builder plugin wasn't showing anymore.\\"}]}"},
