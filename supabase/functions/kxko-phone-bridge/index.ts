@@ -262,6 +262,40 @@ async function permissionRequest(b: any) {
   return { created: true };
 }
 
+async function permissionStatus(b: any) {
+  const hash = text(b.action_hash, 200);
+  if (!hash) return { error: "action_hash is required" };
+
+  const filter = encodeURIComponent(JSON.stringify({ hash }));
+  const nowFilter = encodeURIComponent(new Date().toISOString());
+  const rows = await rest("GET", "kxko_permission_requests",
+    "?select=id,status&owner_id=eq." + OWNER_ID +
+    "&status=in.(pending,approved,rejected)&expires_at=gt." + nowFilter +
+    "&action=cs." + filter + "&order=requested_at.desc&limit=20");
+
+  const pending = (rows ?? []).find((row: any) => row.status === "pending");
+  if (pending) return { status: "pending", request_id: pending.id };
+
+  const rejected = (rows ?? []).find((row: any) => row.status === "rejected");
+  if (rejected) return { status: "rejected", request_id: rejected.id };
+
+  const approved = (rows ?? []).filter((row: any) => row.status === "approved");
+  if (approved.length) {
+    const ids = approved.map((row: any) => row.id).filter(isUuid);
+    const audits = ids.length
+      ? await rest("GET", "kxko_permission_audit",
+          "?select=request_id&owner_id=eq." + OWNER_ID +
+          "&actor=eq.kxko&request_id=in.(" + ids.join(",") + ")")
+      : [];
+    const consumed = new Set((audits ?? []).map((row: any) => row.request_id));
+    const unclaimed = approved.find((row: any) => !consumed.has(row.id));
+    if (unclaimed) return { status: "approved", request_id: unclaimed.id };
+    return { status: "consumed", request_id: approved[0].id };
+  }
+
+  return { status: "missing" };
+}
+
 async function claimPermission(requestId: string) {
   const rows = await rest("GET", "kxko_permission_requests",
     "?select=id,action,status&owner_id=eq." + OWNER_ID + "&id=eq." + requestId +
@@ -312,6 +346,8 @@ Deno.serve(async (req) => {
       }
       case "claim_permission":
         return json(isUuid(b.id) ? await claimPermission(b.id) : { error: "invalid id" });
+      case "permission_status":
+        return json(await permissionStatus(b));
       case "activity": return json(await activity(b));
       case "thought": return json(await thought(b));
       case "message": return json(await message(b));

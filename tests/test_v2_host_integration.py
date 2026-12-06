@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -493,13 +494,12 @@ class V2HostIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
             order = []
-            event_id = "permission:v2:" + expected_hash
-
             def queue(command, payload, **kwargs):
                 order.append("queue")
                 self.assertEqual(command, "permission_request")
                 self.assertEqual(payload["action_hash"], expected_hash)
-                self.assertEqual(kwargs["event_id"], event_id)
+                event_id = kwargs["event_id"]
+                self.assertTrue(event_id.startswith("permission:v2:" + expected_hash + ":"))
                 with closing(sqlite3.connect(database_path)) as con, con:
                     con.execute(
                         "CREATE TABLE phone_outbox (id TEXT PRIMARY KEY, sent_at TEXT)"
@@ -513,9 +513,10 @@ class V2HostIntegrationTests(unittest.TestCase):
             def sync():
                 order.append("sync")
                 with closing(sqlite3.connect(database_path)) as con, con:
+                    # This test queues one permission event; don't depend on a
+                    # local closure variable from the queue callback.
                     con.execute(
-                        "UPDATE phone_outbox SET sent_at='delivered' WHERE id=?",
-                        (event_id,),
+                        "UPDATE phone_outbox SET sent_at='delivered' WHERE sent_at IS NULL"
                     )
                 return 1
 
@@ -524,6 +525,9 @@ class V2HostIntegrationTests(unittest.TestCase):
                 patch.object(kxko, "phone_enabled", return_value=True),
                 patch.object(kxko, "queue_phone_command", side_effect=queue),
                 patch.object(kxko, "sync_phone_outbox", side_effect=sync),
+                patch.object(kxko.PHONE, "permission_status", return_value={
+                    "status": "pending", "request_id": "permission-row-1"
+                }),
             ):
                 result = kxko._v2_queue_owner_approval(
                     action,
@@ -542,11 +546,18 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(order, ["queue", "sync"])
         self.assertIsNotNone(mapping)
         saved = json.loads(mapping[0])
-        self.assertEqual(saved, {
-            "task_id": "stable-task-id",
-            "tool_call_id": "browser-open-call-7",
-            "action_hash": expected_hash,
-        })
+        self.assertEqual(
+            {key: saved[key] for key in ("task_id", "tool_call_id", "action_hash", "request_id", "remote_status", "tool_name")},
+            {
+                "task_id": "stable-task-id",
+                "tool_call_id": "browser-open-call-7",
+                "action_hash": expected_hash,
+                "request_id": "permission-row-1",
+                "remote_status": "pending",
+                "tool_name": "browser_open",
+            },
+        )
+        self.assertGreater(saved["last_checked_at"], 0)
 
     def test_owner_approval_delivery_failure_does_not_leave_a_phantom_mapping(self):
         action = {
@@ -574,6 +585,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 patch.object(kxko, "phone_enabled", return_value=True),
                 patch.object(kxko, "queue_phone_command", side_effect=queue),
                 patch.object(kxko, "sync_phone_outbox"),
+                patch.object(kxko.PHONE, "permission_status", return_value={"status": "missing"}),
             ):
                 result = kxko._v2_queue_owner_approval(
                     action,
@@ -592,11 +604,190 @@ class V2HostIntegrationTests(unittest.TestCase):
                     (event_id,),
                 ).fetchone()[0]
 
-        self.assertEqual(result["status"], "approval_delivery_failed")
+        self.assertEqual(result["status"], "approval_request_missing")
         self.assertFalse(result["approval_required"])
         self.assertFalse(result["success"])
+        self.assertFalse(result["proceed"])
         self.assertIsNone(mapping)
         self.assertEqual(queued, 0)
+
+    def test_consumed_approval_is_not_reported_as_a_live_permission_request(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+        }
+        expected_hash = kxko.action_failure_signature(action)
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+
+            def queue(command, payload, **kwargs):
+                event_id = kwargs["event_id"]
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    con.execute(
+                        "CREATE TABLE phone_outbox (id TEXT PRIMARY KEY, sent_at TEXT)"
+                    )
+                    con.execute(
+                        "INSERT INTO phone_outbox(id, sent_at) VALUES(?, NULL)",
+                        (event_id,),
+                    )
+                return event_id
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "queue_phone_command", side_effect=queue),
+                patch.object(kxko, "sync_phone_outbox"),
+                patch.object(kxko.PHONE, "permission_status", return_value={
+                    "status": "consumed", "request_id": "permission-row-used"
+                }),
+            ):
+                result = kxko._v2_queue_owner_approval(
+                    action,
+                    "stable-task-id",
+                    "Local/private endpoint needs approval.",
+                    tool_call_id="browser-open-call-7",
+                )
+
+            with closing(sqlite3.connect(database_path)) as con, con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + expected_hash,),
+                ).fetchone()
+
+        self.assertEqual(result["status"], "approval_already_consumed")
+        self.assertFalse(result["approval_required"])
+        self.assertFalse(result["success"])
+        self.assertFalse(result["proceed"])
+        self.assertIsNone(mapping)
+
+
+    def test_missing_mapping_is_reconstructed_from_exact_tool_call_id(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+        }
+        approval_hash = kxko.action_failure_signature(action)
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-missing-mapping-task"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "DELETE FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko.PHONE, "permission_status", return_value={"status": "missing"}),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+
+            saved = journal.get(task_id)
+            with closing(sqlite3.connect(database_path)) as con, con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                ).fetchone()
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "active")
+        session = saved["checkpoint"]["agent_session"]
+        tool_result = next(
+            item for item in session["messages"]
+            if item.get("role") == "tool" and item.get("tool_call_id") == "browser-open-1"
+        )
+        replacement = json.loads(tool_result["content"])
+        self.assertEqual(replacement["result"]["status"], "approval_request_missing")
+        self.assertIsNone(mapping)
+
+
+    def test_missing_live_permission_resumes_original_task_without_replaying_action(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "approval-missing-task"
+            approval_hash = "approval-missing-hash"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "UPDATE agent_state SET value=? WHERE key=?",
+                    (
+                        json.dumps({
+                            "task_id": task_id,
+                            "tool_call_id": "browser-open-1",
+                            "action_hash": approval_hash,
+                            "remote_status": "pending",
+                            "last_checked_at": 0,
+                            "tool_name": "browser_open",
+                        }),
+                        "v2_approval:" + approval_hash,
+                    ),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko.PHONE, "permission_status", return_value={
+                    "status": "missing"
+                }),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport") as transport,
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Continue the active task."},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+                transport.assert_not_called()
+
+            saved = journal.get(task_id)
+            with closing(sqlite3.connect(database_path)) as con, con:
+                mapping = con.execute(
+                    "SELECT value FROM agent_state WHERE key=?",
+                    ("v2_approval:" + approval_hash,),
+                ).fetchone()
+
+        self.assertTrue(result)
+        self.assertEqual(saved["status"], "active")
+        session = saved["checkpoint"]["agent_session"]
+        self.assertEqual(session["status"], "active")
+        tool_result = next(
+            item for item in session["messages"]
+            if item.get("role") == "tool" and item.get("tool_call_id") == "browser-open-1"
+        )
+        replacement = json.loads(tool_result["content"])
+        self.assertFalse(replacement["success"])
+        self.assertEqual(replacement["result"]["status"], "approval_request_missing")
+        self.assertIsNone(mapping)
+
 
     def _create_pending_approval_task(self, database_path, journal, task_id, approval_hash):
         journal.create("Continue after approval", task_id=task_id)
@@ -642,6 +833,9 @@ class V2HostIntegrationTests(unittest.TestCase):
                         "task_id": task_id,
                         "tool_call_id": "browser-open-1",
                         "action_hash": approval_hash,
+                        "remote_status": "pending",
+                        "last_checked_at": time.time(),
+                        "tool_name": "browser_open",
                     }),
                 ),
             )
@@ -654,8 +848,9 @@ class V2HostIntegrationTests(unittest.TestCase):
                 uuid.NAMESPACE_URL,
                 "kxko-runtime:owner-goal:73",
             ))
-            journal.create("An active owner goal", task_id=task_id)
-            journal.set_status(task_id, "paused", "owner_approval_pending")
+            self._create_pending_approval_task(
+                database_path, journal, task_id, "active-goal-approval-hash"
+            )
             with patch.object(kxko, "DB", database_path):
                 waiting = kxko._v2_active_work_waiting_for_approval(
                     [(73, "Build the Roblox game", "active")],
@@ -665,9 +860,20 @@ class V2HostIntegrationTests(unittest.TestCase):
                     [(73, "Build the Roblox game", "completed")],
                     [],
                 )
+                no_mapping = None
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    con.execute(
+                        "DELETE FROM agent_state WHERE key=?",
+                        ("v2_approval:active-goal-approval-hash",),
+                    )
+                no_mapping = kxko._v2_active_work_waiting_for_approval(
+                    [(73, "Build the Roblox game", "active")],
+                    [],
+                )
 
         self.assertTrue(waiting)
         self.assertFalse(not_waiting)
+        self.assertFalse(no_mapping)
 
     def test_pending_approval_runs_independent_project_work_without_unpausing_primary(self):
         calls = []
