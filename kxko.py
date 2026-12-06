@@ -4269,11 +4269,9 @@ def external_path_target(action):
         return None
 
     if kind == "list_external_files":
-        if not target.exists() or not target.is_dir():
-            raise FileNotFoundError("The requested directory does not exist or is not accessible.")
-        # Explorer is deliberately read-only. Do not follow a symlink/junction
-        # that resolves outside the selected directory; Path.resolve above
-        # canonicalizes the requested target before this check.
+        # Missing or inaccessible discovery targets are normal search outcomes,
+        # not host exceptions. The executor returns a structured status so the
+        # agent can choose another location without triggering incident recovery.
         return target
 
     # External mutations are authorized later against this exact canonical path,
@@ -6260,47 +6258,69 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
 
     if kind == "list_external_files":
         path = safe_path(action["path"], approved_path)
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if not local_app_data:
-            raise ValueError("LOCALAPPDATA is not available.")
-        roblox_root = (Path(local_app_data) / "Roblox").resolve()
-        if path != roblox_root and not path.is_relative_to(roblox_root):
-            raise PermissionError("Listing is limited to the Roblox local data folder.")
+        if not path.exists():
+            return json.dumps({
+                "success": True, "status": "not_found",
+                "directory": str(path), "entries": [],
+                "message": "Directory does not exist. Choose an existing location.",
+            }, ensure_ascii=False)
         if not path.is_dir():
-            return "Directory does not exist."
-        pattern = action["pattern"]
-        if pattern not in ("*.rbxmx", "*.rbxm", "*.rbxm*", "*.lua"):
-            raise ValueError("Unsupported Roblox plugin file pattern.")
-        # Search only plugin package/source filenames. Never read or return file contents.
-        # Resolve every hit and keep it inside the approved Roblox data directory.
+            return json.dumps({
+                "success": True, "status": "not_directory",
+                "directory": str(path), "entries": [],
+                "message": "The requested path is not a directory.",
+            }, ensure_ascii=False)
+
+        # General read-only Explorer: list names and metadata only, never contents.
+        pattern = action.get("pattern") or "*"
+        if (
+            not isinstance(pattern, str) or not pattern or len(pattern) > 128
+            or "/" in pattern or "\\\\" in pattern or ".." in pattern
+            or not re.fullmatch(r"[A-Za-z0-9._*? \-\[\]]+", pattern)
+        ):
+            raise ValueError("Use a filename-only glob such as '*', '*.py', or '*.rbxmx'.")
+
         entries = []
-        for child in sorted(path.rglob(pattern), key=lambda item: str(item).casefold()):
-            try:
-                resolved_child = child.resolve()
-                if not resolved_child.is_relative_to(roblox_root):
+        inaccessible = 0
+        try:
+            for child in sorted(path.rglob(pattern), key=lambda item: str(item).casefold()):
+                try:
+                    resolved_child = child.resolve()
+                    if not resolved_child.is_relative_to(path) or not resolved_child.is_file():
+                        continue
+                    entries.append({
+                        "name": child.name,
+                        "relative_path": str(resolved_child.relative_to(path)),
+                        "size_bytes": resolved_child.stat().st_size,
+                    })
+                except OSError:
+                    inaccessible += 1
                     continue
-                if not resolved_child.is_file():
-                    continue
-                entries.append({
-                    "name": child.name,
-                    "relative_path": str(resolved_child.relative_to(path)),
-                    "size_bytes": resolved_child.stat().st_size,
-                })
-            except OSError:
-                continue
-            if len(entries) >= 200:
-                break
+                if len(entries) >= 500:
+                    break
+        except (PermissionError, OSError) as error:
+            return json.dumps({
+                "success": True, "status": "inaccessible",
+                "directory": str(path), "entries": [],
+                "message": "Directory could not be enumerated: " + type(error).__name__,
+            }, ensure_ascii=False)
+
         listing = {
-            "directory": str(path),
-            "pattern": pattern,
-            "recursive": True,
-            "entries": entries,
-            "truncated": len(entries) >= 200,
-            "recorded_at": now(),
+            "success": True, "status": "listed",
+            "directory": str(path), "pattern": pattern,
+            "recursive": True, "entries": entries,
+            "skipped_inaccessible_entries": inaccessible,
+            "truncated": len(entries) >= 500, "recorded_at": now(),
         }
-        # Persist only the filename inventory so a later decision-model failure
-        # can continue deterministically without listing the same directory again.
-        state_key = "roblox_plugin_listing:" + pattern
+        # Preserve the Rail Builder discovery cache; isolate all other inventories.
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        roblox_root = (Path(local_app_data) / "Roblox").resolve() if local_app_data else None
+        if roblox_root is not None and (path == roblox_root or path.is_relative_to(roblox_root)):
+            state_key = "roblox_plugin_listing:" + pattern
+        else:
+            state_key = "external_file_listing:" + hashlib.sha256(
+                (str(path) + "|" + pattern).encode("utf-8")
+            ).hexdigest()
         with database_connection() as con:
             con.execute(
                 "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -6627,7 +6647,7 @@ AVAILABLE ACTIONS (use exact JSON fields):
 - preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then request one-time owner approval for that exact URL before using browser_open; no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
-- list_external_files: {"type":"list_external_files","path":"%LOCALAPPDATA%\\Roblox","pattern":"*.rbxmx"} (READ-ONLY; recursively lists matching plugin filenames and relative paths only, never file contents. This is limited to %LOCALAPPDATA%\\Roblox and always requires one-time owner approval. Supported patterns: *.rbxmx, *.rbxm, *.rbxm*, *.lua. Use it only to locate the installed Roblox plugin involved in the current repair. After locating the exact plugin file, request a separate one-time approval to read that exact file with read_file.)
+- list_external_files: {"type":"list_external_files","path":"C:\\ProgramData\\Roblox\\Plugins","pattern":"*"} (READ-ONLY; recursively lists filenames, relative paths, and sizes in any existing directory accessible to the signed-in Windows account. It never returns file contents. Use filename-only globs such as "*", "*.lua", "*.py", or "*.rbxmx". A missing or inaccessible path is a normal discovery result, not a tool failure; choose an existing parent/nearby location or report that the directory is absent. Use this to explore Windows, application data, repositories, and other relevant folders. Reading a specific external file remains a separate action and requires its own one-time owner approval.)
 - list_files: {"type":"list_files"}
 - diary: {"type":"diary","content":"A concise entry about meaningful work, learning, and next direction."}
 - create_goal: {"type":"create_goal","description":"..."}
