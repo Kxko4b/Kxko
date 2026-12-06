@@ -104,6 +104,8 @@ class ContinuousToolAgent:
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
+        # Stop observation-only loops before they consume the whole overnight run.
+        self._read_only_observation_streak = 0
         # Suppress duplicate diary writes and cache identical read-only Roblox
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
@@ -516,6 +518,18 @@ class ContinuousToolAgent:
             canonical_arguments = self._canonical_roblox_arguments(arguments, operation)
             operation = canonical_arguments.get("operation") or operation
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
+        read_only_action = (
+            name == "discover_capabilities"
+            or observation
+            or name in {
+                "observe_desktop", "share_desktop_screenshot",
+                "desktop.foreground_application", "list_applications",
+                "list_external_files", "read_file", "browser_search", "browser_open",
+            }
+        )
+        no_progress_blocked = read_only_action and self._read_only_observation_streak >= 8
+        if not read_only_action:
+            self._read_only_observation_streak = 0
         scenery_signature = None
         if name == "roblox_studio" and operation == "scenery_batch":
             canonical_batch = self._canonical_roblox_arguments(arguments, operation)
@@ -606,7 +620,19 @@ class ContinuousToolAgent:
                               "note": "Duplicate diary write suppressed; continue with a new action."}
                 return call, cached
 
-        if spec is None:
+        if no_progress_blocked:
+            result = {
+                "success": False,
+                "status": "blocked",
+                "error_type": "read_only_no_progress_loop",
+                "error": (
+                    "Stopped this read-only action: the task has made eight consecutive "
+                    "observations/searches without taking a concrete action. Use the evidence "
+                    "already collected to perform one relevant, authorized change or report "
+                    "the exact blocker. Do not repeat status checks or capability searches."
+                ),
+            }
+        elif spec is None:
             result = {
                 "success": False,
                 "error": "Unknown tool: " + name,
@@ -629,6 +655,8 @@ class ContinuousToolAgent:
         except Exception:
             failed = self._is_failure(result)
         if not failed:
+            if read_only_action:
+                self._read_only_observation_streak += 1
             if name == "discover_capabilities":
                 discovery_signature = hashlib.sha256(
                     json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
@@ -666,8 +694,10 @@ class ContinuousToolAgent:
                 # Treat all arbitrary-code execution attempts as the same
                 # unsupported operation, even when the model changes the code.
                 signature_arguments = {"operation": "execute"}
-            signature = self._failure_signature(
-                call["name"], signature_arguments, result
+            signature = (
+                "read_only_no_progress_loop"
+                if isinstance(result, Mapping) and result.get("error_type") == "read_only_no_progress_loop"
+                else self._failure_signature(call["name"], signature_arguments, result)
             )
             with self._failure_lock:
                 self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
