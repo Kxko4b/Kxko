@@ -7463,7 +7463,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     )
     if context.get("_approval_wait_sidecar"):
         capability_discovery_prompt += (
-            "\\n\\nAPPROVAL-WAIT MODE:\\n"
+            "\n\nAPPROVAL-WAIT MODE:\n"
             "The primary owner task is parked on one exact pending approval. This is a separate "
             "helper task: make independent, useful progress on the active project without "
             "retrying or approximating the pending action. Do not ask for any additional owner "
