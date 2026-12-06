@@ -7,6 +7,7 @@ It records one diagnosis per distinct paused-task checkpoint and leaves recovery
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 import json
 import logging
 import os
@@ -68,7 +69,7 @@ def load_agent_secret() -> str:
 
 def init_incidents() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(INCIDENT_DB, timeout=10) as con:
+    with closing(sqlite3.connect(INCIDENT_DB, timeout=10)) as con, con:
         con.execute("""
             CREATE TABLE IF NOT EXISTS incidents (
                 fingerprint TEXT PRIMARY KEY,
@@ -97,7 +98,7 @@ def read_paused_tasks() -> list[dict[str, Any]]:
         return []
     uri = RUNTIME_DB.resolve().as_uri() + "?mode=ro"
     try:
-        with sqlite3.connect(uri, uri=True, timeout=3) as con:
+        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as con, con:
             con.row_factory = sqlite3.Row
             rows = con.execute(
                 "SELECT task_id,goal,status,checkpoint_json,updated_at "
@@ -133,7 +134,7 @@ def read_paused_tasks() -> list[dict[str, Any]]:
 
 
 def already_recorded(fingerprint: str) -> bool:
-    with sqlite3.connect(INCIDENT_DB, timeout=10) as con:
+    with closing(sqlite3.connect(INCIDENT_DB, timeout=10)) as con, con:
         return con.execute(
             "SELECT 1 FROM incidents WHERE fingerprint=?", (fingerprint,)
         ).fetchone() is not None
