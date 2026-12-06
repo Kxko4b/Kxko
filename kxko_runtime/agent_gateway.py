@@ -31,7 +31,7 @@ class SupabaseToolTransport:
         fallback_timeout_seconds: int = 90,
         local_url: str | None = None,
         local_model: str | None = None,
-        local_timeout_seconds: int = 120,
+        local_timeout_seconds: int | None = None,
     ):
         self.url = (
             url
@@ -66,7 +66,7 @@ class SupabaseToolTransport:
             local_model
             or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "qwen3:4b")
         ).strip()
-        self.local_timeout_seconds = max(10, min(300, int(local_timeout_seconds)))
+        self.local_timeout_seconds = None if local_timeout_seconds is None else max(10, int(local_timeout_seconds))
         self._assist_only = False
         self._fallback_turns = 0
 
