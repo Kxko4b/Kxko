@@ -6,6 +6,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from contextlib import closing
 from unittest.mock import patch
 
@@ -41,6 +42,44 @@ class FakePhone:
 
 
 class V2HostIntegrationTests(unittest.TestCase):
+    def test_paused_v2_session_without_final_text_still_has_an_owner_reply(self):
+        result = SimpleNamespace(
+            status="approval_required",
+            content="",
+            reason="owner_approval_required",
+            turns=2,
+        )
+        reply = kxko._v2_owner_status_reply(result, "Roblox game development in Place1")
+        self.assertIn("permission", reply.lower())
+        self.assertIn("not repeated", reply.lower())
+        self.assertIn("Place1", reply)
+
+    def test_v2_session_diary_entry_is_queued_and_deduplicated(self):
+        result = SimpleNamespace(
+            status="paused",
+            content="Inspected the current Roblox Studio hierarchy.",
+            reason="",
+            turns=3,
+        )
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko, "queue_phone_command") as queue,
+        ):
+            first = kxko._v2_record_session_diary(
+                "task-1", "Roblox game development in Place1", result
+            )
+            second = kxko._v2_record_session_diary(
+                "task-1", "Roblox game development in Place1", result
+            )
+
+        self.assertEqual(first, second)
+        self.assertEqual(queue.call_count, 2)
+        self.assertEqual(queue.call_args.args[0], "thought")
+        payload = queue.call_args.args[1]
+        self.assertEqual(payload["category"], "reflection")
+        self.assertIn("Inspected the current Roblox Studio hierarchy", payload["body"])
+        self.assertEqual(queue.call_args.kwargs["event_id"], first)
+
     def test_owner_task_uses_one_native_tool_conversation_and_persists_completion(self):
         calls = []
 

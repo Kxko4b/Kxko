@@ -6679,6 +6679,83 @@ def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
     return None
 
 
+def _v2_owner_status_reply(result, goal_text):
+    """Return an honest owner-facing update when a V2 session has no final text."""
+    content = getattr(result, "content", "")
+    if isinstance(content, str) and content.strip():
+        return redact_sensitive(content).strip()[:4000]
+
+    status = str(getattr(result, "status", "paused") or "paused")
+    reason = redact_sensitive(str(getattr(result, "reason", "") or "")).strip()[:500]
+    goal = str(goal_text or "the active task").strip()[:240]
+    if status == "approval_required":
+        return (
+            "I’m paused at an owner-permission checkpoint while I verify the live status "
+            "of an earlier operation for " + goal + ". I have not repeated the protected "
+            "operation. I’ll continue once its permission state is resolved."
+        )
+    if status == "paused":
+        detail = "Reason: " + reason if reason else "The current work cycle reached a safe pause."
+        return (
+            "I had to pause " + goal + ". " + detail +
+            " The task checkpoint is saved, so I can resume without starting over."
+        )
+    if status == "cancelled":
+        return "I stopped the current session for " + goal + ". No further operation was started."
+    if status == "completed":
+        return (
+            "The session for " + goal +
+            " ended, but it did not return a written summary. I’m checking the saved activity "
+            "before claiming the work is complete."
+        )
+    detail = "Reason: " + reason if reason else "No additional detail was returned."
+    return "The session for " + goal + " ended with status " + status + ". " + detail
+
+
+def _v2_queue_diary_entry(task_id, category, body, source_key):
+    """Persist a concise progress/reflection note, never private chain-of-thought."""
+    if not phone_enabled():
+        return None
+    safe_body = redact_sensitive(str(body or "")).strip()[:4000]
+    if not safe_body:
+        return None
+    digest = hashlib.sha256(
+        (str(source_key) + "\n" + str(category) + "\n" + safe_body).encode("utf-8")
+    ).hexdigest()
+    return queue_phone_command(
+        "thought",
+        {
+            "source_event_id": "v2-session:" + digest,
+            "category": category if category in {"idea", "reflection", "discovery", "investigation"} else "reflection",
+            "body": safe_body,
+            "source_kind": "generated",
+        },
+        event_id="thought:v2-session:" + digest,
+    )
+
+
+def _v2_record_session_diary(task_id, goal_text, result):
+    """Write one deduplicated diary update for a completed or paused V2 session."""
+    status = str(getattr(result, "status", "unknown") or "unknown")
+    content = getattr(result, "content", "")
+    reason = getattr(result, "reason", "")
+    update = content.strip() if isinstance(content, str) and content.strip() else (
+        str(reason).strip() if reason else "The session ended without a final text summary."
+    )
+    turns = int(getattr(result, "turns", 0) or 0)
+    body = (
+        "Goal: " + str(goal_text or "Active task")[:500] +
+        "\nProgress update: " + redact_sensitive(update)[:2500] +
+        "\nSession status: " + status
+    )
+    return _v2_queue_diary_entry(
+        task_id,
+        "reflection",
+        body,
+        "session:" + str(task_id) + ":" + status + ":" + str(turns) + ":" + hashlib.sha256(update.encode("utf-8")).hexdigest(),
+    )
+
+
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
     if not continuous_agent_enabled():
@@ -7427,6 +7504,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             mapping_exists = bool(mapping)
             runtime_journal.set_status(runtime_task_id, "paused", "owner_approval_pending")
+            _v2_queue_diary_entry(
+                runtime_task_id,
+                "reflection",
+                "Goal: " + goal_text[:500] +
+                "\nUpdate: The task is safely parked while the exact owner-permission request is "
+                + remote_status + ". The protected operation has not been repeated.",
+                "approval-wait:" + runtime_task_id + ":" + approval_hash + ":" + remote_status,
+            )
+            sync_phone_outbox()
         elif remote_status == "unavailable":
             if tool_call_id:
                 _v2_store_approval_mapping(
@@ -7440,6 +7526,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     tool_name=tool_name,
                 )
             runtime_journal.set_status(runtime_task_id, "paused", "approval_status_unavailable")
+            _v2_queue_diary_entry(
+                runtime_task_id,
+                "investigation",
+                "Goal: " + goal_text[:500] +
+                "\nUpdate: The permission-status service is unavailable. The protected operation "
+                "remains blocked; no approval is assumed and no replay is allowed.",
+                "approval-status-unavailable:" + runtime_task_id + ":" + approval_hash,
+            )
+            sync_phone_outbox()
             print(
                 "KXKO V2: cannot verify whether an owner permission request is live. "
                 "The protected operation remains parked; no approval is assumed.",
@@ -7503,6 +7598,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 succeeded=False,
                 escalate_failure=False,
             ):
+                _v2_queue_diary_entry(
+                    runtime_task_id,
+                    "discovery",
+                    "Goal: " + goal_text[:500] +
+                    "\nUpdate: The stale permission wait was cleared after checking the authoritative "
+                    "remote state (" + str(remote_status or "missing") + "). The protected action "
+                    "was not replayed; the original task transcript is ready to resume.",
+                    "approval-cleared:" + runtime_task_id + ":" + approval_hash + ":" + str(remote_status or "missing"),
+                )
+                sync_phone_outbox()
                 print(
                     "KXKO V2: stale permission wait cleared; the original task was resumed "
                     "with a safe failure result. The blocked action was not replayed.",
@@ -7916,6 +8021,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "reason": result.reason,
         "final": result.content[:4000],
     })
+    _v2_record_session_diary(runtime_task_id, goal_text, result)
     print(
         "KXKO V2 TASK RESULT:",
         result.status,
@@ -7957,24 +8063,42 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     )
                 except Exception:
                     pass
-        if result.content and phone_enabled():
+        if phone_enabled():
             conversation_id = str(owner_task_messages[-1][1]) if len(owner_task_messages[-1]) > 1 else str(uuid.uuid4())
-            message_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                "kxko-v2-reply:" + runtime_task_id + ":" + result.status + ":" + str(result.turns) + ":" + str(time.time_ns()),
-            ))
+            reply_body = _v2_owner_status_reply(result, goal_text)
+            owner_ids = [
+                str(row[0]) for row in owner_task_messages
+                if isinstance(row, (list, tuple)) and row
+            ]
+            reply_key = hashlib.sha256(
+                (runtime_task_id + ":" + ",".join(owner_ids) + ":" + result.status +
+                 ":" + str(result.turns) + ":" + reply_body).encode("utf-8")
+            ).hexdigest()
+            event_id = "message:v2-reply:" + reply_key
+            message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, event_id))
             queue_phone_command(
                 "message",
                 {
                     "id": message_id,
                     "conversation_id": conversation_id,
-                    "body": redact_sensitive(result.content)[:4000],
+                    "body": reply_body,
                     "message_type": "message",
                 },
-                event_id="message:" + message_id,
+                event_id=event_id,
             )
             sync_phone_outbox()
-        mark_phone_messages_processed([row[0] for row in owner_task_messages if isinstance(row, (list, tuple)) and row])
+            with database_connection() as con:
+                delivery = con.execute(
+                    "SELECT sent_at FROM phone_outbox WHERE id=?",
+                    (event_id,),
+                ).fetchone()
+            if delivery and delivery[0]:
+                mark_phone_messages_processed(owner_ids)
+            else:
+                print(
+                    "OWNER MESSAGE: reply remains queued; inbound message stays pending until delivery is confirmed.",
+                    "| task=" + runtime_task_id,
+                )
     # A cycle time slice ending is a normal checkpoint, not a task failure.
     # Let the main scheduler resume the same stable task ID on its next cycle.
     return (
