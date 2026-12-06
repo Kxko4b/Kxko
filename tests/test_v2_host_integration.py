@@ -762,7 +762,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             )
             wait_task_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                "kxko-approval-wait:" + task_id + ":" + approval_hash,
+                "kxko-approval-wait:" + task_id + ":" + approval_hash + ":chunk:1",
             ))
             journal.create("Independent work", task_id=wait_task_id)
             journal.set_status(wait_task_id, "paused")
@@ -899,7 +899,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             )
             wait_task_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                "kxko-approval-wait:" + task_id + ":" + approval_hash,
+                "kxko-approval-wait:" + task_id + ":" + approval_hash + ":chunk:1",
             ))
             journal.create("Independent work", task_id=wait_task_id)
             journal.set_status(wait_task_id, "completed")
