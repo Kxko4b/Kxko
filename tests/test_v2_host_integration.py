@@ -708,7 +708,7 @@ class V2HostIntegrationTests(unittest.TestCase):
             )
             wait_task_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                "kxko-approval-wait:" + task_id + ":" + approval_hash,
+                "kxko-approval-wait:" + task_id + ":" + approval_hash + ":chunk:1",
             ))
 
             with (
@@ -815,6 +815,7 @@ class V2HostIntegrationTests(unittest.TestCase):
                 patch.dict(os.environ, {
                     "KXKO_V2_AGENT_ENABLED": "true",
                     "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS": "1",
                 }),
             ):
                 result = kxko.run_kxko_v2_session(
