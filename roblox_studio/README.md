@@ -79,3 +79,16 @@ A successful integration check requires live evidence from the same open place:
 
 Installing the plugin is not proof that it is connected. Kxko must report a
 disconnected-plugin timeout if Studio does not poll the bridge.
+
+## Kxko Rail Builder plugin
+
+The separate Rail Builder plugin source is preserved at
+`roblox_studio/KxkoRailBuilder.plugin.lua`. It provides a **Kxko Rail Builder**
+toolbar and dock widget for placing straight track, curves, points/switches and
+three-aspect signals into `Workspace.CustomRailLayout`.
+
+This is a separate Studio plugin from **KxkoBridge**. Do not disable or replace
+`RobloxStudioBridge.plugin.lua` when restoring the Rail Builder. If the Rail
+Builder toolbar is missing, verify only the Rail Builder plugin entry and restore
+it from the saved source file. The source does not install itself automatically;
+installation and verification must be completed in the owner's open Studio session.
