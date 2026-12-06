@@ -862,5 +862,58 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(read.description, "Read a local file.")
 
 
+    def test_live_owner_message_is_injected_before_next_model_turn(self):
+        requests = []
+        acknowledged = []
+        polled = [{"message_id": "phone-42", "conversation_id": "chat-1",
+                   "type": "message", "text": "Correction: build a small village, not a town."}]
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            self.assertEqual(messages[-1]["role"], "user")
+            payload = json.loads(messages[-1]["content"])
+            self.assertEqual(payload["owner_messages"][0]["message_id"], "phone-42")
+            self.assertIn("small village", payload["owner_messages"][0]["text"])
+            return {"message": {"role": "assistant", "content": "Understood; I will build a small village."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            poll_owner_messages=lambda: polled,
+            acknowledge_owner_messages=lambda ids: acknowledged.extend(ids),
+        )
+        result = agent.run(system_prompt="s", task="Build the railway scene.")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(acknowledged, ["phone-42"])
+        self.assertTrue(any(
+            message.get("role") == "user" and "phone-42" in message.get("content", "")
+            for message in result.messages
+        ))
+
+    def test_live_owner_message_poll_deduplicates_already_injected_ids(self):
+        calls = []
+        def transport(messages, tools, model):
+            calls.append(copy.deepcopy(messages))
+            return {"message": {"role": "assistant", "content": "Done."}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda *args: None,
+            poll_owner_messages=lambda: [
+                {"message_id": "already-seen", "text": "Do not duplicate this."}
+            ],
+        )
+        result = agent.run(
+            system_prompt="s",
+            task=json.dumps({"owner_messages": [{"message_id": "already-seen", "text": "Original."}]}),
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(calls[0]), 2)
+        self.assertEqual(calls[0][-1]["role"], "user")
+        self.assertNotIn("Do not duplicate", calls[0][-1]["content"])
+
 if __name__ == "__main__":
     unittest.main()
