@@ -106,3 +106,12 @@ class PhoneBridge:
             "permission_request", dedupe_key=dedupe_key, action=action,
             action_hash=action_hash, summary=summary, reason=reason,
         )
+
+    def permission_status(self, action_hash):
+        """Return the authoritative state of the exact one-time owner permission."""
+        value = self.request("permission_status", action_hash=str(action_hash))
+        if not isinstance(value, dict) or value.get("status") not in {
+            "pending", "approved", "consumed", "rejected", "missing"
+        }:
+            raise PhoneBridgeError("Phone bridge returned an invalid permission status.")
+        return value
