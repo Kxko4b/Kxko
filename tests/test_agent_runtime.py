@@ -989,6 +989,31 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertFalse(duplicate["success"])
         self.assertEqual(duplicate["error_type"], "duplicate_scenery_batch")
 
+    def test_resumed_task_restores_scenery_batch_budget(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {"type": "object"})],
+            execute_tool=lambda *args: {"success": True},
+            max_scenery_batches=1,
+        )
+        arguments = {"operation": "scenery_batch", "groups": [{"name": "House01"}]}
+        messages = [
+            {"role": "assistant", "tool_calls": [{
+                "id": "batch-1",
+                "type": "function",
+                "function": {"name": "roblox_studio", "arguments": json.dumps(arguments)},
+            }]},
+            {"role": "tool", "tool_call_id": "batch-1", "name": "roblox_studio",
+             "content": json.dumps({"success": True, "created_groups": 1, "created_parts": 30})},
+        ]
+        agent._restore_scenery_batch_state(messages)
+        blocked = agent._execute_one({
+            "id": "batch-2", "name": "roblox_studio",
+            "arguments": {"operation": "scenery_batch", "groups": [{"name": "House02"}]},
+        })[1]
+        self.assertEqual(agent._scenery_batch_count, 1)
+        self.assertEqual(blocked["error_type"], "scenery_batch_limit")
+
     def test_owner_message_arriving_between_tool_calls_defers_remaining_actions(self):
         requests = []
         executed = []
