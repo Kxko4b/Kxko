@@ -1002,6 +1002,64 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(calls[0][-1]["role"], "user")
         self.assertNotIn("Do not duplicate", calls[0][-1]["content"])
 
+    def test_duplicate_roblox_observation_is_a_blocked_tool_failure(self):
+        executed = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
+            tools=[ToolSpec("roblox_studio", "Roblox", {
+                "type": "object",
+                "properties": {"operation": {"type": "string"}},
+            })],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+        )
+        first_call = {
+            "id": "status-1",
+            "name": "roblox_studio",
+            "arguments": {"operation": "status"},
+        }
+        first = agent._execute_one(first_call)[1]
+        duplicate = agent._execute_one({**first_call, "id": "status-2"})[1]
+
+        self.assertTrue(first["success"])
+        self.assertFalse(duplicate["success"])
+        self.assertEqual(duplicate["status"], "blocked")
+        self.assertEqual(duplicate["error_type"], "duplicate_observation")
+        self.assertTrue(agent.is_tool_failure(duplicate))
+        self.assertEqual(len(executed), 1)
+
+    def test_repeated_duplicate_roblox_observations_pause_the_agent(self):
+        requests = []
+        executed = []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            call_number = len(requests)
+            return {"message": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "status-" + str(call_number),
+                    "function": {
+                        "name": "roblox_studio",
+                        "arguments": json.dumps({"operation": "status"}),
+                    },
+                }],
+            }}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[ToolSpec("roblox_studio", "Roblox", {
+                "type": "object",
+                "properties": {"operation": {"type": "string"}},
+            })],
+            execute_tool=lambda name, args: executed.append((name, args)) or {"success": True},
+        )
+        result = agent.run(system_prompt="s", task="inspect the Roblox connection")
+
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(result.tool_calls, 4)
+
     def test_duplicate_diary_write_is_suppressed_within_agent_run(self):
         executed = []
         agent = ContinuousToolAgent(
