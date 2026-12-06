@@ -513,9 +513,10 @@ class V2HostIntegrationTests(unittest.TestCase):
             def sync():
                 order.append("sync")
                 with closing(sqlite3.connect(database_path)) as con, con:
+                    # This test queues one permission event; don't depend on a
+                    # local closure variable from the queue callback.
                     con.execute(
-                        "UPDATE phone_outbox SET sent_at='delivered' WHERE id=?",
-                        (event_id,),
+                        "UPDATE phone_outbox SET sent_at='delivered' WHERE sent_at IS NULL"
                     )
                 return 1
 
