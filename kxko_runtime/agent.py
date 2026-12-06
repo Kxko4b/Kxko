@@ -526,16 +526,23 @@ class ContinuousToolAgent:
             canonical_observation = self._canonical_roblox_arguments(arguments, operation)
             signature = self._failure_signature(name, canonical_observation, "observation")
             if signature in self._observation_signatures:
+                failure_signature = self._failure_signature(
+                    name, canonical_observation, "duplicate_observation_blocked"
+                )
+                with self._failure_lock:
+                    occurrence = self._failure_counts.get(failure_signature, 0) + 1
+                    self._failure_counts[failure_signature] = occurrence
                 return call, {
                     "success": False,
                     "status": "blocked",
                     "duplicate_suppressed": True,
                     "error_type": "duplicate_observation",
+                    "repeated_count": occurrence,
                     "error": (
                         "Repeated identical read-only Studio observation blocked. "
                         "No fresh status/Explorer request was sent. Use the earlier result, "
-                        "or choose a genuinely different diagnostic/action. Repeating this "
-                        "blocked request counts as a tool failure and will pause the task."
+                        "or choose a genuinely different diagnostic/action. This repeated "
+                        "request is counted toward the identical-failure circuit breaker."
                     ),
                 }
             self._observation_signatures.add(signature)
