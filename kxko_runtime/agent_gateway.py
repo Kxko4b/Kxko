@@ -178,7 +178,10 @@ class SupabaseToolTransport:
         allowed_local_tools = {
             "list_files", "read_file", "write_file", "edit_file",
             "list_applications", "get_active_window", "observe_desktop",
-            "open_application",
+            "open_application", "roblox_studio",
+            "inspect_blender_file", "add_blender_objects_to_file",
+            "list_blender_projects", "create_blender_scene",
+            "add_blender_objects", "save_blender_project",
         }
         local_tools = [
             item for item in tools
@@ -420,13 +423,22 @@ class SupabaseToolTransport:
         if self._assist_only:
             self._fallback_turns += 1
             if self._fallback_turns % 5 != 0:
-                result = self._multi_provider_fallback(
-                    messages, tools,
-                    "native tool gateway is in cooldown after a recent upstream failure",
-                )
-                result["fallback_from"] = "kxko-agent-v2"
-                result["fallback_reason"] = "native_gateway_cooldown"
-                return result
+                fallback_reason = "native tool gateway is in cooldown after a recent upstream failure"
+                try:
+                    result = self._multi_provider_fallback(messages, tools, fallback_reason)
+                    result["fallback_from"] = "kxko-agent-v2"
+                    result["fallback_reason"] = "native_gateway_cooldown"
+                    return result
+                except Exception as hosted_error:
+                    print(
+                        "KXKO HOSTED FALLBACK FAILED; switching to local Ollama:",
+                        str(hosted_error)[:700],
+                    )
+                    result = self._local_ollama_decision(messages, tools)
+                    result["fallback_from"] = "hosted_ai_assist"
+                    result["fallback_reason"] = str(hosted_error)[:700]
+                    result["local_fallback"] = True
+                    return result
             primary = self.model
         else:
             primary = (model or self.model).strip()
@@ -489,7 +501,7 @@ class SupabaseToolTransport:
                         "paid models are disabled",
                     ))
                 )
-                if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
+                if error.code in {401, 402, 403, 429, 502, 503, 504} or catalogue_unavailable:
                     fallback_reason = (
                         "primary model=" + candidate + " HTTP " + str(error.code)
                         + ": " + str(detail)[:1500]
@@ -528,12 +540,25 @@ class SupabaseToolTransport:
             return result
 
         if fallback_reason:
-            result = self._multi_provider_fallback(messages, tools, fallback_reason)
-            self._assist_only = True
-            self._fallback_turns = 0
-            result["fallback_from"] = "kxko-agent-v2"
-            result["fallback_reason"] = fallback_reason
-            return result
+            try:
+                result = self._multi_provider_fallback(messages, tools, fallback_reason)
+                result["fallback_from"] = "kxko-agent-v2"
+                result["fallback_reason"] = fallback_reason
+                self._assist_only = True
+                self._fallback_turns = 0
+                return result
+            except Exception as hosted_error:
+                print(
+                    "KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:",
+                    str(hosted_error)[:700],
+                )
+                result = self._local_ollama_decision(messages, tools)
+                result["fallback_from"] = "hosted_ai_assist"
+                result["fallback_reason"] = str(hosted_error)[:700]
+                result["local_fallback"] = True
+                self._assist_only = True
+                self._fallback_turns = 0
+                return result
 
         raise RuntimeError(
             "All configured native-tool models exhausted their daily/provider quota. "
