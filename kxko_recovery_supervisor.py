@@ -140,6 +140,19 @@ def read_paused_tasks() -> list[dict[str, Any]]:
                 continue
             messages = session.get("messages", [])
             tail = messages[-8:] if isinstance(messages, list) else []
+            owner_message_ids = []
+            if isinstance(messages, list):
+                for message in messages[-30:]:
+                    if not isinstance(message, dict) or message.get("role") != "user":
+                        continue
+                    try:
+                        user_payload = json.loads(str(message.get("content") or ""))
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(user_payload, dict):
+                        for owner_message in user_payload.get("owner_messages", []):
+                            if isinstance(owner_message, dict) and owner_message.get("message_id"):
+                                owner_message_ids.append(str(owner_message["message_id"])[:100])
             evidence = json.dumps(tail, ensure_ascii=False, default=str)
             incidents.append({
                 "task_id": str(row["task_id"]),
@@ -148,6 +161,7 @@ def read_paused_tasks() -> list[dict[str, Any]]:
                 "updated_at": float(row["updated_at"]),
                 "turns": int(session.get("turns", 0) or 0),
                 "tool_calls": int(session.get("tool_calls", 0) or 0),
+                "owner_message_ids": sorted(set(owner_message_ids)),
                 "evidence": redact(evidence)[:9000],
             })
         except (ValueError, TypeError, AttributeError):
@@ -475,6 +489,10 @@ def read_tool_incidents() -> list[dict[str, Any]]:
             "task_id": str(event.get("task_id") or "tool-event-" + str(event["event_id"]))[:200],
             "goal": str(event.get("goal") or "Autonomous Kxko tool execution")[:1500],
             "reason": str(event.get("reason") or "tool_failure")[:300],
+            "tool": str(event.get("tool") or "")[:120],
+            "operation": str(event.get("operation") or "")[:180],
+            "arguments": str(event.get("arguments") or "")[:1600],
+            "result": str(event.get("result") or "")[:3000],
             "updated_at": created_at,
             "turns": 0, "tool_calls": 1,
             "evidence": redact(json.dumps(evidence, ensure_ascii=False, default=str))[:9000],
@@ -514,14 +532,25 @@ def process_incidents() -> None:
         item["owner_approval_active"] = approval_mode.get("active") is True
         item["authorization_mode"] = approval_mode.get("mode", "normal")
         item["authorization_expires_at"] = approval_mode.get("allow_until")
+        if item.get("source") == "tool_notification":
+            fingerprint_context = {
+                "source": "tool_notification",
+                "tool": item.get("tool"),
+                "operation": item.get("operation"),
+                "arguments": item.get("arguments"),
+                "result": item.get("result"),
+            }
+        else:
+            fingerprint_context = {
+                "source": "paused_runtime_task",
+                "owner_message_ids": item.get("owner_message_ids", []),
+            }
         material = json.dumps({
-            "recovery_policy_version": 3,
-            "event_id": item.get("event_id"),
-            "task_id": item["task_id"], "reason": item["reason"],
-            # Runtime updated_at can change when a paused checkpoint is rewritten
-            # without new evidence. Exclude it so the same incident is diagnosed once.
-            "evidence": item["evidence"],
+            "recovery_policy_version": 4,
+            "task_id": item["task_id"],
+            "reason": item["reason"],
             "authorization_mode": item["authorization_mode"],
+            **fingerprint_context,
         }, sort_keys=True, ensure_ascii=False)
         fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
         if already_recorded(fingerprint):
