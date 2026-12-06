@@ -2021,6 +2021,49 @@ def roblox_action_evaluation(action, result):
                 "to check the change before adding more."
             ),
         }
+    if operation == "output":
+        entries = payload.get("entries", [])
+        plugin_http_warnings = [
+            str(item.get("message", ""))
+            for item in entries
+            if isinstance(item, dict)
+            and "HttpService permission denied" in str(item.get("message", ""))
+        ]
+        error_count = int(payload.get("errors", 0) or 0)
+        warning_count = int(payload.get("warnings", 0) or 0)
+        if plugin_http_warnings:
+            return {
+                "assessment": (
+                    "Studio Output was retrieved, but it contains "
+                    + str(len(plugin_http_warnings))
+                    + " HttpService permission warning(s) from a third-party plugin. "
+                    "This is a plugin/network-permission issue, not evidence that Place1 itself is broken."
+                ),
+                "usefulness": "low",
+                "next_direction": (
+                    "Do not repeat Output polling or edit Place1 to fix this third-party plugin warning. "
+                    "Continue by inspecting the actual Place1 Explorer hierarchy and existing game scripts. "
+                    "Only investigate plugin permissions if the owner explicitly requests plugin repair."
+                ),
+            }
+        if error_count or warning_count:
+            return {
+                "assessment": (
+                    "Studio Output was retrieved and reports "
+                    + str(error_count) + " error(s) and "
+                    + str(warning_count) + " warning(s)."
+                ),
+                "usefulness": "low" if error_count else "medium",
+                "next_direction": (
+                    "Inspect the specific game-related Output entries and fix only errors attributable "
+                    "to Place1. Ignore unrelated third-party plugin warnings."
+                ),
+            }
+        return {
+            "assessment": "Studio Output was retrieved and reports no errors or warnings.",
+            "usefulness": "medium",
+            "next_direction": "Continue with the next evidence-based improvement in the existing Place1 game.",
+        }
     if operation == "read_script":
         return {
             "assessment": "Successfully read the requested script from the existing live Roblox place.",
