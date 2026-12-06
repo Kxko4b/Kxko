@@ -100,6 +100,13 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     python_files = [p for p in paths if p.endswith(".py")]
     ts_files = [p for p in paths if p.endswith(".ts")]
     js_files = [p for p in paths if p.endswith(".js")]
+    test_files = [
+        p for p in paths
+        if p.startswith("tests/") and Path(p).name.startswith("test_")
+    ]
+    source_files = [p for p in paths if not p.startswith("tests/") and Path(p).suffix in {".py", ".ts", ".js"}]
+    if source_files and not test_files:
+        raise RepairRejected("Code changes must include at least one focused regression test.")
     for rel in paths:
         target = (worktree / rel).resolve()
         if worktree.resolve() not in target.parents:
@@ -108,16 +115,31 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
             raise RepairRejected(f"Patch target is not a regular file: {rel}")
     if python_files:
         _run([sys.executable, "-m", "py_compile", *python_files], worktree, 120)
-        if (worktree / "tests").is_dir():
-            _run([os.environ.get("PYTHON", "python"), "-m", "unittest", "discover", "-s", "tests"], worktree, 300)
+    if any(p.endswith(".py") for p in test_files):
+        for test_file in test_files:
+            if test_file.endswith(".py"):
+                _run([
+                    sys.executable, "-m", "unittest", "discover",
+                    "-s", "tests", "-p", Path(test_file).name,
+                ], worktree, 180)
     if ts_files:
         deno = _run(["where.exe", "deno"] if os.name == "nt" else ["which", "deno"], worktree, 10).splitlines()[0].strip()
         _run([deno, "check", *ts_files], worktree, 120)
+        ts_tests = [p for p in test_files if p.endswith(".ts")]
+        if ts_tests:
+            _run([deno, "test", *ts_tests], worktree, 180)
+        elif any(p not in test_files for p in ts_files):
+            raise RepairRejected("TypeScript code changes require a focused Deno test.")
     if js_files:
         node = _run(["where.exe", "node"] if os.name == "nt" else ["which", "node"], worktree, 10).splitlines()[0].strip()
         for rel in js_files:
             _run([node, "--check", rel], worktree, 30)
-    return "syntax checks and available test suites passed"
+        js_tests = [p for p in test_files if p.endswith(".js")]
+        if js_files and not js_tests:
+            raise RepairRejected("JavaScript code changes require a focused JavaScript test.")
+        for rel in js_tests:
+            _run([node, "--test", rel], worktree, 180)
+    return "syntax checks and focused regression tests passed"
 
 
 def apply_nvidia_repair(
