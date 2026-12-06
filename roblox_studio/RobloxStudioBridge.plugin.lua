@@ -413,6 +413,7 @@ local function execute(command)
             createdRoot = true
         end
         local createdGroups = {}
+        local replacements = {}
         local totalParts = 0
         local ok, detail = pcall(function()
             local seenGroups = {}
@@ -423,16 +424,20 @@ local function execute(command)
                 end
                 if seenGroups[group.name] then error("Duplicate scenery group in batch") end
                 seenGroups[group.name] = true
-                if root:FindFirstChild(group.name) then
-                    error("Scenery group already exists: " .. group.name)
+                local existing = root:FindFirstChild(group.name)
+                if existing and not existing:IsA("Model") then
+                    error("Existing scenery group is not a Model: " .. group.name)
                 end
                 if type(group.parts) ~= "table" or #group.parts < 1 or #group.parts > 250 then
                     error("Invalid part list for scenery group " .. group.name)
                 end
+                -- Build a complete replacement beside the old group. The old
+                -- model is kept intact unless every group in this batch builds.
                 local model = Instance.new("Model")
-                model.Name = group.name
+                model.Name = "__KxkoPending_" .. group.name
                 model.Parent = root
                 table.insert(createdGroups, model)
+                table.insert(replacements, {old = existing, new = model, name = group.name})
                 for _, item in ipairs(group.parts) do
                     if type(item) ~= "table" or type(item.name) ~= "string"
                         or not string.match(item.name, "^[A-Za-z0-9_]+$")
@@ -460,6 +465,12 @@ local function execute(command)
             end
             if createdRoot then root:Destroy() end
             error(tostring(detail))
+        end
+        for _, replacement in ipairs(replacements) do
+            if replacement.old and replacement.old.Parent then
+                replacement.old:Destroy()
+            end
+            replacement.new.Name = replacement.name
         end
         if createdRoot then root.Parent = parent end
         return {
