@@ -7030,50 +7030,117 @@ def _v2_provider_retry_remaining(runtime_task, current_time=None):
     return max(0, int(retry_seconds - (now_value - failed_at)))
 
 
-def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
-    """Return NVIDIA's diagnosis only after its verified repair reached main."""
+def _v2_nvidia_recovery_incident(task_id, pause_reason):
+    """Read the latest independent NVIDIA incident record for this exact paused task."""
     state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
     incident_db = state_dir / "recovery_incidents.sqlite3"
     if not incident_db.exists():
         return None
     try:
         with closing(sqlite3.connect(f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
-            rows = con.execute(
-                "SELECT diagnosis_json FROM incidents "
-                "WHERE task_id=? AND reason=? AND status='verified_main_push_owner_review' "
-                "ORDER BY updated_at DESC LIMIT 5",
+            row = con.execute(
+                "SELECT status,diagnosis_json,updated_at FROM incidents "
+                "WHERE task_id=? AND reason=? ORDER BY updated_at DESC LIMIT 1",
                 (str(task_id), str(pause_reason)),
-            ).fetchall()
+            ).fetchone()
     except (sqlite3.Error, OSError):
         return None
-    for (raw,) in rows:
-        try:
-            stored = json.loads(raw or "{}")
-            if not isinstance(stored, dict):
-                continue
-            analysis = stored.get("analysis", {})
-            repair = stored.get("repair", {})
-            if not isinstance(analysis, dict) or not isinstance(repair, dict):
-                continue
-            if (
-                analysis.get("requires_owner_approval") is False
-                and str(analysis.get("confidence") or "").casefold() == "high"
-                and isinstance(analysis.get("safe_repair_plan"), list)
-                and bool(analysis.get("safe_repair_plan"))
-                and repair.get("pushed_to_main") is True
-                and repair.get("force_pushed") is False
-            ):
-                return {
-                    **analysis,
-                    "verified_repair": {
-                        "branch": "main",
-                        "changed_files": repair.get("changed_files", []),
-                        "verification": repair.get("verification"),
-                    },
-                }
-        except (TypeError, ValueError):
-            continue
+    if not row:
+        return None
+    status, raw, updated_at = row
+    try:
+        stored = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    return {
+        "status": str(status or "unknown"),
+        "diagnosis": stored,
+        "updated_at": float(updated_at or 0),
+    }
+
+
+def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
+    """Return a strictly verified NVIDIA handoff, either diagnosis-only or tested source repair."""
+    incident = _v2_nvidia_recovery_incident(task_id, pause_reason)
+    if not incident:
+        return None
+    stored = incident.get("diagnosis", {})
+    if not isinstance(stored, dict):
+        return None
+    analysis = stored.get("analysis", {})
+    if not isinstance(analysis, dict):
+        return None
+
+    common_gate = (
+        analysis.get("requires_owner_approval") is False
+        and str(analysis.get("confidence") or "").casefold() == "high"
+        and isinstance(analysis.get("safe_repair_plan"), list)
+        and bool(analysis.get("safe_repair_plan"))
+        and bool(analysis.get("verification_plan"))
+    )
+    if not common_gate:
+        return None
+
+    if incident.get("status") == "verified_diagnosis_safe_to_resume":
+        if analysis.get("code_change_required") is not False:
+            return None
+        return {
+            **analysis,
+            "verified_recovery": {
+                "mode": "diagnosis_only",
+                "code_change_required": False,
+                "nvidia_model": stored.get("model"),
+                "verified_at": incident.get("updated_at"),
+            },
+        }
+
+    if incident.get("status") == "verified_main_push_owner_review":
+        repair = stored.get("repair", {})
+        if (
+            not isinstance(repair, dict)
+            or analysis.get("code_change_required") is not True
+            or repair.get("pushed_to_main") is not True
+            or repair.get("force_pushed") is not False
+        ):
+            return None
+        return {
+            **analysis,
+            "verified_recovery": {
+                "mode": "tested_code_repair",
+                "branch": "main",
+                "changed_files": repair.get("changed_files", []),
+                "verification": repair.get("verification"),
+                "nvidia_model": stored.get("model"),
+                "verified_at": incident.get("updated_at"),
+            },
+        }
     return None
+
+
+def _v2_nvidia_recovery_hold_details(task_id, pause_reason):
+    """Describe why the supervisor has not authorised a recovery handoff."""
+    incident = _v2_nvidia_recovery_incident(task_id, pause_reason)
+    if not incident:
+        return "No matching incident record is available in the supervisor journal."
+    stored = incident.get("diagnosis", {})
+    analysis = stored.get("analysis", {}) if isinstance(stored, dict) else {}
+    repair = stored.get("repair", {}) if isinstance(stored, dict) else {}
+    parts = ["supervisor_status=" + str(incident.get("status") or "unknown")]
+    if isinstance(analysis, dict):
+        if analysis.get("confidence") is not None:
+            parts.append("confidence=" + str(analysis.get("confidence")))
+        if analysis.get("requires_owner_approval") is not None:
+            parts.append("requires_owner_approval=" + str(analysis.get("requires_owner_approval")))
+        if analysis.get("code_change_required") is not None:
+            parts.append("code_change_required=" + str(analysis.get("code_change_required")))
+        root_cause = str(analysis.get("root_cause") or analysis.get("diagnosis") or "").strip()
+        if root_cause:
+            parts.append("diagnosis=" + redact_sensitive(root_cause)[:350])
+    if isinstance(repair, dict) and repair.get("error"):
+        parts.append("repair=" + redact_sensitive(str(repair.get("error")))[:500])
+    return " | ".join(parts)
 
 
 def _v2_owner_status_reply(result, goal_text):
@@ -7523,6 +7590,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             identity = "cycle:" + str(context.get("cycle_number", ""))
         runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + identity))
 
+    nvidia_recovery_diagnosis = None
     runtime_task = runtime_journal.get(runtime_task_id)
     if runtime_task is None:
         runtime_journal.create(goal_text, [], task_id=runtime_task_id)
@@ -7574,12 +7642,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         }:
             diagnosis = _v2_nvidia_safe_recovery_diagnosis(runtime_task_id, pause_reason)
             if diagnosis is None:
+                hold_details = _v2_nvidia_recovery_hold_details(runtime_task_id, pause_reason)
                 print(
-                    "KXKO V2: recovery hold remains active; awaiting a verified NVIDIA diagnosis.",
+                    "KXKO V2: recovery hold remains active; no qualifying verified NVIDIA handoff is available.",
                     "| task=" + runtime_task_id,
                     "| reason=" + pause_reason,
+                    "| " + str(hold_details)[:900],
                 )
                 return True
+            nvidia_recovery_diagnosis = diagnosis
 
             # NVIDIA has diagnosed this exact scenery-schema failure as high
             # confidence and not requiring owner approval. Do not replay the
@@ -7676,6 +7747,12 @@ Important distinctions:
         task_instruction,
         goal_text,
     )
+    if nvidia_recovery_diagnosis is not None:
+        task_payload["verified_nvidia_recovery"] = _v2_redact_value({
+            "verification_status": "NVIDIA diagnosis accepted by the independent recovery supervisor",
+            "diagnosis": nvidia_recovery_diagnosis,
+            "owner_goal": goal_text,
+        }, max_string_chars=12000)
     task_text = json.dumps(task_payload, ensure_ascii=False, default=str)
 
     tool_fields = {
@@ -9019,6 +9096,18 @@ Important distinctions:
             "state and local project context; do not browse the internet unless the project "
             "cannot be advanced without specific current external information. Complete one "
             "coherent independent work chunk, verify it, and then stop."
+        )
+    if nvidia_recovery_diagnosis is not None:
+        capability_discovery_prompt += (
+            "\\n\\nVERIFIED NVIDIA INCIDENT-RECOVERY HANDOFF:\\n"
+            "The task payload contains verified_nvidia_recovery from the independent "
+            "NVIDIA recovery supervisor. This is a high-confidence, owner-approval-free "
+            "diagnosis with a concrete repair plan. Continue the existing owner task, "
+            "apply only the listed repair steps that are relevant to the live state, and "
+            "verify every result with actual tool evidence. The diagnosis is not proof "
+            "that the desktop/Roblox operation is already fixed. Do not replay the old "
+            "failed tool call blindly, do not change the owner's task, and do not claim "
+            "completion until the real issue is resolved and verified."
         )
     system_prompt = (
         KXKO_V2_SYSTEM_PROMPT
