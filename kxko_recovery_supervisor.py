@@ -160,6 +160,20 @@ def already_recorded(fingerprint: str) -> bool:
     return True
 
 
+def diagnosis_is_safe_to_resume(analysis: Any) -> bool:
+    """A diagnosis-only handoff is safe only when NVIDIA explicitly says no code patch is needed."""
+    return (
+        isinstance(analysis, dict)
+        and str(analysis.get("confidence") or "").casefold() == "high"
+        and analysis.get("requires_owner_approval") is False
+        and analysis.get("code_change_required") is False
+        and isinstance(analysis.get("safe_repair_plan"), list)
+        and bool(analysis.get("safe_repair_plan"))
+        and isinstance(analysis.get("verification_plan"), (list, str))
+        and bool(analysis.get("verification_plan"))
+    )
+
+
 def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnosis: dict[str, Any]) -> None:
     stamp = time.time()
     with closing(sqlite3.connect(INCIDENT_DB, timeout=10)) as con, con:
@@ -182,7 +196,10 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
         "Do not request secrets. Do not recommend bypassing approvals or safety checks. "
         "Return JSON with: root_cause, evidence, confidence (low/medium/high), "
         "safe_repair_plan (ordered steps), verification_plan, requires_owner_approval (boolean), "
-        "do_not_resume_until (string). Do not claim to have changed anything. "
+        "code_change_required (boolean), and do_not_resume_until (string). "
+        "Set code_change_required=false only when the cause can be repaired and verified "
+        "through the primary agent's existing tools without changing repository source code. "
+        "Set it true when a source-code change is required. Do not claim to have changed anything. "
         "You may propose a minimal code repair as a separate patch request; do not claim changes were applied.\n\n"
         "INCIDENT:\n" + json.dumps(item, ensure_ascii=False) +
         "\n\nREDACTED RECENT LOG CONTEXT:\n" + log_context[-12000:]
@@ -319,8 +336,12 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
 
 def process_incidents() -> None:
     logs = recent_log_context()
-    for item in read_paused_tasks():
+    paused = read_paused_tasks()
+    if not paused:
+        LOG.debug("No paused runtime incidents currently require NVIDIA diagnosis.")
+    for item in paused:
         material = json.dumps({
+            "recovery_policy_version": 2,
             "task_id": item["task_id"], "reason": item["reason"],
             "updated_at": item["updated_at"], "evidence": item["evidence"],
         }, sort_keys=True, ensure_ascii=False)
@@ -339,13 +360,21 @@ def process_incidents() -> None:
                 item["task_id"], diagnosis.get("model"), diagnosis.get("cycle_id"),
             )
             LOG.warning("NVIDIA ANALYSIS: %s", json.dumps(analysis, ensure_ascii=False)[:12000])
-            if (
+            if diagnosis_is_safe_to_resume(analysis):
+                record_incident(item, fingerprint, "verified_diagnosis_safe_to_resume", diagnosis)
+                LOG.warning(
+                    "NVIDIA diagnosis verified; handing the exact recovery plan back to the primary task | "
+                    "task=%s | model=%s | code_change_required=false",
+                    item["task_id"], diagnosis.get("model"),
+                )
+            elif (
                 isinstance(analysis, dict)
                 and analysis.get("confidence") == "high"
                 and analysis.get("requires_owner_approval") is False
+                and analysis.get("code_change_required") is True
             ):
                 try:
-                    # Import only at the repair stage. A missing/broken
+                    # Import only at the code-repair stage. A missing/broken
                     # repair module must be recorded as a repair failure, not crash
                     # the independent monitor before it can keep diagnosing incidents.
                     from kxko_repair_engine import apply_nvidia_repair
