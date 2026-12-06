@@ -5949,6 +5949,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         }
 
     if kind == "read_file":
+        if roblox_game_mode_active() and not is_roblox_plugin_read_target(action):
+            raise PermissionError(
+                "The active Roblox development task is Studio-only. Do not read workspace or repository "
+                "files; inspect and change the existing Place1 through roblox_studio."
+            )
         path = safe_path(action["path"], approved_path)
 
         if not path.is_file():
@@ -6014,6 +6019,11 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return json.dumps(listing, ensure_ascii=False)
 
     if kind == "list_files":
+        if roblox_game_mode_active():
+            raise PermissionError(
+                "The active Roblox development task is Studio-only. Do not inventory workspace files; "
+                "inspect the existing Place1 through roblox_studio."
+            )
         workspace = WORKSPACE.resolve()
         files = []
         seen = set()
