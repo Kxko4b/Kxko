@@ -97,7 +97,14 @@ async function poll() {
     "&order=decided_at.asc&limit=30");
 
   const auditRows = audits ?? [];
+  const stillAuthorised = new Set<string>();
+  for (const permission of permissions ?? []) {
+    if (await automaticAuthorizationStillActive(permission.action)) {
+      stillAuthorised.add(permission.id);
+    }
+  }
   const visiblePermissions = (permissions ?? []).filter((p: any) => {
+    if (!stillAuthorised.has(p.id)) return false;
     const history = auditRows.filter((a: any) => a.request_id === p.id);
     if (!history.length) return true;
     if (history.some((a: any) => a.to_status === "completed")) return false;
@@ -225,7 +232,9 @@ async function notification(b: any) {
   return {};
 }
 
-async function automaticPermissionReason(action: any, actionHash: string): Promise<string | null> {
+async function automaticPermissionReason(
+  action: any, actionHash: string
+): Promise<{ mode: string; expiresAt?: string } | null> {
   // External interactions always require a separate, exact, one-time decision.
   // Temporary mode and saved rules never authorize account creation or messages
   // to real people.
@@ -234,21 +243,50 @@ async function automaticPermissionReason(action: any, actionHash: string): Promi
   const rules = await rest("GET", "kxko_permission_rules",
     "?select=id&owner_id=eq." + OWNER_ID +
     "&action_hash=eq." + encodeURIComponent(actionHash) + "&limit=1");
-  if ((rules ?? []).length) return "always_allowed";
+  if ((rules ?? []).length) return { mode: "always_allowed" };
 
   const now = Date.now();
   const nowFilter = encodeURIComponent(new Date(now).toISOString());
   const modes = await rest("GET", "kxko_permission_mode",
     "?select=allow_until&owner_id=eq." + OWNER_ID +
     "&allow_until=gt." + nowFilter + "&limit=1");
-  const allowUntil = Date.parse(modes?.[0]?.allow_until || "");
+  const expiresAt = modes?.[0]?.allow_until;
+  const allowUntil = Date.parse(expiresAt || "");
   const remaining = allowUntil - now;
   // Treat unexpectedly long/future-dated values as invalid rather than
   // accidentally turning a temporary window into a permanent permission.
   if (remaining > 0 && remaining <= 10 * 60 * 60 * 1000 + 60_000) {
-    return "temporary_10h";
+    return { mode: "temporary_10h", expiresAt: String(expiresAt) };
   }
   return null;
+}
+
+async function automaticAuthorizationStillActive(envelope: any): Promise<boolean> {
+  const mode = envelope?.authorization_mode;
+  if (!mode) return true; // A normal one-time owner approval is independent of these settings.
+
+  if (mode === "always_allowed") {
+    const hash = text(envelope.hash, 200);
+    if (!hash) return false;
+    const rules = await rest("GET", "kxko_permission_rules",
+      "?select=id&owner_id=eq." + OWNER_ID +
+      "&action_hash=eq." + encodeURIComponent(hash) + "&limit=1");
+    return (rules ?? []).length > 0;
+  }
+
+  if (mode === "temporary_10h") {
+    const authorisedUntil = Date.parse(envelope.authorization_expires_at || "");
+    if (!Number.isFinite(authorisedUntil) || authorisedUntil <= Date.now()) return false;
+    const nowFilter = encodeURIComponent(new Date().toISOString());
+    const modes = await rest("GET", "kxko_permission_mode",
+      "?select=allow_until&owner_id=eq." + OWNER_ID +
+      "&allow_until=gt." + nowFilter + "&limit=1");
+    return Boolean(modes?.[0]?.allow_until) &&
+      Date.parse(modes[0].allow_until) === authorisedUntil;
+  }
+
+  // Unknown automatic modes fail closed.
+  return false;
 }
 
 async function permissionRequest(b: any) {
@@ -282,12 +320,16 @@ async function permissionRequest(b: any) {
         {
           status: "approved",
           decided_at: now.toISOString(),
-          action: { action, hash, authorization_mode: automaticReason },
+          action: {
+            action, hash,
+            authorization_mode: automaticReason.mode,
+            ...(automaticReason.expiresAt ? { authorization_expires_at: automaticReason.expiresAt } : {}),
+          },
         }, "return=minimal");
       console.log("[KXKO_BRIDGE] permission_auto_approved", JSON.stringify({
-        action_hash: hash, mode: automaticReason, request_id: pending.id,
+        action_hash: hash, mode: automaticReason.mode, request_id: pending.id,
       }));
-      return { created: false, auto_approved: true, authorization_mode: automaticReason, request_id: pending.id };
+      return { created: false, auto_approved: true, authorization_mode: automaticReason.mode, request_id: pending.id };
     }
     console.log("[KXKO_BRIDGE] permission_deduplicated", JSON.stringify({
       action_hash: hash, status: "pending", request_id: pending.id,
@@ -335,16 +377,20 @@ async function permissionRequest(b: any) {
     owner_id: OWNER_ID,
     summary,
     reason,
-    action: automaticReason ? { action, hash, authorization_mode: automaticReason } : { action, hash },
+    action: automaticReason ? {
+      action, hash,
+      authorization_mode: automaticReason.mode,
+      ...(automaticReason.expiresAt ? { authorization_expires_at: automaticReason.expiresAt } : {}),
+    } : { action, hash },
     status: approvedNow ? "approved" : "pending",
     ...(approvedNow ? { decided_at: now.toISOString() } : {}),
   }, "return=minimal");
 
   if (approvedNow) {
     console.log("[KXKO_BRIDGE] permission_auto_approved", JSON.stringify({
-      action_hash: hash, mode: automaticReason,
+      action_hash: hash, mode: automaticReason.mode,
     }));
-    return { created: true, auto_approved: true, authorization_mode: automaticReason };
+    return { created: true, auto_approved: true, authorization_mode: automaticReason.mode };
   }
 
   await pushKxkoNotification(
@@ -365,14 +411,18 @@ async function permissionStatus(b: any) {
     "?select=id,status,action&owner_id=eq." + OWNER_ID +
     "&status=in.(pending,approved,rejected)&expires_at=gt." + nowFilter +
     "&action=cs." + filter + "&order=requested_at.desc&limit=20");
+  const eligibleRows = [];
+  for (const row of rows ?? []) {
+    if (await automaticAuthorizationStillActive(row.action)) eligibleRows.push(row);
+  }
 
-  const pending = (rows ?? []).find((row: any) => row.status === "pending");
+  const pending = eligibleRows.find((row: any) => row.status === "pending");
   if (pending) return { status: "pending", request_id: pending.id };
 
-  const rejected = (rows ?? []).find((row: any) => row.status === "rejected");
+  const rejected = eligibleRows.find((row: any) => row.status === "rejected");
   if (rejected) return { status: "rejected", request_id: rejected.id };
 
-  const approved = (rows ?? []).filter((row: any) => row.status === "approved");
+  const approved = eligibleRows.filter((row: any) => row.status === "approved");
   if (approved.length) {
     const ids = approved.map((row: any) => row.id).filter(isUuid);
     const audits = ids.length
@@ -418,6 +468,9 @@ async function claimPermission(requestId: string) {
       !actionData.action || typeof actionData.action !== "object" ||
       typeof actionData.hash !== "string") {
     return { claimed: false, error: "stored permission action has an invalid shape" };
+  }
+  if (!(await automaticAuthorizationStillActive(actionData))) {
+    return { claimed: false, error: "automatic approval has expired or been revoked" };
   }
   const audits = await rest("GET", "kxko_permission_audit",
     "?select=id,to_status,created_at&owner_id=eq." + OWNER_ID + "&request_id=eq." + requestId +
