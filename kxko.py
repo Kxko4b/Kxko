@@ -7836,6 +7836,9 @@ def _v2_deliver_owner_status_reply(task_id, owner_task_messages, goal_text, stat
 
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
+    # The session tool-scope guards consult the live goal list. Keep it local
+    # to this session instead of relying on an outer variable that is not in scope.
+    goals = get_goals()
     if not continuous_agent_enabled():
         return None
 
