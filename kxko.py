@@ -2659,21 +2659,37 @@ def rail_builder_phone_reply_block_reason(owner_rows, conversation_id, message_i
     return None
 
 
-def roblox_plugin_repair_requested(messages, goals=None):
-    """Recognise a focused Rail Builder repair even while Place1 remains active."""
+def roblox_plugin_repair_explicitly_paused(messages):
+    """Detect a newer owner instruction that cancels the Rail Builder subtask."""
     rows = [
         row for row in (messages or [])
         if isinstance(row, (list, tuple)) and len(row) > 3
     ]
     latest_text = str(rows[-1][3] or "").casefold() if rows else ""
-    explicitly_paused = (
-        ("rail builder" in latest_text or "rail-builder" in latest_text or "plugin" in latest_text)
-        and any(marker in latest_text for marker in (
-            "stop", "pause", "for now", "do not resume", "don't resume", "dont resume",
-        ))
+    mentions_plugin_task = any(
+        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin")
     )
-    if explicitly_paused:
+    explicit_pause = mentions_plugin_task and any(marker in latest_text for marker in (
+        "stop", "pause", "for now", "do not resume", "don't resume", "dont resume",
+        "cancel the plugin repair", "stop the plugin repair",
+    ))
+    explicit_switch = any(marker in latest_text for marker in (
+        "not rail builder", "not the rail builder", "not plugin repair",
+        "focus on game development instead", "game development, not plugin",
+        "do not repair the rail builder", "don't repair the rail builder",
+    ))
+    return bool(explicit_pause or explicit_switch)
+
+
+def roblox_plugin_repair_requested(messages, goals=None):
+    """Recognise a focused Rail Builder repair even while Place1 remains active."""
+    if roblox_plugin_repair_explicitly_paused(messages):
         return False
+    rows = [
+        row for row in (messages or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ]
+    latest_text = str(rows[-1][3] or "").casefold() if rows else ""
 
     # Do this before checking the persistent game-development goal. Otherwise
     # "Roblox game development in existing Place1" masks a later report that
@@ -7709,7 +7725,38 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if runtime_task is None:
         runtime_journal.create(goal_text, [], task_id=runtime_task_id)
         runtime_task = runtime_journal.get(runtime_task_id)
-    elif runtime_task.get("status") == "paused":
+
+    # Owner messages are acknowledged after a successful phone reply, but the
+    # Rail Builder repair subtask must persist across task resumes. Otherwise
+    # the next session forgets why the old transcript is prioritising the
+    # plugin, re-exposes the KxkoBridge updater, and sends duplicate replies.
+    checkpoint_state = runtime_task.get("checkpoint") or {}
+    checkpoint_state = dict(checkpoint_state) if isinstance(checkpoint_state, dict) else {}
+    persistent_rail_builder_issue = checkpoint_state.get("rail_builder_plugin_issue") is True
+    if roblox_plugin_repair_explicitly_paused(owner_task_messages):
+        if persistent_rail_builder_issue:
+            checkpoint_state.pop("rail_builder_plugin_issue", None)
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)),
+                state=checkpoint_state,
+            )
+            runtime_task = runtime_journal.get(runtime_task_id)
+        rail_builder_plugin_issue = False
+    elif rail_builder_plugin_issue or persistent_rail_builder_issue:
+        rail_builder_plugin_issue = True
+        if not persistent_rail_builder_issue:
+            checkpoint_state["rail_builder_plugin_issue"] = True
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)),
+                state=checkpoint_state,
+            )
+            runtime_task = runtime_journal.get(runtime_task_id)
+
+    if runtime_task.get("status") == "paused":
         saved = runtime_task.get("checkpoint") or {}
         session = saved.get("agent_session", {}) if isinstance(saved, dict) else {}
         pause_reason = str(session.get("reason") or "")
@@ -7730,6 +7777,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "repeated_invalid_tool_call",
             }
         ):
+            # Keep the existing restricted NVIDIA handoff when one exists;
+            # it blocks the denied shell operation while the fresh Rail Builder
+            # conversation uses only already-authorised tools.
+            nvidia_recovery_diagnosis = _v2_nvidia_safe_recovery_diagnosis(
+                runtime_task_id, pause_reason
+            )
             # A fresh, explicit owner priority subtask supersedes the stale
             # transcript that was trapped in repeated Studio checks. Preserve
             # the parent goal/checkpoint metadata, but start a clean conversation
@@ -7825,7 +7878,7 @@ Important distinctions:
 - roblox_studio status, Explorer, and bridge_health only describe KxkoBridge/live
   place connectivity. They do not establish whether Rail Builder is installed,
   enabled, or visible in Studio's Plugins toolbar.
-- Start by sending a specific phone_reply to the latest injected owner message.
+- If an unprocessed owner message is supplied in this task, reply once to that exact message using its exact conversation ID and message ID. If no unprocessed owner message is supplied, do not call phone_reply and do not invent IDs or send repeated status updates.
 - Inspect the active Studio window and the Plugins / Manage Plugins interface.
   Check whether Rail Builder is listed and enabled. Do not assume it is missing
   just because its toolbar button is absent.
