@@ -68,6 +68,7 @@ class ContinuousToolAgent:
         acknowledge_owner_messages: Callable[[Iterable[str]], Any] | None = None,
         owner_poll_interval_seconds: float = 3.0,
         max_parallel_tools: int = 4,
+        max_scenery_batches: int = 12,
         max_tool_calls: int | None = None,
         max_turns: int | None = None,
         max_elapsed_seconds: float | None = None,
@@ -92,6 +93,7 @@ class ContinuousToolAgent:
         self.owner_poll_interval_seconds = max(0.25, min(15.0, float(owner_poll_interval_seconds)))
         self._owner_message_buffer: dict[str, Mapping[str, Any]] = {}
         self.max_parallel_tools = max(1, min(16, int(max_parallel_tools)))
+        self.max_scenery_batches = max(1, min(24, int(max_scenery_batches)))
         self.max_tool_calls = None if max_tool_calls is None else max(1, int(max_tool_calls))
         self.max_turns = None if max_turns is None else max(1, int(max_turns))
         self.max_elapsed_seconds = None if max_elapsed_seconds is None else max(1.0, float(max_elapsed_seconds))
@@ -388,6 +390,50 @@ class ContinuousToolAgent:
                 break
         return compacted
 
+    def _restore_scenery_batch_state(self, messages: list[dict[str, Any]]) -> None:
+        """Rebuild the per-task scenery budget when a task resumes in a new cycle."""
+        tool_results = {
+            str(item.get("tool_call_id")): str(item.get("content", ""))
+            for item in messages
+            if isinstance(item, Mapping) and item.get("role") == "tool" and item.get("tool_call_id")
+        }
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping) or function.get("name") != "roblox_studio":
+                    continue
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        continue
+                else:
+                    arguments = raw_arguments
+                if not isinstance(arguments, Mapping) or arguments.get("operation") != "scenery_batch":
+                    continue
+                result_text = tool_results.get(str(call.get("id") or ""))
+                if not result_text:
+                    continue
+                try:
+                    result = json.loads(result_text)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(result, Mapping) or result.get("success") is not True:
+                    continue
+                if result.get("scenery_batch_blocked") or result.get("duplicate_suppressed"):
+                    continue
+                signature = hashlib.sha256(
+                    json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+                ).hexdigest()
+                if signature not in self._scenery_batch_signatures:
+                    self._scenery_batch_signatures.add(signature)
+                    self._scenery_batch_count += 1
+
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         spec = self.tool_specs.get(call["name"])
         cache_key = None
@@ -407,14 +453,15 @@ class ContinuousToolAgent:
                     "error_type": "duplicate_scenery_batch",
                     "error": "This exact scenery_batch was already attempted in the current task session. Do not resend it.",
                 }
-            if self._scenery_batch_count >= 8:
+            if self._scenery_batch_count >= self.max_scenery_batches:
                 return call, {
                     "success": False,
                     "status": "blocked",
                     "error_type": "scenery_batch_limit",
                     "error": (
-                        "The task has reached its eight-batch modelling safety limit. "
-                        "Stop issuing scenery_batch calls and report the remaining work."
+                        "The task has reached its modelling batch safety limit of "
+                        + str(self.max_scenery_batches)
+                        + ". Stop issuing scenery_batch calls and report the remaining work."
                     ),
                 }
         if observation:
@@ -795,6 +842,7 @@ class ContinuousToolAgent:
             raise ValueError("An agent session needs an initial conversation.")
         turns = max(0, int(resume_turns))
         tool_calls_total = max(0, int(resume_tool_calls))
+        self._restore_scenery_batch_state(messages)
         self._failure_counts = {
             str(signature): max(0, int(count))
             for signature, count in (resume_failure_counts or {}).items()
