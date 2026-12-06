@@ -234,6 +234,8 @@ local ALLOWED_PROPERTIES = {
     BackgroundTransparency = true, Image = true, ImageColor3 = true,
     ImageTransparency = true, Volume = true, PlaybackSpeed = true,
     Looped = true, SoundId = true, AnimationId = true,
+    RollOffMinDistance = true, RollOffMaxDistance = true, EmitterSize = true,
+    RollOffMode = true,
     StudsPerTileU = true, StudsPerTileV = true, LightEmission = true,
     ZIndex = true, Visible = true, Active = true, Rotation = true,
     Face = true, ColorMap = true, MetalnessMap = true, NormalMap = true,
@@ -332,6 +334,9 @@ local function applyProperties(instance, properties)
         elseif key == "Face" and type(value) == "string" then
             value = Enum.NormalId[value]
             if not value then error("Unknown face") end
+        elseif key == "RollOffMode" and type(value) == "string" then
+            value = Enum.RollOffMode[value]
+            if not value then error("Unknown sound roll-off mode") end
         elseif key == "MeshType" and type(value) == "string" then
             value = Enum.MeshType[value]
             if not value then error("Unknown mesh type") end
@@ -383,9 +388,15 @@ local function execute(command)
         end
         local parent = resolvePath(args.parent_path or "game.Workspace")
         if not parent then error("Parent path not found") end
+        local properties = args.properties or {}
+        if className == "Sound" and properties.SoundId ~= nil
+            and (type(properties.SoundId) ~= "string"
+                or not string.match(properties.SoundId, "^rbxassetid://%d+$")) then
+            error("SoundId must use a numeric Roblox asset ID (rbxassetid://<id>).")
+        end
         local instance = Instance.new(className)
         instance.Name = tostring(args.name or className):sub(1, 100)
-        applyProperties(instance, args.properties or {})
+        applyProperties(instance, properties)
         instance.Parent = parent
         if (className == "Script" or className == "LocalScript" or className == "ModuleScript") and type(args.source) == "string" then
             if #args.source > 50000 then error("New script source exceeds 50 KB") end
@@ -480,6 +491,33 @@ local function execute(command)
                             texture.StudsPerTileV = definition.studs_per_tile_v or 4
                             texture.Transparency = definition.transparency or 0
                             texture.Parent = part
+                        end
+                    end
+                    -- Decals stretch one uploaded image over a face instead of
+                    -- repeating it, which is useful for photo-like house facades.
+                    if item.decals ~= nil then
+                        if type(item.decals) ~= "table" or #item.decals > 6 then
+                            error("A scenery part may define up to six face decals")
+                        end
+                        local decalFaces = {
+                            Front = Enum.NormalId.Front, Back = Enum.NormalId.Back,
+                            Top = Enum.NormalId.Top, Bottom = Enum.NormalId.Bottom,
+                            Left = Enum.NormalId.Left, Right = Enum.NormalId.Right,
+                        }
+                        local seenDecalFaces = {}
+                        for _, definition in ipairs(item.decals) do
+                            if type(definition) ~= "table" or type(definition.image_id) ~= "string"
+                                or not string.match(definition.image_id, "^rbxassetid://%d+$")
+                                or not decalFaces[definition.face] or seenDecalFaces[definition.face] then
+                                error("Invalid scenery decal; use a unique face and numeric rbxassetid")
+                            end
+                            seenDecalFaces[definition.face] = true
+                            local decal = Instance.new("Decal")
+                            decal.Name = "KxkoDecal_" .. definition.face
+                            decal.Texture = definition.image_id
+                            decal.Face = decalFaces[definition.face]
+                            decal.Transparency = math.clamp(tonumber(definition.transparency) or 0, 0, 1)
+                            decal.Parent = part
                         end
                     end
                     totalParts += 1
