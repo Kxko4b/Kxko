@@ -42,6 +42,31 @@ class FakePhone:
 
 
 class V2HostIntegrationTests(unittest.TestCase):
+    def test_diary_action_publishes_entry_to_the_app_diary_feed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            diary_path = Path(directory) / "diary.txt"
+            with (
+                patch.object(kxko, "safe_path", return_value=diary_path),
+                patch.object(kxko, "phone_enabled", return_value=True),
+                patch.object(kxko, "queue_phone_command") as queue,
+                patch.object(kxko, "sync_phone_outbox") as sync,
+            ):
+                result = kxko.execute_action({
+                    "type": "diary",
+                    "content": "Inspected the live Roblox Studio hierarchy and recorded the next safe step.",
+                })
+
+            self.assertEqual(result, "Diary entry saved.")
+            self.assertIn("Inspected the live Roblox Studio hierarchy", diary_path.read_text(encoding="utf-8"))
+            queue.assert_called_once()
+            self.assertEqual(queue.call_args.args[0], "thought")
+            payload = queue.call_args.args[1]
+            self.assertEqual(payload["category"], "diary")
+            self.assertEqual(payload["source_kind"], "recorded")
+            self.assertIn("next safe step", payload["body"])
+            self.assertTrue(queue.call_args.kwargs["event_id"].startswith("thought:diary:"))
+            sync.assert_called_once()
+
     def test_approval_wait_replies_to_owner_before_early_return(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"

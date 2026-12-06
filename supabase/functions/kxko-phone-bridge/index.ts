@@ -104,7 +104,10 @@ async function poll() {
 
     const actionType = p.action?.action?.type;
     const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionType);
-    if (!retrySafe) return true;
+    // Never re-offer a claimed write, shell command, or external interaction.
+    // The host's permission_status check will resolve an abandoned claim as
+    // consumed after the grace period, without replaying the protected action.
+    if (!retrySafe) return false;
 
     // Legacy claims used to be permanent. Only retry a read-only operation
     // after its claim has gone stale; never replay a write or interaction.

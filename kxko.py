@@ -5908,10 +5908,24 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return files[:250]
 
     if kind == "diary":
+        safe_content = redact_sensitive(action["content"]).strip()[:4000]
         path = safe_path("diary.txt")
-        entry = now() + "\n" + redact_sensitive(action["content"]) + "\n\n"
+        entry = now() + "\n" + safe_content + "\n\n"
         with path.open("a", encoding="utf-8") as file:
             file.write(entry)
+        if phone_enabled() and safe_content:
+            source_event_id = "diary:" + str(uuid.uuid4())
+            queue_phone_command(
+                "thought",
+                {
+                    "source_event_id": source_event_id,
+                    "category": "diary",
+                    "body": safe_content,
+                    "source_kind": "recorded",
+                },
+                event_id="thought:" + source_event_id,
+            )
+            sync_phone_outbox()
         return "Diary entry saved."
 
     if kind == "create_goal":
