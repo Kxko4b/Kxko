@@ -792,6 +792,102 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(saved_primary["status"], "paused")
         self.assertEqual(saved_primary["failure_signature"], "owner_approval_pending")
 
+    def test_next_independent_work_chunk_starts_after_cooldown(self):
+        calls = []
+
+        def fake_transport(messages, tools, model):
+            calls.append(messages)
+            if len(calls) == 1:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "I will inspect another independent part of the project.",
+                        "tool_calls": [{
+                            "id": "independent-inspection-2",
+                            "type": "function",
+                            "function": {
+                                "name": "inspect_project",
+                                "arguments": "{}",
+                            },
+                        }],
+                    },
+                }
+            return {
+                "model": "test/free-agent",
+                "message": {
+                    "role": "assistant",
+                    "content": "The next independent project area has been inspected.",
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            journal = TaskJournal(database_path)
+            task_id = "pending-approval-task"
+            approval_hash = "pending-approval-hash"
+            self._create_pending_approval_task(
+                database_path, journal, task_id, approval_hash
+            )
+            wait_base = "kxko-approval-wait:" + task_id + ":" + approval_hash
+            first_wait_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL, wait_base + ":chunk:1"
+            ))
+            second_wait_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL, wait_base + ":chunk:2"
+            ))
+            journal.create("First independent chunk", task_id=first_wait_id)
+            journal.checkpoint(
+                first_wait_id,
+                current_step=1,
+                state={"agent_session": {
+                    "messages": [
+                        {"role": "assistant", "content": "Inspected the terrain layout and found a separate improvement."}
+                    ],
+                    "status": "completed",
+                }},
+            )
+            journal.set_status(first_wait_id, "completed")
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "UPDATE runtime_tasks SET updated_at=0 WHERE task_id=?",
+                    (first_wait_id,),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {"inspect_project": set()}),
+                patch.object(kxko, "validate_action"),
+                patch.object(kxko, "execute_action", return_value={"success": True, "inspection": "second area healthy"}),
+                patch.object(kxko, "phone_enabled", return_value=False),
+                patch.object(kxko, "remember"),
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
+                patch.dict(os.environ, {
+                    "KXKO_V2_AGENT_ENABLED": "true",
+                    "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "20",
+                    "KXKO_V2_MAX_TURNS": "10",
+                    "KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS": "120",
+                    "KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS": "2",
+                }),
+            ):
+                result = kxko.run_kxko_v2_session(
+                    {"instruction": "Open the local preview.", "cycle_number": 8},
+                    [],
+                    None,
+                    FakeBudget(),
+                    journal,
+                    task_id,
+                )
+
+            saved_primary = journal.get(task_id)
+            saved_second_wait = journal.get(second_wait_id)
+
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(saved_primary["status"], "paused")
+        self.assertEqual(saved_second_wait["status"], "completed")
+
     def test_completed_approval_wait_work_skips_further_model_calls(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
