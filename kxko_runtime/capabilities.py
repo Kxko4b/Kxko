@@ -199,8 +199,11 @@ class CapabilityRegistry:
         aliases = {
             "rail": {"roblox", "file", "files", "external"},
             "builder": {"roblox", "file", "files", "external"},
-            "plugin": {"roblox", "file", "files", "external", "list", "read"},
-            "studio": {"roblox"},
+            "plugin": {
+                "roblox", "file", "files", "external", "list", "read",
+                "desktop", "applications", "observe", "screenshot", "ui",
+            },
+            "studio": {"roblox", "desktop", "applications"},
         }
         expanded_tokens = set(query_tokens)
         for token in query_tokens:
@@ -210,18 +213,29 @@ class CapabilityRegistry:
 
         ranked = []
         for item in items:
-            if category_key and category_key not in normalise_category(item.category):
-                continue
+            category_match = (
+                not category_key
+                or category_key in normalise_category(item.category)
+            )
             searchable = " ".join((item.name, item.category, item.description)).casefold()
             searchable_tokens = set(re.findall(r"[a-z0-9]+", searchable))
             if query_key and query_key not in searchable:
                 overlap = query_tokens & searchable_tokens
                 alias_overlap = expanded_tokens & searchable_tokens
+                # A supplied category is a ranking preference, not a hard
+                # exclusion, when a natural-language query clearly refers to
+                # cross-category support tools (e.g. Roblox plugin file/UI tools).
                 if not overlap and not alias_overlap:
+                    continue
+                if not category_match and not alias_overlap:
                     continue
                 score = (len(overlap) * 3) + len(alias_overlap)
             else:
+                if not category_match and not query_key:
+                    continue
                 score = len(query_tokens) * 4 + 1
+            if category_match:
+                score += 5
             ranked.append((score, {
                 "name": item.name,
                 "category": item.category,
