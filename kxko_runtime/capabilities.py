@@ -188,25 +188,50 @@ class CapabilityRegistry:
 
         query_key = query.strip().casefold()
         category_key = normalise_category(category)
+        # Natural-language searches are rarely exact substrings of registered
+        # tool names. Token matching plus a small domain vocabulary prevents a
+        # query such as "Rail Builder plugin" from returning zero merely because
+        # the catalogue calls the relevant tools list_external_files/read_file.
+        query_tokens = {
+            token for token in re.findall(r"[a-z0-9]+", query_key)
+            if len(token) > 1
+        }
+        aliases = {
+            "rail": {"roblox", "file", "files", "external"},
+            "builder": {"roblox", "file", "files", "external"},
+            "plugin": {"roblox", "file", "files", "external", "list", "read"},
+            "studio": {"roblox"},
+        }
+        expanded_tokens = set(query_tokens)
+        for token in query_tokens:
+            expanded_tokens.update(aliases.get(token, set()))
         with self._lock:
             items = list(self._items.values())
 
-        matched = []
+        ranked = []
         for item in items:
             if category_key and category_key not in normalise_category(item.category):
                 continue
             searchable = " ".join((item.name, item.category, item.description)).casefold()
+            searchable_tokens = set(re.findall(r"[a-z0-9]+", searchable))
             if query_key and query_key not in searchable:
-                continue
-            matched.append({
+                overlap = query_tokens & searchable_tokens
+                alias_overlap = expanded_tokens & searchable_tokens
+                if not overlap and not alias_overlap:
+                    continue
+                score = (len(overlap) * 3) + len(alias_overlap)
+            else:
+                score = len(query_tokens) * 4 + 1
+            ranked.append((score, {
                 "name": item.name,
                 "category": item.category,
                 "description": item.description,
                 "parameters": copy.deepcopy(item.parameters),
                 "source": item.source,
-            })
+            }))
 
-        matched.sort(key=lambda entry: (entry["category"].casefold(), entry["name"].casefold()))
+        ranked.sort(key=lambda row: (-row[0], row[1]["category"].casefold(), row[1]["name"].casefold()))
+        matched = [entry for _score, entry in ranked]
         return {
             "total_available": len(items),
             "matched": len(matched),
