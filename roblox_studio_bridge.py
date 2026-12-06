@@ -64,14 +64,18 @@ def normalize_scenery_batch_arguments(arguments):
     """Repair common model wrapper and roof-shape mistakes without widening the contract."""
     if not isinstance(arguments, dict):
         raise ValueError("scenery_batch arguments must be an object.")
-    for _ in range(2):
+    for _ in range(3):
         if set(arguments) == {"arguments"} and isinstance(arguments.get("arguments"), dict):
             arguments = arguments["arguments"]
             continue
-        if set(arguments) == {"operation", "name", "parent_path", "groups"} and arguments.get("operation") == "scenery_batch":
+        if arguments.get("operation") == "scenery_batch":
             arguments = {key: value for key, value in arguments.items() if key != "operation"}
             continue
         break
+    # The bridge is deliberately restricted to this one scenery container,
+    # so omitted root metadata can be safely filled with its fixed values.
+    arguments.setdefault("name", "Kxko_Scenery")
+    arguments.setdefault("parent_path", "game.Workspace")
     if set(arguments) != {"name", "parent_path", "groups"}:
         raise ValueError("scenery_batch requires only name, parent_path and groups (payload wrappers are normalized).")
     groups = arguments.get("groups")
@@ -333,6 +337,11 @@ class RobloxStudioBridge:
             raise ValueError("Roblox Studio arguments must be a JSON object.")
         if len(_json_bytes(arguments)) > MAX_BODY:
             raise ValueError("Roblox Studio request is too large.")
+        if operation == "delete_instance" and not arguments.get("path"):
+            parent_path = arguments.get("parent_path")
+            name = arguments.get("name")
+            if isinstance(parent_path, str) and isinstance(name, str) and parent_path and name:
+                arguments["path"] = parent_path.rstrip(".") + "." + name
         if operation == "explorer":
             # The Studio plugin consumes root_path, while model tool calls
             # conventionally provide path. Translate it here so a targeted
