@@ -347,6 +347,56 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
     return payload
 
 
+def report_supabase_event(
+    event_type: str,
+    status: str,
+    *,
+    item: dict[str, Any] | None = None,
+    model: str | None = None,
+    cycle_id: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> bool:
+    """Publish bounded NVIDIA supervisor telemetry through the authenticated Supabase gateway."""
+    secret = load_agent_secret()
+    if not secret:
+        LOG.warning("Supabase NVIDIA telemetry unavailable: agent secret is missing.")
+        return False
+    body = {
+        "task": "nvidia_supervisor_status",
+        "event_type": event_type,
+        "status": status,
+        "task_id": str(item.get("task_id", ""))[:200] if item else None,
+        "reason": str(item.get("reason", ""))[:200] if item else None,
+        "model": str(model or "")[:200] or None,
+        "cycle_id": cycle_id,
+        "details": details or {},
+    }
+    request = urllib.request.Request(
+        ASSIST_URL,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "x-kxko-agent-key": secret,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        if response.status != 200 or not isinstance(payload, dict) or payload.get("recorded") is not True:
+            LOG.warning("Supabase NVIDIA telemetry rejected event | type=%s | status=%s", event_type, response.status)
+            return False
+        LOG.info("Supabase NVIDIA telemetry recorded | type=%s | status=%s", event_type, status)
+        return True
+    except Exception as error:
+        LOG.warning(
+            "Supabase NVIDIA telemetry write failed | type=%s | error=%s",
+            event_type, redact(type(error).__name__ + ": " + str(error))[:500],
+        )
+        return False
+
+
 def process_incidents() -> None:
     logs = recent_log_context()
     paused = read_paused_tasks()
@@ -369,6 +419,10 @@ def process_incidents() -> None:
             "Incident detected | task=%s | reason=%s | turns=%s | tool_calls=%s",
             item["task_id"], item["reason"], item["turns"], item["tool_calls"],
         )
+        report_supabase_event(
+            "incident_detected", "awaiting_nvidia_diagnosis", item=item,
+            details={"turns": item["turns"], "tool_calls": item["tool_calls"]},
+        )
         try:
             diagnosis = ask_nvidia(item, logs)
             analysis = diagnosis.get("analysis", {})
@@ -377,11 +431,26 @@ def process_incidents() -> None:
                 item["task_id"], diagnosis.get("model"), diagnosis.get("cycle_id"),
             )
             LOG.warning("NVIDIA ANALYSIS: %s", json.dumps(analysis, ensure_ascii=False)[:12000])
+            report_supabase_event(
+                "diagnosis_completed",
+                "diagnosed_safe_plan_pending_primary_agent" if diagnosis_is_safe_to_resume(analysis)
+                else "repair_candidate" if isinstance(analysis, dict) and analysis.get("code_change_required") is True
+                else "owner_review_required",
+                item=item, model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
+                details={
+                    "root_cause": redact(str(analysis.get("root_cause", "")))[:2000] if isinstance(analysis, dict) else "",
+                    "confidence": analysis.get("confidence") if isinstance(analysis, dict) else None,
+                    "code_change_required": analysis.get("code_change_required") if isinstance(analysis, dict) else None,
+                    "requires_owner_approval": analysis.get("requires_owner_approval") if isinstance(analysis, dict) else None,
+                    "do_not_resume_until": redact(str(analysis.get("do_not_resume_until", "")))[:1000] if isinstance(analysis, dict) else "",
+                },
+            )
             if diagnosis_is_safe_to_resume(analysis):
                 record_incident(item, fingerprint, "verified_diagnosis_safe_to_resume", diagnosis)
                 LOG.warning(
-                    "NVIDIA diagnosis verified; handing the exact recovery plan back to the primary task | "
-                    "task=%s | model=%s | code_change_required=false",
+                    "NVIDIA diagnosis verified and stored; no repository patch was required. "
+                    "The primary task still needs to execute and verify the safe repair plan | "
+                    "task=%s | model=%s",
                     item["task_id"], diagnosis.get("model"),
                 )
             elif (
@@ -406,6 +475,11 @@ def process_incidents() -> None:
                         "NVIDIA REPAIR VERIFIED AND PUSHED TO MAIN | task=%s | branch=main | files=%s | force_pushed=false | deployed=false",
                         item["task_id"], ",".join(repair["changed_files"]),
                     )
+                    report_supabase_event(
+                        "repair_completed", "verified_patch_pushed_to_main", item=item,
+                        model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
+                        details={"changed_files": repair.get("changed_files", []), "deployed": False},
+                    )
                 except Exception as repair_error:
                     diagnosis["repair"] = {
                         "status": "repair_rejected_or_failed",
@@ -413,6 +487,11 @@ def process_incidents() -> None:
                     }
                     record_incident(item, fingerprint, "repair_rejected_owner_review", diagnosis)
                     LOG.exception("NVIDIA repair rejected/failed for task %s.", item["task_id"])
+                    report_supabase_event(
+                        "repair_failed", "repair_rejected_or_failed", item=item,
+                        model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
+                        details=diagnosis["repair"],
+                    )
             else:
                 record_incident(item, fingerprint, "diagnosed_owner_review_required", diagnosis)
         except Exception as error:
@@ -420,6 +499,10 @@ def process_incidents() -> None:
                 "error": redact(type(error).__name__ + ": " + str(error))[:3000]
             })
             LOG.exception("NVIDIA escalation failed for task %s.", item["task_id"])
+            report_supabase_event(
+                "escalation_failed", "nvidia_escalation_failed", item=item,
+                details={"error": redact(type(error).__name__ + ": " + str(error))[:2000]},
+            )
 
 
 def _stop(*_args: Any) -> None:
@@ -455,6 +538,7 @@ def main() -> int:
         LOG.warning("Signal handlers could not be installed: %s", error)
 
     incidents_ready = False
+    last_heartbeat = 0.0
     LOG.info(
         "Independent NVIDIA recovery supervisor started "
         "(isolated code repair; tests required; push-only, no merge/deploy)."
@@ -465,6 +549,17 @@ def main() -> int:
                 init_incidents()
                 incidents_ready = True
                 LOG.info("Incident journal ready: %s", INCIDENT_DB)
+            now = time.monotonic()
+            if now - last_heartbeat >= 300:
+                report_supabase_event(
+                    "heartbeat", "running",
+                    details={
+                        "poll_seconds": POLL_SECONDS,
+                        "runtime_db_available": RUNTIME_DB.exists(),
+                        "incident_journal_available": INCIDENT_DB.exists(),
+                    },
+                )
+                last_heartbeat = now
             process_incidents()
         except Exception:
             # One bad incident, database hiccup or transient service problem
