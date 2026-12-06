@@ -395,6 +395,35 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertEqual(kxko.validate_action(fallback), None)
 
+    def test_owner_history_reads_processed_inbox_rows_chronologically(self):
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "memory.db")
+            connection.execute(
+                "CREATE TABLE phone_inbox (id TEXT, conversation_id TEXT, body TEXT, "
+                "created_at TEXT, processed_at TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, ?)",
+                [
+                    ("m2", "conversation-1", "Newer owner message.", "2026-12-06T10:02:00", "processed"),
+                    ("m1", "conversation-1", "Rail Builder is no longer showing.", "2026-12-06T10:01:00", "processed"),
+                    ("other", "conversation-2", "Unrelated conversation.", "2026-12-06T10:03:00", "processed"),
+                ],
+            )
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                yield connection
+
+            with patch.object(kxko, "database_connection", fake_database_connection):
+                bodies = kxko.recent_owner_message_bodies("conversation-1")
+            self.assertEqual(
+                bodies,
+                ["Rail Builder is no longer showing.", "Newer owner message."],
+            )
+            connection.close()
+
     def test_recent_history_restores_rail_builder_subtask_after_inbox_ack(self):
         state = kxko.rail_builder_plugin_issue_from_message_history([
             "I restarted Roblox Studio, but the Rail Builder plugin isn't showing anymore."
