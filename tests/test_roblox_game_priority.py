@@ -395,6 +395,37 @@ class RobloxGamePriorityTests(unittest.TestCase):
         )
         self.assertEqual(kxko.validate_action(fallback), None)
 
+    def test_owner_history_falls_back_when_runtime_task_id_is_not_phone_conversation_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "memory.db")
+            connection.execute(
+                "CREATE TABLE phone_inbox (id TEXT, conversation_id TEXT, body TEXT, "
+                "created_at TEXT, processed_at TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, ?)",
+                [
+                    ("m1", "actual-phone-conversation", "Rail Builder toolbar disappeared after Studio restarted.", "2026-12-06T10:01:00", "processed"),
+                    ("m2", "actual-phone-conversation", "I still need the plugin restored.", "2026-12-06T10:02:00", "processed"),
+                ],
+            )
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                yield connection
+
+            with patch.object(kxko, "database_connection", fake_database_connection):
+                bodies = kxko.recent_owner_message_bodies("runtime-task-uuid")
+            self.assertEqual(
+                bodies,
+                [
+                    "Rail Builder toolbar disappeared after Studio restarted.",
+                    "I still need the plugin restored.",
+                ],
+            )
+            connection.close()
+
     def test_owner_history_reads_processed_inbox_rows_chronologically(self):
         with tempfile.TemporaryDirectory() as temp:
             connection = sqlite3.connect(Path(temp) / "memory.db")
