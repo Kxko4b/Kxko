@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 
 import sync_service
@@ -12,6 +14,28 @@ class FakeProcess:
 
 
 class ManagedAgentRestartTests(unittest.TestCase):
+    def test_live_supervisor_with_stale_log_is_detected(self):
+        with tempfile.NamedTemporaryFile() as log:
+            os.utime(log.name, (1000, 1000))
+            self.assertTrue(sync_service.recovery_supervisor_is_stale(
+                FakeProcess(None), sync_service.Path(log.name), 0,
+                now_monotonic=1000, now_wall=2000, stale_after=900,
+            ))
+
+    def test_live_supervisor_with_recent_log_is_not_stale(self):
+        with tempfile.NamedTemporaryFile() as log:
+            os.utime(log.name, (1950, 1950))
+            self.assertFalse(sync_service.recovery_supervisor_is_stale(
+                FakeProcess(None), sync_service.Path(log.name), 0,
+                now_monotonic=1000, now_wall=2000, stale_after=900,
+            ))
+
+    def test_exited_supervisor_is_not_reported_as_stale(self):
+        self.assertFalse(sync_service.recovery_supervisor_is_stale(
+            FakeProcess(1), sync_service.Path("missing-supervisor.log"), 0,
+            now_monotonic=1000, now_wall=2000, stale_after=900,
+        ))
+
     def test_paused_update_reloads_supervisor_without_resuming_agent(self):
         self.assertTrue(sync_service.should_reload_recovery_supervisor_after_sync(True, True))
         self.assertFalse(sync_service.should_reload_recovery_supervisor_after_sync(True, False))
