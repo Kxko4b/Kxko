@@ -6599,7 +6599,20 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "roblox_studio": (
             "Operate the already-open Roblox Studio session through its authenticated bridge. "
             "Use status, explorer, create_instance, update_instance, read_script, write_script, "
-            "delete_instance, output and playtest operations. Never create a replacement place."
+            "delete_instance, scenery_batch, output and playtest operations. Never create a replacement place. "
+            "IMPORTANT scenery_batch contract: operation must be exactly scenery_batch and arguments must be "
+            "an object with exactly {name, parent_path, groups}; name must be Kxko_Scenery and parent_path "
+            "must be game.Workspace. groups is an array of 1-40 objects, each exactly {name, parts}; each "
+            "part is exactly {name, properties}. NEVER put size/material/position directly on the part. "
+            "properties must use Roblox PascalCase keys and include Anchored:true, CanCollide:boolean, "
+            "Material (one of Ground, Grass, LeafyGrass, Wood, WoodPlanks, Slate, Brick, Glass, Mud, Sand), "
+            "Color as #RRGGBB, Shape (Block, Ball or Cylinder), Position:[x,y,z], and Size:[x,y,z]. "
+            "Optional keys are CastShadow:boolean and Orientation:[x,y,z]. Do not use lowercase property "
+            "names, Enum.Material.* strings, {x,y,z} objects, or omit required properties. Example part: "
+            "{\"name\":\"TreeTrunk_1\",\"properties\":{\"Anchored\":true,"
+            "\"CanCollide\":false,\"Material\":\"Wood\",\"Color\":\"#76502F\","
+            "\"Shape\":\"Block\",\"Position\":[-60,1.5,-50],\"Size\":[0.8,3,0.8]}}. "
+            "The host rejects malformed batches before they reach Studio; do not retry an unchanged failure."
         ),
         "create_blender_scene": "Create a complete Blender scene with objects, camera, lights and render settings.",
         "add_blender_objects": "Add a batch of Blender objects to an existing saved Kxko Blender project.",
