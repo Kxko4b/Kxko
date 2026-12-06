@@ -7733,8 +7733,32 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     checkpoint_state = runtime_task.get("checkpoint") or {}
     checkpoint_state = dict(checkpoint_state) if isinstance(checkpoint_state, dict) else {}
     persistent_rail_builder_issue = checkpoint_state.get("rail_builder_plugin_issue") is True
-    if roblox_plugin_repair_explicitly_paused(owner_task_messages):
-        if persistent_rail_builder_issue:
+
+    # Migrate tasks that began the Rail Builder subtask before its explicit
+    # checkpoint flag existed. The saved conversation's system directive is
+    # durable evidence that this subtask was active, even though its owner
+    # inbox message may already have been acknowledged.
+    saved_agent_session = checkpoint_state.get("agent_session", {})
+    saved_agent_messages = (
+        saved_agent_session.get("messages", [])
+        if isinstance(saved_agent_session, dict)
+        else []
+    )
+    saved_system_prompt = next(
+        (
+            str(message.get("content") or "")
+            for message in saved_agent_messages
+            if isinstance(message, dict) and message.get("role") == "system"
+        ),
+        "",
+    )
+    legacy_saved_rail_builder_issue = (
+        "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" in saved_system_prompt
+    )
+
+    explicit_rail_builder_cancel = roblox_plugin_repair_explicitly_paused(owner_task_messages)
+    if explicit_rail_builder_cancel:
+        if persistent_rail_builder_issue or legacy_saved_rail_builder_issue:
             checkpoint_state.pop("rail_builder_plugin_issue", None)
             runtime_journal.checkpoint(
                 runtime_task_id,
@@ -7744,7 +7768,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )
             runtime_task = runtime_journal.get(runtime_task_id)
         rail_builder_plugin_issue = False
-    elif rail_builder_plugin_issue or persistent_rail_builder_issue:
+    elif rail_builder_plugin_issue or persistent_rail_builder_issue or legacy_saved_rail_builder_issue:
         rail_builder_plugin_issue = True
         if not persistent_rail_builder_issue:
             checkpoint_state["rail_builder_plugin_issue"] = True
@@ -9401,14 +9425,19 @@ Important distinctions:
         if resume_messages and resume_messages[0].get("role") == "system":
             previous_system = str(resume_messages[0].get("content") or "")
             additions = ""
+            rail_builder_marker = "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY"
             if "CAPABILITY DISCOVERY:" not in previous_system:
                 additions += capability_discovery_prompt
-            if (
-                rail_builder_plugin_directive
-                and "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" not in previous_system
-            ):
+            if rail_builder_marker in previous_system:
+                # Replace a stale Rail Builder directive, rather than treating
+                # its presence as proof that its wording is current. This also
+                # removes the old "always send a phone reply" instruction once
+                # the owner message has already been processed.
+                previous_system = previous_system.split(rail_builder_marker, 1)[0].rstrip()
                 additions += rail_builder_plugin_directive
-            if additions:
+            elif rail_builder_plugin_directive:
+                additions += rail_builder_plugin_directive
+            if additions or previous_system != str(resume_messages[0].get("content") or ""):
                 resume_messages[0] = {
                     **resume_messages[0],
                     "content": previous_system + additions,
