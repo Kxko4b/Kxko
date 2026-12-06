@@ -2781,13 +2781,19 @@ def rail_builder_repair_evident_in_saved_session(messages):
     if reported_missing:
         return True
 
-    # Migration path for the already-corrupted session: it repeatedly invoked
-    # the KxkoBridge-only updater and sent unsupported claims about the separate
-    # Rail Builder / Track-Builder plugins. Treat that combination as evidence
-    # of the same unfinished subtask, never as proof that the repair succeeded.
+    # Migration path for the corrupted session: update_roblox_studio_plugin
+    # only reinstalls KxkoBridge. If a saved transcript contains both a Rail
+    # Builder issue and an attempted call to that updater, the actual plugin
+    # repair is still unresolved. "Already up to date" is not evidence about
+    # Rail Builder, and must never clear this subtask.
     wrong_updater_loop = (
         "update_roblox_studio_plugin" in transcript
         and any(marker in transcript for marker in (
+            "rail builder", "rail-builder", "railbuilder",
+        ))
+        and any(marker in transcript for marker in (
+            "already up to date",
+            "kxkobridge",
             "track-builder plugin has been removed",
             "track builder plugin has been removed",
             "rail builder plugin is now installed and active",
@@ -6695,7 +6701,16 @@ Plugins/Manage Plugins UI first; use the approved local plugin-file inventory
 and exact-file permissions only when needed. Keep the parent game goal active
 and return to it after the Rail Builder visibility issue is resolved.
 A newer explicit owner message that stops this repair or reprioritises another
-task always overrides this interrupt rule.
+task always overrides this interrupt rule. A call to update_roblox_studio_plugin
+only updates KxkoBridge; its "already up to date" result says nothing about
+Rail Builder and must not be treated as plugin verification.
+
+GOAL COMPLETION GUARD:
+If complete_goal returns "Goal completion blocked", treat that as a terminal
+guard response for the current attempt. Do not call complete_goal again, do
+not rewrite the goal to the same blocker, and do not claim the goal is complete.
+Use the missing verification requirements to select the next distinct action.
+A repeated status call does not satisfy missing verification requirements.
 
 PERSISTENT GOAL-DEPENDENCY RULE:
 Read the active goal description as an instruction, including any stated
