@@ -333,6 +333,20 @@ class RobloxStudioBridge:
             raise ValueError("Roblox Studio arguments must be a JSON object.")
         if len(_json_bytes(arguments)) > MAX_BODY:
             raise ValueError("Roblox Studio request is too large.")
+        if operation == "explorer":
+            # The Studio plugin consumes root_path, while model tool calls
+            # conventionally provide path. Translate it here so a targeted
+            # Explorer request cannot silently fall back to the entire game.
+            requested_path = arguments.get("root_path") or arguments.get("path")
+            if requested_path:
+                if not isinstance(requested_path, str):
+                    raise ValueError("Explorer path must be a string.")
+                arguments["root_path"] = (
+                    requested_path if requested_path == "game"
+                    or requested_path.startswith("game.")
+                    else "game." + requested_path
+                )
+            arguments.pop("path", None)
         if operation == "scenery_batch":
             validate_scenery_batch_arguments(arguments)
         if operation == "create_instance":
