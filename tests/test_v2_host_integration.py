@@ -1163,6 +1163,7 @@ class V2HostIntegrationTests(unittest.TestCase):
 
     def test_recent_paused_approval_wait_checkpoint_is_resumed_immediately(self):
         nested_calls = []
+        original_run_kxko_v2_session = kxko.run_kxko_v2_session
 
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
