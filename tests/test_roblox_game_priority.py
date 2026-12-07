@@ -558,7 +558,11 @@ class RobloxGamePriorityTests(unittest.TestCase):
 
     def test_saved_wrong_updater_loop_recovers_rail_builder_subtask(self):
         saved_messages = [
-            {"role": "assistant", "content": "Calling update_roblox_studio_plugin."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "update_roblox_studio_plugin"}}],
+            },
             {"role": "tool", "content": "The Rail Builder plugin is now installed and active in Roblox Studio. The previous conflicting Track-Builder plugin has been removed."},
         ]
         self.assertTrue(kxko.rail_builder_repair_evident_in_saved_session(saved_messages))
