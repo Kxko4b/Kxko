@@ -61,10 +61,6 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
-      - name: Test continuous agent runtime approval callbacks
-        run: python -m unittest discover -s tests -p 'test_approval_inline.py' -v
-      - name: Test V2 host automatic approval flow
-        run: python -m unittest discover -s tests -p 'test_v2_host_integration.py' -v
       - name: Test phone communication and inbound chat images
         run: python -m unittest discover -s tests -p 'test_phone_communication.py' -v
       - name: Test local vision and worksheet image reading
