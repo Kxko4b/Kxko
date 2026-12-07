@@ -8446,6 +8446,54 @@ Important distinctions:
 """
         print("RAIL BUILDER PRIORITY SUBTASK: overriding Place1 modelling until plugin visibility is restored.")
 
+    rail_builder_feature_work_directive = ""
+    if rail_builder_feature_work:
+        rail_builder_feature_work_directive = """
+
+ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES (NOT PLUGIN VISIBILITY)
+The owner has explicitly said the Roblox Studio integration is already complete.
+Do NOT investigate plugin visibility, Plugins/Manage Plugins, KxkoBridge, Studio
+status, Explorer, Creator Store assets, or bridge health. This is implementation
+work on the existing Rail Builder plugin source.
+
+KNOWN TARGET: the repository already contains
+roblox_studio/KxkoRailBuilder.plugin.lua. Treat that exact file as the target.
+Start by reading that exact source file once using the most direct available
+file/GitHub read action. Do not list the workspace, list projects, inspect
+Blender, search the web, search Creator Store, or discover unrelated files.
+If the exact path is not available in the current workspace, use the GitHub
+repository file action for Kxko4b/Kxko at
+roblox_studio/KxkoRailBuilder.plugin.lua. Do not substitute an unrelated file.
+
+After reading the source, make concrete code edits to implement the owner's
+seven requested features: coloured open-end snap ring (green/yellow/red),
+parallel track placement with configurable 17-stud default offset, editable
+points radius/angle/side settings, signal edge snapping with SignalEdge and
+SignalDir attributes, numeric ramp rise, S-curve connector between two open
+ends, and terrain grass clearing beneath new track. Preserve all existing
+working behavior. Preserve the required RailPiece, Kind, Id, X, Z, H and Y
+attributes; points must retain SwitchState and BladeState = MAIN; allocate IDs
+through CustomRailLayout.NextId. Never edit BR648_Map.
+
+Use one targeted source read, then edit the plugin source. Do not spend turns
+on generic discovery or unrelated tool calls. Do not call list_files,
+list_blender_projects, browser_search, roblox_studio status/explorer, or
+discover_capabilities for this task. If the editor requires a one-time exact
+owner approval, request it for this exact file and proceed after approval.
+After editing, run a syntax/static check if available and inspect the changed
+source once to verify all seven feature implementations and required attributes.
+Report the exact changed path and verification results. Do not claim a feature
+is implemented unless its code is present.
+""".strip()
+    if rail_builder_feature_work:
+        task_instruction = (
+            "IMPLEMENT the seven Rail Builder features in the existing plugin source. "
+            "The Studio integration is already done; do not investigate it. "
+            "Target roblox_studio/KxkoRailBuilder.plugin.lua. Read that exact file "
+            "once, edit it, and verify the resulting source.\n\n"
+            + task_instruction[:5000]
+        )
+
     if isinstance(nvidia_recovery_diagnosis, dict):
         recovery = nvidia_recovery_diagnosis.get("verified_recovery", {})
         if isinstance(recovery, dict) and recovery.get("mode") == "diagnosis_only":
@@ -10062,6 +10110,7 @@ Important distinctions:
         KXKO_V2_SYSTEM_PROMPT
         + capability_discovery_prompt
         + rail_builder_plugin_directive
+        + rail_builder_feature_work_directive
     )
     if resume_messages:
         resume_messages = [
@@ -10083,6 +10132,9 @@ Important distinctions:
                 additions += rail_builder_plugin_directive
             elif rail_builder_plugin_directive:
                 additions += rail_builder_plugin_directive
+            feature_marker = "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES"
+            if rail_builder_feature_work_directive and feature_marker not in previous_system:
+                additions += rail_builder_feature_work_directive
             if additions or previous_system != str(resume_messages[0].get("content") or ""):
                 resume_messages[0] = {
                     **resume_messages[0],
