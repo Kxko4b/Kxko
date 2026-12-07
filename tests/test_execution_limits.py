@@ -118,7 +118,9 @@ class ExecutionBudgetTests(unittest.TestCase):
         provider = kxko.AIProvider({
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
-        with patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+        with patch.object(kxko, "remember"), \
+             patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
+             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
             self.assertEqual(provider.generate_json("system", {}, budget=budget), {"ok": True})
         self.assertAlmostEqual(urlopen.call_args.kwargs["timeout"], 4.25)
 
@@ -137,7 +139,8 @@ class ExecutionBudgetTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         budget = kxko.ExecutionBudget(limits(max_model_calls_per_cycle=1))
-        with patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+        with patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
+             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
             with self.assertRaises(kxko.BudgetExceeded):
                 provider.generate_json("system", {}, budget=budget)
         self.assertEqual(urlopen.call_count, 1)
