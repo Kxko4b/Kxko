@@ -143,7 +143,7 @@ def _validate_owner_image_path(image_file, allowed_root):
     header = resolved.read_bytes()[:12]
     valid = (
         (resolved.suffix.lower() == ".png" and header.startswith(PNG_SIGNATURE))
-        or (resolved.suffix.lower() in {".jpg", ".jpeg"} and header.startswith(b"\\xff\\xd8\\xff"))
+        or (resolved.suffix.lower() in {".jpg", ".jpeg"} and header.startswith(b"\xff\xd8\xff"))
         or (resolved.suffix.lower() == ".webp" and header[:4] == b"RIFF" and header[8:12] == b"WEBP")
     )
     if not valid:
