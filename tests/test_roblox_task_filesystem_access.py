@@ -45,6 +45,27 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
             SOURCE,
         )
 
+    def test_feature_development_goal_is_not_classified_as_visibility_repair(self):
+        tree = ast.parse(SOURCE)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "rail_builder_feature_development_goal"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<kxko-source>", "exec"), namespace)
+        is_feature_work = namespace["rail_builder_feature_development_goal"]
+
+        goal = (
+            1,
+            "The Rail Builder is a Roblox Studio plugin. Things to add: snap highlight, "
+            "parallel track, settings panel, signal snapping, numeric input for ramp, "
+            "S-curve connector and automatic grass clearing.",
+            "active",
+        )
+        self.assertTrue(is_feature_work([goal]))
+        self.assertFalse(is_feature_work([(1, "Roblox game development in Place1", "active")]))
+
     def test_owner_can_cancel_studio_integration_without_cancelling_plugin_development(self):
         tree = ast.parse(SOURCE)
         function = next(
