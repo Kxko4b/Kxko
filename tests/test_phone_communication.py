@@ -1,3 +1,4 @@
+# Includes the owner-chat image receive, analysis, persistence and acknowledgement path.
 import json
 import tempfile
 import unittest
