@@ -216,6 +216,48 @@ class WorkspacePermissionTests(unittest.TestCase):
                     "content": "must not overwrite",
                 })
 
+    def test_managed_roblox_rail_builder_plugin_edit_needs_no_phone_approval(self):
+        with tempfile.TemporaryDirectory() as temp:
+            local_app_data = Path(temp) / "AppData" / "Local"
+            plugin_dir = local_app_data / "Roblox" / "Plugins"
+            plugin_dir.mkdir(parents=True)
+            plugin_file = plugin_dir / "KxkoRailBuilder.plugin.lua"
+            plugin_file.write_text("local old = true\\n", encoding="utf-8")
+            action = {
+                "type": "edit_file",
+                "path": str(plugin_file),
+                "content": "local updated = true\\n",
+            }
+
+            with (
+                patch.dict(os.environ, {"LOCALAPPDATA": str(local_app_data)}),
+                patch.object(kxko, "WORKSPACE", Path(temp) / "workspace"),
+            ):
+                self.assertTrue(kxko.is_kxko_rail_builder_plugin_edit_target(action))
+                # This is the same exact-path authorization the V2 adapter supplies;
+                # it must not need a phone permission token.
+                result = kxko.execute_action(
+                    action,
+                    approved_path=str(plugin_file.resolve()),
+                )
+
+            self.assertIn("Successfully updated", result)
+            self.assertEqual(plugin_file.read_text(encoding="utf-8"), "local updated = true\\n")
+            backups = list(plugin_dir.glob("KxkoRailBuilder.plugin.lua.backup-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), "local old = true\\n")
+
+    def test_managed_roblox_plugin_exception_does_not_cover_other_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            local_app_data = Path(temp) / "AppData" / "Local"
+            plugin_dir = local_app_data / "Roblox" / "Plugins"
+            plugin_dir.mkdir(parents=True)
+            other_plugin = plugin_dir / "OtherPlugin.lua"
+            other_plugin.write_text("local unchanged = true\\n", encoding="utf-8")
+            action = {"type": "edit_file", "path": str(other_plugin), "content": "changed"}
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app_data)}):
+                self.assertFalse(kxko.is_kxko_rail_builder_plugin_edit_target(action))
+
     def test_edit_file_rejects_binary_and_outside_workspace_targets(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
             workspace = Path(temp)
