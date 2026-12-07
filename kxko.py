@@ -6795,7 +6795,7 @@ ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but 
 
 REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
 
-Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. Before EVERY file creation or edit (inside or outside the workspace), submit the exact proposed write_file or edit_file action for one-time owner approval. Do not modify the file before approval. The runtime queues the exact action and executes it only once after approval. Read-only inspection does not require mutation approval. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
+Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. Before file creation or editing, follow the runtime's code-owned permission policy: workspace edits are allowed, and the exact managed file %LOCALAPPDATA%\\Roblox\\Plugins\\KxkoRailBuilder.plugin.lua may be edited without a phone approval prompt; all other external file edits still require one-time approval for the exact path and proposed content. Do not request approval for that managed Rail Builder plugin edit. External file reads still require their normal exact-action approval unless the content is already supplied in previous_file_read. The managed-plugin edit is backed up and verified by the host. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -8460,8 +8460,10 @@ Important distinctions:
   Check whether Rail Builder is listed and enabled. Do not assume it is missing
   just because its toolbar button is absent.
 - Do not use run_shell, PowerShell, CMD or other shell capabilities for this
-  plugin repair. Use the dedicated list_external_files/read_file actions; these
-  still require the normal exact-action owner approval for external paths.
+  plugin repair. Use the dedicated list_external_files/read_file actions; external
+  file reads still require normal exact-action owner approval. The exact managed
+  source %LOCALAPPDATA%\\Roblox\\Plugins\\KxkoRailBuilder.plugin.lua may be
+  edited directly with edit_file and does not require a new approval prompt.
 - If the UI does not establish the cause, use list_external_files on the Roblox
   data folder with the supported plugin patterns (*.rbxmx, *.rbxm*, *.lua) to
   locate only relevant Rail Builder files. The host may require one-time owner
@@ -8475,8 +8477,9 @@ Important distinctions:
 - If it is installed but disabled, enable the exact Rail Builder entry through
   Studio's normal UI and verify that it appears. If it is absent or corrupted,
   locate its official Roblox Creator Store page and explain the exact reinstall
-  route. Do not download unknown code, create a replacement plugin, overwrite
-  external files, or delete anything without the required exact owner approval.
+  route. Do not download unknown code, create a replacement plugin, or delete
+  external files without the required exact owner approval. The one managed
+  KxkoRailBuilder.plugin.lua source edit exception above remains in force.
 - Do not repeat identical status/Explorer checks, do not launch another Studio
   instance, and do not claim success until the Rail Builder toolbar/menu is
   visibly present or its working plugin entry is otherwise verified.
