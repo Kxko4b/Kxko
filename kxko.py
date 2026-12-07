@@ -8215,7 +8215,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # feature-development goal with an owner-review marker is sufficient
         # evidence to grant one fresh session, even if the stored pause reason
         # was rewritten by a later recovery layer.
-        feature_retry_generation = "rail-builder-feature-development-v2"
+        feature_retry_generation = "rail-builder-feature-development-v3"
         if (
             rail_builder_feature_work
             and saved.get("rail_builder_feature_retry_generation") != feature_retry_generation
@@ -11211,7 +11211,7 @@ def autonomous_cycle(run_deadline=None):
                 or (
                     rail_builder_feature_development_goal([active_goal])
                     and runtime_checkpoint.get("rail_builder_feature_retry_generation")
-                    != "rail-builder-feature-development-v2"
+                    != "rail-builder-feature-development-v3"
                 )
             )
         )
