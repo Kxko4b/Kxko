@@ -201,7 +201,8 @@ def already_recorded(fingerprint: str) -> bool:
     elif status == "escalation_failed":
         cooldown = 120
     elif status == "repair_rejected_owner_review":
-        cooldown = 900
+        # A failed repair request is not an owner veto. Retry promptly after a code fix is pulled.
+        cooldown = 60
     else:
         cooldown = None
     if cooldown is not None:
@@ -367,7 +368,12 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
     secret = load_agent_secret()
     if not secret:
         raise RuntimeError("KXKO_AGENT_SECRET is unavailable; cannot request a repair patch.")
-    source_context = relevant_source_context(item)
+    source_context = relevant_source_context(item, limit=10000)
+    # The assist gateway rejects prompts above 40,000 characters. Bound each
+    # untrusted evidence section so verbose logs/checkpoints cannot block repair.
+    diagnosis_text = json.dumps(diagnosis.get("analysis", {}), ensure_ascii=False)[:5000]
+    incident_text = json.dumps(item, ensure_ascii=False)[:5000]
+    bounded_log_context = str(log_context or "")[-3000:]
     prompt = (
         "You are the code-repair engineer for the Kxko repository. Produce one minimal, "
         "reviewable unified git diff that fixes the diagnosed incident. The supervisor "
@@ -393,14 +399,14 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "If the diagnosis is uncertain or the correct fix cannot be established, return "
         '{"unified_diff":""}. Otherwise return ONLY JSON with one key '
         "unified_diff containing a standard git diff. Keep changes minimal and include "
-        "or update regression tests where practical.\n\n"
+        "or update regression tests where practical.\\n\\n"
         "The current dashboard authorization mode is: " + str(item.get("authorization_mode") or "normal") +
         ". If dashboard_approve_everything is active, owner approval is already granted; "
-        "a tested patch may proceed at confidence_score >= 25. Be honest about uncertainty.\n\n"
-        "DIAGNOSIS:\n" + json.dumps(diagnosis.get("analysis", {}), ensure_ascii=False) +
-        "\n\nINCIDENT:\n" + json.dumps(item, ensure_ascii=False) +
-        "\n\nREDACTED SOURCE EXCERPTS:\n" + source_context +
-        "\n\nREDACTED LOG CONTEXT:\n" + log_context[-8000:]
+        "a tested patch may proceed at confidence_score >= 25. Be honest about uncertainty.\\n\\n"
+        "DIAGNOSIS (bounded):\\n" + diagnosis_text +
+        "\\n\\nINCIDENT (bounded):\\n" + incident_text +
+        "\\n\\nREDACTED SOURCE EXCERPTS (bounded):\\n" + source_context +
+        "\\n\\nREDACTED LOG CONTEXT (bounded):\\n" + bounded_log_context
     )
     body = json.dumps({
         "task": "problem_escalation",
