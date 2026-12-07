@@ -58,6 +58,59 @@ class RecoverySupervisorTests(unittest.TestCase):
                 incidents = supervisor.read_paused_tasks()
             self.assertEqual([item["task_id"] for item in incidents], ["repeat"])
 
+    def test_verified_repair_reactivates_only_matching_recovery_paused_task(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "runtime.sqlite3"
+            checkpoint = {
+                "agent_session": {
+                    "reason": "repeated_identical_tool_failure",
+                    "status": "paused",
+                    "messages": [{"role": "user", "content": "Build the Rail Builder plugin"}],
+                    "failure_counts": {"old-failure": 6},
+                    "recent_call_signatures": [{"signature": "old-read", "mutating": False}],
+                    "in_flight_calls": [],
+                }
+            }
+            with closing(sqlite3.connect(database)) as con, con:
+                con.execute("""
+                    CREATE TABLE runtime_tasks (
+                        task_id TEXT PRIMARY KEY, goal TEXT, status TEXT,
+                        checkpoint_json TEXT, updated_at REAL
+                    )
+                """)
+                con.execute(
+                    "INSERT INTO runtime_tasks VALUES(?,?,?,?,?)",
+                    ("recoverable", "Build Rail Builder", "paused",
+                     json.dumps(checkpoint), 1.0),
+                )
+                con.execute(
+                    "INSERT INTO runtime_tasks VALUES(?,?,?,?,?)",
+                    ("owner-approval", "Other task", "paused",
+                     json.dumps({"agent_session": {
+                         "reason": "owner_approval_pending", "messages": []
+                     }}), 1.0),
+                )
+
+            with patch.object(supervisor, "RUNTIME_DB", database):
+                self.assertTrue(supervisor.resume_task_after_verified_repair("recoverable"))
+                self.assertFalse(supervisor.resume_task_after_verified_repair("owner-approval"))
+
+            with closing(sqlite3.connect(database)) as con:
+                rows = {
+                    row[0]: (row[1], json.loads(row[2]))
+                    for row in con.execute(
+                        "SELECT task_id,status,checkpoint_json FROM runtime_tasks"
+                    )
+                }
+            status, resumed = rows["recoverable"]
+            session = resumed["agent_session"]
+            self.assertEqual(status, "active")
+            self.assertEqual(session["reason"], "verified_repair_pushed_resume")
+            self.assertEqual(session["failure_counts"], {})
+            self.assertEqual(session["recent_call_signatures"], [])
+            self.assertIn("RECOVERY REPAIR VERIFIED AND PUSHED TO MAIN", session["messages"][-1]["content"])
+            self.assertEqual(rows["owner-approval"][0], "paused")
+
     def test_incident_fingerprint_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "incidents.sqlite3"
