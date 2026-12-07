@@ -113,7 +113,7 @@ class RecoverySupervisorTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
             def read(self):
-                return json.dumps({"provider": "nvidia", "text": "{\\"unified_diff\\": \\"\\"}"}).encode()
+                return json.dumps({"provider": "nvidia", "text": json.dumps({"unified_diff": ""})}).encode()
 
         item = {
             "task_id": "task-large-evidence",
