@@ -152,11 +152,55 @@
     }).join('');
   }
 
-  async function uploadChatImage(file, ownerId, conversationId, messageId, index) {
+  async function normaliseChatImage(file) {
     const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowed.includes(file.type)) throw new Error('Use PNG, JPEG or WebP images only.');
-    if (file.size < 1 || file.size > CHAT_MAX_BYTES) throw new Error('Each image must be 8 MB or smaller.');
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'image';
+    if (allowed.includes(file.type) && file.size > 0 && file.size <= CHAT_MAX_BYTES) return file;
+    if (!String(file.type || '').startsWith('image/')) throw new Error('Choose an image file.');
+    if (file.size < 1 || file.size > 24 * 1024 * 1024) throw new Error('The selected photo must be 24 MB or smaller.');
+
+    let source;
+    let objectUrl = '';
+    try {
+      if (window.createImageBitmap) {
+        source = await createImageBitmap(file);
+      } else {
+        objectUrl = URL.createObjectURL(file);
+        source = await new Promise((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error('This photo format could not be decoded by the browser.'));
+          image.src = objectUrl;
+        });
+      }
+      const scale = Math.min(1, 2200 / Math.max(source.width || source.naturalWidth, source.height || source.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round((source.width || source.naturalWidth) * scale));
+      canvas.height = Math.max(1, Math.round((source.height || source.naturalHeight) * scale));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      const toJpeg = (quality) => new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      let blob = await toJpeg(0.88);
+      if (!blob || blob.size < 1) throw new Error('The photo could not be converted to JPEG.');
+      if (blob.size > CHAT_MAX_BYTES) blob = await toJpeg(0.72);
+      if (!blob || blob.size > CHAT_MAX_BYTES) throw new Error('The converted photo is still larger than 8 MB.');
+      const baseName = (file.name || 'image').replace(/\\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-90) || 'image';
+      return new File([blob], baseName + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+    } catch (error) {
+      if (String(file.type || '').toLowerCase() === 'image/heic' || String(file.type || '').toLowerCase() === 'image/heif') {
+        throw new Error('This browser could not convert the HEIC photo. Try sending a screenshot or exporting it as JPEG.');
+      }
+      throw error;
+    } finally {
+      if (source && typeof source.close === 'function') source.close();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  async function uploadChatImage(file, ownerId, conversationId, messageId, index) {
+    const image = await normaliseChatImage(file);
+    const safeName = image.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'image';
     const path = ownerId + '/' + conversationId + '/' + messageId + '/' + index + '-' + safeName;
     await api().ensureFresh();
     const session = api().session();
@@ -166,16 +210,16 @@
       headers: {
         apikey: api().SB.key,
         Authorization: 'Bearer ' + session.access_token,
-        'Content-Type': file.type,
+        'Content-Type': image.type,
       },
-      body: file,
+      body: image,
     });
     if (!response.ok) throw new Error('Image upload failed (' + response.status + ').');
     return {
       path,
       file_name: safeName,
-      mime_type: file.type,
-      size_bytes: file.size,
+      mime_type: image.type,
+      size_bytes: image.size,
     };
   }
 
