@@ -2,8 +2,9 @@
 """Independent NVIDIA recovery supervisor with Supabase telemetry and bounded repair.
 
 NVIDIA authors diffs; the local repair engine validates paths, tests in an isolated
-Git worktree, and pushes verified patches directly to main. It never force-pushes,
-merges, deploys, or resumes tasks.
+Git worktree, and pushes verified patches directly to main. It never force-pushes or
+merges. After a verified patch is pushed, the supervisor reactivates only the matching
+paused recovery task.
 """
 from __future__ import annotations
 
