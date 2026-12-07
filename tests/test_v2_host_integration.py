@@ -1161,7 +1161,9 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(saved_wait_task["status"], "completed")
         self.assertNotEqual(saved_wait_task["task_id"], task_id)
 
-    def test_recent_approval_wait_checkpoint_is_throttled(self):
+    def test_recent_paused_approval_wait_checkpoint_is_resumed_immediately(self):
+        nested_calls = []
+
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
             journal = TaskJournal(database_path)
@@ -1180,14 +1182,18 @@ class V2HostIntegrationTests(unittest.TestCase):
             with (
                 patch.object(kxko, "DB", database_path),
                 patch.object(kxko, "remember"),
-                patch("kxko.SupabaseToolTransport") as transport,
                 patch.dict(os.environ, {
                     "KXKO_V2_AGENT_ENABLED": "true",
                     "KXKO_AGENT_SECRET": "test-secret",
                     "KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS": "120",
                 }),
+                patch.object(
+                    kxko,
+                    "run_kxko_v2_session",
+                    side_effect=lambda *args, **kwargs: nested_calls.append(args[-1]),
+                ),
             ):
-                result = kxko.run_kxko_v2_session(
+                result = original_run_kxko_v2_session(
                     {"instruction": "Open the local preview."},
                     [],
                     None,
@@ -1195,10 +1201,10 @@ class V2HostIntegrationTests(unittest.TestCase):
                     journal,
                     task_id,
                 )
-                transport.assert_not_called()
             saved_primary = journal.get(task_id)
 
         self.assertTrue(result)
+        self.assertEqual(nested_calls, [wait_task_id])
         self.assertEqual(saved_primary["status"], "paused")
         self.assertEqual(saved_primary["failure_signature"], "owner_approval_pending")
 
