@@ -9739,64 +9739,121 @@ is implemented unless its code is present.
             )
             return True
 
+        # Keep independent work running for as long as the owner approval is pending.
+        # Each finished chunk advances a durable cursor; there is deliberately no
+        # lifetime chunk ceiling that could silently park the entire agent.
         try:
-            wait_interval = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS", "120"))
+            wait_interval = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS", "30"))
         except (TypeError, ValueError):
-            wait_interval = 120
-        wait_interval = max(30, min(900, wait_interval))
-        try:
-            max_wait_chunks = int(os.environ.get("KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS", "5"))
-        except (TypeError, ValueError):
-            max_wait_chunks = 5
-        max_wait_chunks = max(1, min(20, max_wait_chunks))
+            wait_interval = 30
+        wait_interval = max(5, min(900, wait_interval))
 
         wait_base = "kxko-approval-wait:" + runtime_task_id + ":" + (approval_hash or "missing")
-        completed_wait_tasks = []
+        cursor_key = "v2_approval_wait_cursor:" + hashlib.sha256(
+            wait_base.encode("utf-8")
+        ).hexdigest()
+        with database_connection() as con:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            cursor_row = con.execute(
+                "SELECT value FROM agent_state WHERE key=?", (cursor_key,)
+            ).fetchone()
+
+        cursor_state = {}
+        if cursor_row:
+            try:
+                parsed_cursor = json.loads(cursor_row[0])
+                if isinstance(parsed_cursor, dict):
+                    cursor_state = parsed_cursor
+            except (TypeError, ValueError):
+                cursor_state = {}
+        try:
+            wait_chunk = max(1, int(cursor_state.get("next_chunk", 1)))
+        except (TypeError, ValueError):
+            wait_chunk = 1
+        completed_summaries = [
+            str(item)[:500]
+            for item in cursor_state.get("completed_summaries", [])
+            if isinstance(item, str) and item.strip()
+        ][-20:]
+        try:
+            last_completed_at = float(cursor_state.get("last_completed_at") or 0)
+        except (TypeError, ValueError):
+            last_completed_at = 0.0
+
         wait_task = None
         wait_task_id = None
-        wait_chunk = None
         latest_completed = None
 
-        # Allow several bounded, separately checkpointed chunks of useful work
-        # while the original approval is pending. Each chunk has a stable ID;
-        # once the configured limit is reached, polling continues without models.
-        for chunk_index in range(1, max_wait_chunks + 1):
+        # Advance through any completed chunks. This also bootstraps the cursor
+        # from older installations that used numbered chunks without cursor state.
+        while True:
             candidate_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                wait_base + ":chunk:" + str(chunk_index),
+                wait_base + ":chunk:" + str(wait_chunk),
             ))
             candidate = runtime_journal.get(candidate_id)
             if candidate and candidate.get("status") == "completed":
-                completed_wait_tasks.append(candidate)
                 latest_completed = candidate
+                completed_session = (
+                    (candidate.get("checkpoint") or {}).get("agent_session") or {}
+                )
+                for previous_message in reversed(completed_session.get("messages", [])):
+                    if (
+                        isinstance(previous_message, dict)
+                        and previous_message.get("role") == "assistant"
+                        and isinstance(previous_message.get("content"), str)
+                        and previous_message.get("content").strip()
+                    ):
+                        completed_summaries.append(
+                            previous_message["content"].strip()[:500]
+                        )
+                        break
+                completed_summaries = completed_summaries[-20:]
+                try:
+                    last_completed_at = float(candidate.get("updated_at") or 0)
+                except (TypeError, ValueError):
+                    last_completed_at = 0.0
+                wait_chunk += 1
                 continue
             wait_task_id = candidate_id
             wait_task = candidate
-            wait_chunk = chunk_index
             break
 
-        if wait_task_id is None:
-            print(
-                "KXKO V2: approval remains pending; independent-work chunk limit reached. "
-                "No further model/API calls until the approval state changes.",
-                "| completed_chunks=" + str(len(completed_wait_tasks)),
-                "| max_chunks=" + str(max_wait_chunks),
+        cursor_state = {
+            "next_chunk": wait_chunk,
+            "completed_summaries": completed_summaries,
+            "last_completed_at": last_completed_at,
+            "updated_at": time.time(),
+        }
+        with database_connection() as con:
+            con.execute(
+                "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (cursor_key, json.dumps(cursor_state, ensure_ascii=False)),
             )
-            return True
 
-        reference_task = wait_task or latest_completed
-        if reference_task:
-            elapsed = max(0.0, time.time() - float(reference_task.get("updated_at", 0) or 0))
+        # A recently checkpointed helper is allowed to settle before another
+        # hosted-model session is started. The cooldown is short by default and
+        # applies only to this independent-work lane, not to the scheduler.
+        if wait_task:
+            reference_updated_at = float(wait_task.get("updated_at") or 0)
+        elif latest_completed:
+            reference_updated_at = float(latest_completed.get("updated_at") or 0)
+        else:
+            reference_updated_at = last_completed_at
+        if reference_updated_at:
+            elapsed = max(0.0, time.time() - reference_updated_at)
             if elapsed < wait_interval:
                 remaining = max(1, int(wait_interval - elapsed))
                 print(
-                    "KXKO V2: approval is pending; independent-work checkpoint is recent. "
-                    "No model/API call this cycle.",
+                    "KXKO V2: approval is pending; independent work is checkpointed. "
+                    "Next independent step remains scheduled.",
                     "| wait_task=" + wait_task_id,
                     "| next_check_seconds=" + str(remaining),
                 )
                 return True
-
 
         summary = "the requested operation"
         if approval_hash:
@@ -9835,11 +9892,10 @@ is implemented unless its code is present.
                     )
                     break
         wait_context["approval_wait_chunk"] = wait_chunk
-        wait_context["approval_wait_previous_work"] = completed_summaries[-max_wait_chunks:]
+        wait_context["approval_wait_previous_work"] = completed_summaries[-20:]
         wait_context["instruction"] = (
-            "This is independent-work chunk " + str(wait_chunk) + " of at most "
-            + str(max_wait_chunks) + ". Previously completed chunks: "
-            + json.dumps(completed_summaries[-max_wait_chunks:], ensure_ascii=False)
+            "This is independent-work chunk " + str(wait_chunk) + ". Previously completed chunks: "
+            + json.dumps(completed_summaries[-20:], ensure_ascii=False)
             + ". Do not repeat that work. "
             + "The primary task is safely parked while the owner decides whether to approve: "
             + summary + ". Do not retry, imitate, or work around that exact pending operation. "
