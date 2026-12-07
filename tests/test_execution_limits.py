@@ -332,23 +332,23 @@ class FailureHandlingTests(unittest.TestCase):
 
         kxko.STOP_EVENT.clear()
         try:
-            with patch.object(kxko, "CONFIG", config), \\
+            with patch.object(kxko, "CONFIG", config), \
                  patch.object(kxko.argparse.ArgumentParser, "parse_args",
-                              return_value=argparse.Namespace(loop=True, cycles=0)), \\
-                 patch.object(kxko, "database"), \\
-                 patch.object(kxko, "get_goals", return_value=[]), \\
-                 patch.object(kxko, "get_projects", return_value=[]), \\
+                              return_value=argparse.Namespace(loop=True, cycles=0)), \
+                 patch.object(kxko, "database"), \
+                 patch.object(kxko, "get_goals", return_value=[]), \
+                 patch.object(kxko, "get_projects", return_value=[]), \
                  patch.object(kxko, "install_plugin", return_value={
                      "success": True, "status": "ok", "message": "",
-                 }), \\
-                 patch.object(kxko.ROBLOX_BRIDGE, "start"), \\
-                 patch.object(kxko, "watch_phone_stop_commands"), \\
-                 patch.object(kxko, "watch_windows_input"), \\
-                 patch.object(kxko, "watch_progress_screenshots"), \\
-                 patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \\
-                 patch.object(kxko, "remember"), \\
-                 patch.object(kxko.time, "monotonic", side_effect=fake_monotonic), \\
-                 patch.object(kxko.time, "sleep"), \\
+                 }), \
+                 patch.object(kxko.ROBLOX_BRIDGE, "start"), \
+                 patch.object(kxko, "watch_phone_stop_commands"), \
+                 patch.object(kxko, "watch_windows_input"), \
+                 patch.object(kxko, "watch_progress_screenshots"), \
+                 patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \
+                 patch.object(kxko, "remember"), \
+                 patch.object(kxko.time, "monotonic", side_effect=fake_monotonic), \
+                 patch.object(kxko.time, "sleep"), \
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.main()
             self.assertEqual(cycle.call_count, 3)
