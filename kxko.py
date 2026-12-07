@@ -2839,6 +2839,22 @@ def rail_builder_repair_evident_in_saved_session(messages):
     return bool(wrong_updater_loop)
 
 
+def rail_builder_feature_development_goal(goals):
+    """Distinguish Rail Builder feature implementation from obsolete Studio visibility repair."""
+    text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+    if not text:
+        return False
+    feature_markers = (
+        "snap highlight", "parallel track", "settings panel",
+        "signal snapping", "signaledge", "numeric input for ramp",
+        "s-curve", "grass clearing", "railpiece",
+    )
+    return "rail builder" in text and sum(marker in text for marker in feature_markers) >= 2
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -2854,6 +2870,13 @@ def roblox_plugin_repair_requested(messages, goals=None):
     # the separate Rail Builder Studio plugin has vanished.
     if rail_builder_plugin_visibility_issue(messages):
         return True
+
+    # A persistent Rail Builder goal that enumerates implementation features is
+    # development work, not the older Studio toolbar/visibility investigation.
+    # Do not let the generic "rail builder" goal marker reclassify it as plugin
+    # installation repair.
+    if rail_builder_feature_development_goal(goals):
+        return False
 
     if roblox_game_development_requested(messages, goals):
         return False
@@ -8116,9 +8139,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     recent_history_issue_state = rail_builder_plugin_issue_from_message_history(
         recent_owner_bodies
     )
+    rail_builder_feature_work = (
+        rail_builder_feature_development_goal(
+            [active_goal] if isinstance(active_goal, (list, tuple)) else []
+        )
+        and not rail_builder_plugin_visibility_issue(owner_task_messages)
+    )
 
     explicit_rail_builder_cancel = (
-        roblox_plugin_repair_explicitly_paused(owner_task_messages)
+        rail_builder_feature_work
+        or roblox_plugin_repair_explicitly_paused(owner_task_messages)
         or recent_history_issue_state is False
     )
     if explicit_rail_builder_cancel:
@@ -8162,7 +8192,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
             )
             return True
+        feature_retry_generation = "rail-builder-feature-development-v1"
         if (
+            rail_builder_feature_work
+            and saved.get("rail_builder_feature_retry_generation") != feature_retry_generation
+            and pause_reason in {
+                "repeated_identical_tool_failure",
+                "repeated_identical_invalid_tool_call",
+                "repeated_invalid_tool_call",
+            }
+        ):
+            # One clean feature-development retry after deploying the routing fix.
+            # This is deliberately generation-scoped: it clears the stale Studio
+            # transcript once, while preserving all normal action/approval guards.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            recovery_state.pop("owner_review_hold_reported", None)
+            recovery_state.pop("owner_goal_resume_attempted", None)
+            recovery_state["rail_builder_feature_retry_generation"] = feature_retry_generation
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: stale Studio-repair hold cleared; starting a fresh Rail Builder feature-development session.",
+                "| task=" + runtime_task_id,
+            )
+        elif (
             owner_task_messages
             and pause_reason in {
                 "repeated_identical_tool_failure",
