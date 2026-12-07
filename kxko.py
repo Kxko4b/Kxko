@@ -11130,7 +11130,14 @@ def autonomous_cycle(run_deadline=None):
         # scheduler-level guard makes the recovery branch unreachable.
         and not (
             active_goal
-            and not runtime_checkpoint.get("owner_goal_resume_attempted")
+            and (
+                not runtime_checkpoint.get("owner_goal_resume_attempted")
+                or (
+                    rail_builder_feature_development_goal([active_goal])
+                    and runtime_checkpoint.get("rail_builder_feature_retry_generation")
+                    != "rail-builder-feature-development-v2"
+                )
+            )
         )
     ):
         print(
