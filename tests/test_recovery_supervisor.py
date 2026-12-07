@@ -106,6 +106,51 @@ class RecoverySupervisorTests(unittest.TestCase):
             **base, "code_change_required": False, "confidence": "medium",
         }))
 
+    def test_nvidia_patch_prompt_stays_below_gateway_limit(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({"provider": "nvidia", "text": "{\\"unified_diff\\": \\"\\"}"}).encode()
+
+        item = {
+            "task_id": "task-large-evidence",
+            "reason": "repeated_identical_tool_failure",
+            "evidence": "E" * 30000,
+            "goal": "Repair the managed Roblox plugin",
+        }
+        diagnosis = {"analysis": {"root_cause": "R" * 12000}}
+        with (
+            patch.object(supervisor, "load_agent_secret", return_value="test-secret"),
+            patch.object(supervisor, "relevant_source_context", return_value="S" * 18000),
+            patch.object(supervisor.urllib.request, "urlopen", return_value=FakeResponse()) as urlopen,
+        ):
+            result = supervisor.ask_nvidia_patch(item, diagnosis, "L" * 12000)
+
+        request = urlopen.call_args.args[0]
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(result["provider"], "nvidia")
+        self.assertLessEqual(len(body["prompt"]), 40000)
+        self.assertIn("DIAGNOSIS (bounded)", body["prompt"])
+        self.assertIn("REDACTED SOURCE EXCERPTS (bounded)", body["prompt"])
+
+    def test_repair_rejection_is_retried_after_short_cooldown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "incidents.sqlite3"
+            item = {"task_id": "task-retry", "reason": "repeated_identical_tool_failure"}
+            with patch.object(supervisor, "INCIDENT_DB", database):
+                supervisor.init_incidents()
+                supervisor.record_incident(
+                    item, "retry-fingerprint", "repair_rejected_owner_review",
+                    {"repair": {"error": "HTTP 413 prompt too long"}},
+                )
+                with patch.object(supervisor.time, "time", return_value=1000.0):
+                    self.assertTrue(supervisor.already_recorded("retry-fingerprint"))
+                with patch.object(supervisor.time, "time", return_value=1061.0):
+                    self.assertFalse(supervisor.already_recorded("retry-fingerprint"))
+
     def test_redaction_removes_common_credentials(self):
         text = "Authorization: Bearer abcdef123456 api_key=sk-abcdefghijklmnop"
         result = supervisor.redact(text)
