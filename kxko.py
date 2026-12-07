@@ -4329,8 +4329,9 @@ def external_path_target(action):
         # agent can choose another location without triggering incident recovery.
         return target
 
-    # External mutations are authorized later against this exact canonical path,
-    # after the owner approves the exact proposed operation and content.
+    # External mutations are authorized later against this exact canonical path.
+    # The sole managed Rail Builder plugin edit exception is checked by the V2
+    # preflight and is still passed here as an exact approved_path for safe editing.
     if kind == "edit_file" and not target.is_file():
         raise FileNotFoundError("The requested file does not exist for editing.")
     if kind == "write_file" and target.exists():
