@@ -512,6 +512,12 @@ def database():
                 applied TEXT NOT NULL
             )
         """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS agent_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
 
         event_columns = {
             row[1] for row in con.execute("PRAGMA table_info(events)").fetchall()
