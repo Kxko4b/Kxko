@@ -61,6 +61,8 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
+      - name: Test autonomous loop lifetime
+        run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
       - name: Test continuous agent runtime
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test native tool gateway client
