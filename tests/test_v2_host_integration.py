@@ -1298,7 +1298,35 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertEqual(saved_primary["status"], "paused")
         self.assertEqual(saved_second_wait["status"], "completed")
 
-    def test_completed_approval_wait_work_skips_further_model_calls(self):
+    def test_approval_wait_continues_past_legacy_chunk_limit(self):
+        calls = []
+
+        def fake_transport(messages, tools, model):
+            calls.append(messages)
+            if len(calls) == 1:
+                return {
+                    "model": "test/free-agent",
+                    "message": {
+                        "role": "assistant",
+                        "content": "I will inspect another independent part of the project.",
+                        "tool_calls": [{
+                            "id": "independent-inspection-after-five",
+                            "type": "function",
+                            "function": {
+                                "name": "inspect_project",
+                                "arguments": "{}",
+                            },
+                        }],
+                    },
+                }
+            return {
+                "model": "test/free-agent",
+                "message": {
+                    "role": "assistant",
+                    "content": "The next independent project area has been inspected.",
+                },
+            }
+
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "runtime.sqlite3"
             journal = TaskJournal(database_path)
@@ -1307,37 +1335,77 @@ class V2HostIntegrationTests(unittest.TestCase):
             self._create_pending_approval_task(
                 database_path, journal, task_id, approval_hash
             )
-            wait_task_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                "kxko-approval-wait:" + task_id + ":" + approval_hash + ":chunk:1",
+            wait_base = "kxko-approval-wait:" + task_id + ":" + approval_hash
+
+            # Migrate a realistic existing installation with five completed
+            # chunks (the former default lifetime limit) and no cursor record.
+            for chunk_index in range(1, 6):
+                previous_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    wait_base + ":chunk:" + str(chunk_index),
+                ))
+                journal.create(
+                    "Previously completed independent work " + str(chunk_index),
+                    task_id=previous_id,
+                )
+                journal.checkpoint(
+                    previous_id,
+                    current_step=1,
+                    state={"agent_session": {
+                        "messages": [{
+                            "role": "assistant",
+                            "content": "Completed independent inspection " + str(chunk_index),
+                        }],
+                        "status": "completed",
+                    }},
+                )
+                journal.set_status(previous_id, "completed")
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    con.execute(
+                        "UPDATE runtime_tasks SET updated_at=0 WHERE task_id=?",
+                        (previous_id,),
+                    )
+
+            sixth_wait_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL, wait_base + ":chunk:6"
             ))
-            journal.create("Independent work", task_id=wait_task_id)
-            journal.set_status(wait_task_id, "completed")
 
             with (
                 patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "ACTION_FIELDS", {"inspect_project": set()}),
+                patch.object(kxko, "validate_action"),
+                patch.object(kxko, "execute_action", return_value={"success": True, "inspection": "sixth area healthy"}),
+                patch.object(kxko, "phone_enabled", return_value=False),
                 patch.object(kxko, "remember"),
-                patch("kxko.SupabaseToolTransport") as transport,
+                patch("kxko.SupabaseToolTransport", return_value=fake_transport),
                 patch.dict(os.environ, {
                     "KXKO_V2_AGENT_ENABLED": "true",
                     "KXKO_AGENT_SECRET": "test-secret",
+                    "KXKO_V2_MAX_TOOL_CALLS": "20",
+                    "KXKO_V2_MAX_TURNS": "10",
+                    "KXKO_V2_APPROVAL_WAIT_INTERVAL_SECONDS": "30",
+                    # Legacy cap must no longer prevent chunk six from starting.
                     "KXKO_V2_APPROVAL_WAIT_MAX_CHUNKS": "1",
                 }),
             ):
                 result = kxko.run_kxko_v2_session(
-                    {"instruction": "Open the local preview."},
+                    {"instruction": "Open the local preview.", "cycle_number": 9},
                     [],
                     None,
                     FakeBudget(),
                     journal,
                     task_id,
                 )
-                transport.assert_not_called()
+
             saved_primary = journal.get(task_id)
+            saved_sixth_wait = journal.get(sixth_wait_id)
 
         self.assertTrue(result)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(saved_primary["status"], "paused")
         self.assertEqual(saved_primary["failure_signature"], "owner_approval_pending")
+        self.assertIsNotNone(saved_sixth_wait)
+        self.assertEqual(saved_sixth_wait["status"], "completed")
 
     def test_v2_feature_flag_is_required_before_host_cutover(self):
         with patch.dict(os.environ, {"KXKO_V2_AGENT_ENABLED": "false"}):
