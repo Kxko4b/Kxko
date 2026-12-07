@@ -12486,7 +12486,13 @@ def main():
         parser.error("--inspect-memory and --delete-memory cannot be used together")
 
     limits = execution_limits()
-    run_deadline = time.monotonic() + limits["max_runtime_seconds"]
+    # --loop is an owner-requested continuous session. Process-wide runtime
+    # and cycle-count limits apply to finite --cycles runs, not to --loop.
+    # Per-cycle/model/action budgets still apply inside each autonomous cycle.
+    run_deadline = (
+        float("inf") if args.loop
+        else time.monotonic() + limits["max_runtime_seconds"]
+    )
 
     database()
 
@@ -12539,15 +12545,14 @@ def main():
     if args.cycles < 0:
         raise ValueError("--cycles cannot be negative")
 
-    looping = args.loop or args.cycles > 0
-    if not looping:
-        cycle_limit = 1
+    if args.loop:
+        cycle_limit = float("inf")
     elif args.cycles > 0:
         cycle_limit = min(args.cycles, limits["max_cycles_per_run"])
         if args.cycles > cycle_limit:
             print("Requested cycles capped at configured limit:", cycle_limit)
     else:
-        cycle_limit = limits["max_cycles_per_run"]
+        cycle_limit = 1
 
     print("\nAutonomous mode started. Press Ctrl+C to stop.")
     completed_cycles = 0
