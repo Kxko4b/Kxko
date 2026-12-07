@@ -12760,7 +12760,7 @@ def continue_active_task_batch(run_deadline=None, max_steps=3):
     if active_goal is None:
         return 0
     journal = TaskJournal(DB)
-    task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime-owner-goal:' + str(active_goal[0])))
+    task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'kxko-runtime:owner-goal:' + str(active_goal[0])))
     task = journal.get(task_id)
     if task is None:
         journal.create(str(active_goal[1]), [], task_id=task_id)
