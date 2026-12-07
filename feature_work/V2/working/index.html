@@ -234,6 +234,7 @@
         <button class="filter" data-admin-tab="requests">Requests</button>
         <button class="filter" data-admin-tab="server">Server</button>
         <button class="filter" data-admin-tab="kxko">Kxko</button>
+        <button class="filter" data-admin-tab="kxko-chat">Kxko Chat</button>
       </div>
 
       <div id="admin-examples">
@@ -293,6 +294,33 @@
             <div id="kxko-activity" class="kxko-feed muted small">Loading…</div>
           </section>
           <section id="kxko-pane-permissions" class="kxko-pane hidden"><div id="kxko-permissions" class="kxko-feed muted small">Loading…</div><h3>Permission audit</h3><div id="kxko-permission-audit" class="kxko-feed muted small">Loading…</div></section>
+        </div>
+      </div>
+
+      <div id="admin-kxko-chat" class="hidden">
+        <div class="panel kxko-chat-card">
+          <div class="head">
+            <div>
+              <h2>Chat with Kxko</h2>
+              <small class="muted">A private conversation with your local Kxko agent. Send photos of worksheets, screenshots or notes.</small>
+            </div>
+            <button class="btn small" id="kxko-chat-refresh" type="button">Refresh</button>
+          </div>
+          <div id="kxko-chat-messages" class="kxko-feed kxko-chat-feed muted small" aria-live="polite">Loading conversation…</div>
+          <form id="kxko-chat-form" class="kxko-compose">
+            <div id="kxko-chat-attachment-preview" class="kxko-chat-attachment-preview" aria-live="polite"></div>
+            <label class="field">Attach photos
+              <input id="kxko-chat-files" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+              <small class="muted">Up to 4 images · PNG, JPEG or WebP · 8 MB each</small>
+            </label>
+            <label class="admin-label" for="kxko-chat-input">Message Kxko</label>
+            <textarea id="kxko-chat-input" maxlength="4000" placeholder="Ask a question, or attach a worksheet and ask Kxko to explain it…"></textarea>
+            <div class="row">
+              <small class="muted">Kxko can read photos, explain tasks and help you practise.</small>
+              <button class="btn primary" id="kxko-chat-send" type="submit">Send</button>
+            </div>
+            <div id="kxko-chat-status" class="admin-msg" aria-live="polite"></div>
+          </form>
         </div>
       </div>
     </section>
