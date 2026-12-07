@@ -2786,6 +2786,24 @@ def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
     return filtered
 
 
+def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
+    """Expose source-editing tools for Rail Builder implementation, not unrelated project tools."""
+    allowed = {
+        "read_file", "edit_file", "write_file",
+        "permission_request", "request_permission",
+        "invoke_capability", "phone_reply",
+    }
+    filtered = []
+    for tool in tools or []:
+        name = str(getattr(tool, "name", "")).casefold()
+        if name not in allowed:
+            continue
+        if name == "phone_reply" and not has_owner_messages:
+            continue
+        filtered.append(tool)
+    return filtered
+
+
 def rail_builder_repair_evident_in_saved_session(messages):
     """Recover a plugin-repair subtask from the saved tool transcript if inbox context is gone."""
     try:
@@ -9003,6 +9021,10 @@ is implemented unless its code is present.
         agent_tools.append(plugin_update_tool)
     if rail_builder_plugin_issue:
         agent_tools = filter_rail_builder_agent_tools(agent_tools, bool(owner_task_messages))
+    elif rail_builder_feature_work:
+        agent_tools = filter_rail_builder_feature_agent_tools(
+            agent_tools, bool(owner_task_messages)
+        )
     elif restricted_recovery_mode:
         agent_tools = [
             tool for tool in agent_tools
