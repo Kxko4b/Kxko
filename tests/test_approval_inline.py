@@ -1,6 +1,6 @@
 import unittest
 
-from agent_runtime import ActionToolAdapter
+from kxko_runtime.agent import ActionToolAdapter
 
 
 class InlineApprovalExecutionTests(unittest.TestCase):
