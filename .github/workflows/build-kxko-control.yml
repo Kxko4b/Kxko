@@ -63,6 +63,8 @@ jobs:
           PY
       - name: Test continuous agent runtime
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
+      - name: Test agent loop policy
+        run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test native tool gateway client
         run: python -m unittest discover -s tests -p 'test_agent_gateway.py' -v
       - name: Test Windows shell capability
