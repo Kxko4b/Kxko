@@ -168,6 +168,45 @@ class PhoneCommunicationTests(unittest.TestCase):
         )
 
 
+    def test_inbound_chat_photo_is_analysed_and_persisted_before_ack(self):
+        message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
+        self.phone.messages = [{
+            "message_id": message_id,
+            "conversation_id": "402b4579-e87a-4470-8bb8-32466a7bccd4",
+            "type": "message",
+            "text": "Can you help me with this worksheet?",
+            "attachments": [{
+                "file_name": "worksheet.png",
+                "mime_type": "image/png",
+                "size_bytes": 2048,
+                "signed_url": "https://example.supabase.co/storage/v1/object/sign/kxko-chat-attachments/owner/file.png?token=redacted",
+            }],
+        }]
+        report = {
+            "summary": "A maths worksheet containing a quadratic equation.",
+            "visible_text": "Solve x² - 5x + 6 = 0",
+            "likely_tasks": ["Solve the equation step by step."],
+            "unclear_parts": [],
+            "confidence": "high",
+        }
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(
+                kxko,
+                "_download_and_analyse_kxko_chat_image",
+                return_value=(Path(self.temp.name) / "worksheet.png", report),
+            ) as analyse,
+        ):
+            kxko.receive_phone_messages()
+
+        analyse.assert_called_once()
+        self.assertEqual(self.phone.acknowledged, [message_id])
+        rows = kxko.pending_phone_messages(limit=5)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Solve x² - 5x + 6 = 0", rows[0][3])
+        self.assertIn("quadratic equation", rows[0][3])
+        self.assertIn("Solve the equation step by step", rows[0][3])
+
     def test_outbox_keeps_unsent_event_for_retry(self):
         self.phone.request = lambda command, **payload: (_ for _ in ()).throw(kxko.PhoneBridgeError("offline"))
         kxko.queue_phone_command("notification", {"kind": "problem"}, event_id="note-1")
