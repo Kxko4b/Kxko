@@ -886,7 +886,7 @@
 
   // ---------- offline ----------
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js?v=kb5-v23').catch(() => {});
+    navigator.serviceWorker.register('sw.js?v=kb5-v26').catch(() => {});
   }
 
 
