@@ -96,7 +96,7 @@ async function signChatAttachment(value: any) {
     throw new Error("Invalid Kxko chat attachment metadata");
   }
 
-  const baseUrl = REST.replace(/\\/rest\\/v1$/, "");
+  const baseUrl = REST.replace(/\/rest\/v1$/, "");
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const response = await fetch(
     baseUrl + "/storage/v1/object/sign/kxko-chat-attachments/" + encodedPath,
