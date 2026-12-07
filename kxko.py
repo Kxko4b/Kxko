@@ -8192,15 +8192,24 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
             )
             return True
-        feature_retry_generation = "rail-builder-feature-development-v1"
+        # Advance the recovery generation: the previous one-shot retry may
+        # already have been consumed before the owner explicitly clarified that
+        # this is feature implementation, not Studio integration. A paused
+        # feature-development goal with an owner-review marker is sufficient
+        # evidence to grant one fresh session, even if the stored pause reason
+        # was rewritten by a later recovery layer.
+        feature_retry_generation = "rail-builder-feature-development-v2"
         if (
             rail_builder_feature_work
             and saved.get("rail_builder_feature_retry_generation") != feature_retry_generation
-            and pause_reason in {
-                "repeated_identical_tool_failure",
-                "repeated_identical_invalid_tool_call",
-                "repeated_invalid_tool_call",
-            }
+            and (
+                bool(saved.get("owner_review_hold_reported"))
+                or pause_reason in {
+                    "repeated_identical_tool_failure",
+                    "repeated_identical_invalid_tool_call",
+                    "repeated_invalid_tool_call",
+                }
+            )
         ):
             # One clean feature-development retry after deploying the routing fix.
             # This is deliberately generation-scoped: it clears the stale Studio
