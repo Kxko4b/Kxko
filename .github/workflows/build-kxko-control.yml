@@ -61,10 +61,10 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
-      - name: Test phone communication and inbound chat images
-        run: python -m unittest discover -s tests -p 'test_phone_communication.py' -v
       - name: Test local vision and worksheet image reading
         run: python -m unittest discover -s tests -p 'test_vision_tools.py' -v
+      - name: Test phone communication and inbound chat images
+        run: python -m unittest discover -s tests -p 'test_phone_communication.py' -v
       - name: Test autonomous loop lifetime
         run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
       - name: Test agent loop policy
