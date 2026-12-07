@@ -886,7 +886,7 @@
 
   // ---------- offline ----------
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js?v=kb5-v27').catch(() => {});
+    navigator.serviceWorker.register('sw.js?v=kb5-v23').catch(() => {});
   }
 
 
@@ -1192,7 +1192,7 @@
   };
   window.KB_OPEN_KXKO_ADMIN = () => {
     document.querySelector('[data-tab="admin"]')?.click();
-    setTimeout(() => document.querySelector('[data-admin-tab="kxko-chat"]')?.click(), 150);
+    setTimeout(() => document.querySelector('[data-admin-tab="kxko"]')?.click(), 150);
   };
   window.kbApi = { rides, call: sbCall, ensureFresh, session: sbSession, SB, esc, isOwner, moduleOn, setModule, weatherPlace, setWeatherPlace, modules: () => CFG.modules, ownerEmail: () => CFG.ownerEmail };
 
