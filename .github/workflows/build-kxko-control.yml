@@ -95,7 +95,6 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_ai_decision_budget.py' -v
   build:
     runs-on: windows-latest
-    needs: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
