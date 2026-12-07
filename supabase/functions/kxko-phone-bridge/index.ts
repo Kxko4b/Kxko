@@ -81,12 +81,62 @@ async function pushKxkoNotification(title: string, body: string) {
   }
 }
 
+async function signChatAttachment(value: any) {
+  const attachment = value && typeof value === "object" ? value : {};
+  const path = text(attachment.path, 700);
+  const mimeType = text(attachment.mime_type, 80);
+  const sizeBytes = Number(attachment.size_bytes || 0);
+  if (
+    !path ||
+    !path.startsWith(OWNER_ID + "/") ||
+    path.split("/").some((part: string) => !part || part === "." || part === "..") ||
+    !["image/jpeg", "image/png", "image/webp"].includes(mimeType) ||
+    !Number.isFinite(sizeBytes) || sizeBytes < 1 || sizeBytes > 8_000_000
+  ) {
+    throw new Error("Invalid Kxko chat attachment metadata");
+  }
+
+  const baseUrl = REST.replace(/\\/rest\\/v1$/, "");
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const response = await fetch(
+    baseUrl + "/storage/v1/object/sign/kxko-chat-attachments/" + encodedPath,
+    {
+      method: "POST",
+      headers: {
+        apikey: KEY,
+        Authorization: "Bearer " + KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expiresIn: 600 }),
+    },
+  );
+  const raw = await response.text();
+  if (!response.ok) {
+    throw new Error("Could not sign Kxko chat attachment: HTTP " + response.status);
+  }
+  const signed = JSON.parse(raw || "{}").signedURL;
+  if (typeof signed !== "string" || !signed) {
+    throw new Error("Storage did not return a signed chat-image URL");
+  }
+  const signedUrl = signed.startsWith("https://")
+    ? signed
+    : baseUrl + (signed.startsWith("/storage/v1/") ? signed : "/storage/v1" + (signed.startsWith("/") ? signed : "/" + signed));
+
+  return {
+    path,
+    file_name: text(attachment.file_name, 160) || "image",
+    mime_type: mimeType,
+    size_bytes: sizeBytes,
+    signed_url: signedUrl,
+  };
+}
+
 async function poll() {
   const audits = await rest("GET", "kxko_permission_audit",
     "?select=request_id,to_status,created_at&owner_id=eq." + OWNER_ID + "&actor=eq.kxko");
 
   const messages = await rest("GET", "kxko_messages",
-    "?select=id,conversation_id,message_type,body&owner_id=eq." + OWNER_ID +
+    "?select=id,conversation_id,message_type,body,attachments&owner_id=eq." + OWNER_ID +
     "&sender=eq.user&status=eq.sent&order=created_at.asc&limit=30");
 
   const now = Date.now();
@@ -124,12 +174,15 @@ async function poll() {
   });
 
   return {
-    messages: (messages ?? []).map((m: any) => ({
+    messages: await Promise.all((messages ?? []).map(async (m: any) => ({
       message_id: m.id,
       conversation_id: m.conversation_id,
       type: m.message_type,
       text: m.body,
-    })),
+      attachments: await Promise.all(
+        (Array.isArray(m.attachments) ? m.attachments : []).slice(0, 4).map(signChatAttachment)
+      ),
+    }))),
     permissions: visiblePermissions,
   };
 }
