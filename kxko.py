@@ -6645,6 +6645,12 @@ ANTI-REPETITION IS A HARD RULE:
 - When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
 - Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
 
+CAPABILITY CATALOGUE RULE:
+- discover_capabilities returns registry identifiers, not native function tools. Never call a returned name directly as a tool.
+- To execute a discovered capability, call the native invoke_capability tool with {name: exact_returned_name, arguments: the_arguments_object}. Example: invoke_capability({name:"workspace.directory_tree",arguments:{relative_path:"."}}).
+- For built-in native tools, call their exact registered native tool name. Never invent aliases or substitute similar-looking names.
+- If a capability invocation fails, inspect the returned registry error and use the exact registered name/schema; do not retry an unknown tool name.
+
 IMPORTANT WORKSPACE AND PROJECT-BOUNDARY RULES:
 - Every file-action path is relative to the workspace root. Never prefix a path with "workspace/".
 - The owner has permanently removed the V2 repository. V2 no longer exists in the workspace or as an active project. Treat it as retired, not as a missing checkout.
@@ -8462,11 +8468,14 @@ Important distinctions:
         ),
         "discover_capabilities": (
             "Search Kxko's full registered capability catalogue by query and/or category. "
-            "Returns each capability's exact name, description and argument schema."
+            "The returned names are registry identifiers, NOT direct native tool names. "
+            "Use invoke_capability to execute a discovered capability."
         ),
         "invoke_capability": (
-            "Invoke one capability returned by discover_capabilities, using its exact name "
-            "and arguments. Unknown or invalid calls are rejected by the host registry."
+            "Invoke one discovered capability. Required shape: name is the exact capability "
+            "identifier and arguments is the capability's argument object. Example: "
+            "{name: 'workspace.directory_tree', arguments: {relative_path: '.'}}. "
+            "Never call workspace.directory_tree or other registry identifiers as native tools."
         ),
         "roblox_studio": (
             "Operate the already-open Roblox Studio session through its authenticated bridge. "
