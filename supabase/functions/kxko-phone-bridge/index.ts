@@ -444,7 +444,7 @@ async function permissionRequest(b: any) {
     ...(approvedNow ? { decided_at: now.toISOString() } : {}),
   }, "return=minimal");
 
-  if (approvedNow) {
+  if (automaticReason) {
     console.log("[KXKO_BRIDGE] permission_auto_approved", JSON.stringify({
       action_hash: hash, mode: automaticReason.mode,
     }));
