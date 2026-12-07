@@ -823,12 +823,61 @@ def flush_phone_outbox(limit=5):
 
     return sent
 
-def receive_phone_messages(*, include_permissions=True):
-    """Persist inbound messages locally before acknowledging them to Supabase.
+def _download_and_analyse_kxko_chat_image(attachment, message_id):
+    """Download one owner-scoped signed image and read it with local Ollama vision."""
+    from urllib.parse import urlparse
 
-    Active continuous sessions poll messages between model turns while leaving
-    permission decisions for the normal autonomous-cycle approval handler.
-    """
+    if not isinstance(attachment, dict):
+        raise ValueError("Attachment metadata is invalid.")
+    signed_url = str(attachment.get("signed_url") or "")
+    mime_type = str(attachment.get("mime_type") or "")
+    allowed_types = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+    }
+    if mime_type not in allowed_types:
+        raise ValueError("Only JPEG, PNG and WebP chat images are supported.")
+    endpoint = urlparse(PHONE.endpoint)
+    parsed = urlparse(signed_url)
+    if (
+        parsed.scheme != "https"
+        or not endpoint.hostname
+        or parsed.hostname != endpoint.hostname
+        or not parsed.path.startswith("/storage/v1/object/sign/kxko-chat-attachments/")
+        or parsed.username or parsed.password
+    ):
+        raise ValueError("The signed image URL did not match Kxko's private storage host.")
+
+    request = urllib.request.Request(signed_url, headers={"Accept": mime_type}, method="GET")
+    with urllib.request.urlopen(request, timeout=35) as response:
+        content_type = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        image_bytes = response.read(8_000_001)
+    if content_type != mime_type:
+        raise ValueError("The downloaded image type did not match its attachment metadata.")
+    if not image_bytes or len(image_bytes) > 8_000_000:
+        raise ValueError("The chat image is empty or exceeds the 8 MB limit.")
+
+    upload_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync" / "chat_uploads"
+    upload_root.mkdir(parents=True, exist_ok=True)
+    image_path = upload_root / (str(uuid.uuid4()) + allowed_types[mime_type])
+    image_path.write_bytes(image_bytes)
+    report = vision_tools.inspect_owner_image(
+        image_path,
+        upload_root,
+        CONFIG.get("endpoint", "http://localhost:11434"),
+    )
+    print(
+        "KXKO CHAT IMAGE ANALYSED:",
+        "message=" + str(message_id)[:80],
+        "confidence=" + str(report.get("confidence", "low")),
+        "file=" + image_path.name,
+    )
+    return image_path, report
+
+
+def receive_phone_messages(*, include_permissions=True):
+    """Persist inbound text and locally analysed image messages before acknowledging them."""
     if not phone_enabled() or CONFIG.get("communication", {}).get("poll_messages", True) is not True:
         return []
     try:
@@ -854,11 +903,52 @@ def receive_phone_messages(*, include_permissions=True):
         body = message.get("body") if isinstance(message.get("body"), str) else message.get("text")
         message_type = message.get("message_type") or message.get("type")
         conversation_id = message.get("conversation_id")
-        if not all(isinstance(value, str) and value for value in (message_id, body, conversation_id)):
+        attachments = message.get("attachments") if isinstance(message.get("attachments"), list) else []
+        if (
+            not isinstance(message_id, str) or not message_id
+            or not isinstance(conversation_id, str) or not conversation_id
+            or (not isinstance(body, str) and not attachments)
+        ):
             continue
         if message_type not in ("message", "answer"):
             continue
-        safe_body = redact_sensitive(body)
+
+        safe_body = redact_sensitive(body if isinstance(body, str) else "")
+        if attachments:
+            if not safe_body.strip():
+                safe_body = "Please inspect the attached image(s), explain what I need to do, and help me work through them."
+            image_notes = []
+            for attachment in attachments[:4]:
+                try:
+                    image_path, report = _download_and_analyse_kxko_chat_image(attachment, message_id)
+                    image_name = str(attachment.get("file_name") or image_path.name)[:120]
+                    note = (
+                        "[Attached image: " + image_name + "]\n"
+                        "Visual summary: " + str(report.get("summary") or "No summary returned.")[:1000]
+                    )
+                    visible_text = str(report.get("visible_text") or "").strip()
+                    if visible_text:
+                        note += "\nVisible text and equations:\n" + visible_text[:3500]
+                    tasks = report.get("likely_tasks") if isinstance(report.get("likely_tasks"), list) else []
+                    if tasks:
+                        note += "\nLikely tasks: " + "; ".join(str(item)[:300] for item in tasks[:8])
+                    unclear = report.get("unclear_parts") if isinstance(report.get("unclear_parts"), list) else []
+                    if unclear:
+                        note += "\nUnclear parts: " + "; ".join(str(item)[:200] for item in unclear[:6])
+                    note += "\nVision confidence: " + str(report.get("confidence") or "low")
+                    image_notes.append(note)
+                except Exception as error:
+                    print(
+                        "KXKO CHAT IMAGE ANALYSIS FAILED:",
+                        redact_sensitive(type(error).__name__ + ": " + str(error))[:260],
+                    )
+                    image_notes.append(
+                        "[Image attachment could not be analysed locally: "
+                        + redact_sensitive(str(error))[:300] + "]"
+                    )
+            if image_notes:
+                safe_body = (safe_body + "\n\n" + "\n\n".join(image_notes)).strip()
+        safe_body = safe_body[:12000]
         with database_connection() as con:
             con.execute(
                 "INSERT OR IGNORE INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -7318,7 +7408,7 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
             "message_id": str(row[0])[:100],
             "conversation_id": str(row[1])[:100],
             "type": str(row[2])[:40],
-            "text": redact_sensitive(str(row[3]))[:3000],
+            "text": redact_sensitive(str(row[3]))[:10000],
         })
 
     payload = {
