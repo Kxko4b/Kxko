@@ -142,11 +142,11 @@ class RecoverySupervisorTests(unittest.TestCase):
             item = {"task_id": "task-retry", "reason": "repeated_identical_tool_failure"}
             with patch.object(supervisor, "INCIDENT_DB", database):
                 supervisor.init_incidents()
-                supervisor.record_incident(
-                    item, "retry-fingerprint", "repair_rejected_owner_review",
-                    {"repair": {"error": "HTTP 413 prompt too long"}},
-                )
                 with patch.object(supervisor.time, "time", return_value=1000.0):
+                    supervisor.record_incident(
+                        item, "retry-fingerprint", "repair_rejected_owner_review",
+                        {"repair": {"error": "HTTP 413 prompt too long"}},
+                    )
                     self.assertTrue(supervisor.already_recorded("retry-fingerprint"))
                 with patch.object(supervisor.time, "time", return_value=1061.0):
                     self.assertFalse(supervisor.already_recorded("retry-fingerprint"))
