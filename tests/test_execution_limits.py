@@ -261,7 +261,7 @@ class FailureHandlingTests(unittest.TestCase):
 
         with patch.object(kxko, "CONFIG", config), \
              patch.object(kxko.argparse.ArgumentParser, "parse_args",
-                          return_value=argparse.Namespace(loop=True, cycles=0)), \
+                          return_value=argparse.Namespace(loop=False, cycles=3)), \
              patch.object(kxko, "database"), \
              patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
@@ -284,7 +284,7 @@ class FailureHandlingTests(unittest.TestCase):
             "execution_limits": limits(max_cycles_per_run=2, max_consecutive_failures=3),
         }
         with patch.object(kxko, "CONFIG", config), \
-             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=True, cycles=0)), \
+             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=False, cycles=4)), \
              patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
@@ -299,7 +299,7 @@ class FailureHandlingTests(unittest.TestCase):
         }
         clock_values = iter((100.0, 100.5, 100.6, 102.0))
         with patch.object(kxko, "CONFIG", config), \
-             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=True, cycles=0)), \
+             patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=False, cycles=5)), \
              patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
@@ -307,6 +307,54 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
             kxko.main()
         self.assertEqual(cycle.call_count, 1)
+
+    def test_main_loop_ignores_process_runtime_and_cycle_caps(self):
+        config = {
+            "provider": "ollama", "model": "local", "cycle_interval": 0,
+            "execution_limits": limits(
+                max_runtime_seconds=1, max_cycles_per_run=2,
+                max_consecutive_failures=3,
+            ),
+        }
+        calls = {"count": 0}
+
+        def controlled_cycle(run_deadline=None):
+            calls["count"] += 1
+            if calls["count"] == 3:
+                kxko.STOP_EVENT.set()
+            return True
+
+        clock = {"calls": 0}
+
+        def fake_monotonic():
+            clock["calls"] += 1
+            return 100.0 if clock["calls"] == 1 else 102.0
+
+        kxko.STOP_EVENT.clear()
+        try:
+            with patch.object(kxko, "CONFIG", config), \\
+                 patch.object(kxko.argparse.ArgumentParser, "parse_args",
+                              return_value=argparse.Namespace(loop=True, cycles=0)), \\
+                 patch.object(kxko, "database"), \\
+                 patch.object(kxko, "get_goals", return_value=[]), \\
+                 patch.object(kxko, "get_projects", return_value=[]), \\
+                 patch.object(kxko, "install_plugin", return_value={
+                     "success": True, "status": "ok", "message": "",
+                 }), \\
+                 patch.object(kxko.ROBLOX_BRIDGE, "start"), \\
+                 patch.object(kxko, "watch_phone_stop_commands"), \\
+                 patch.object(kxko, "watch_windows_input"), \\
+                 patch.object(kxko, "watch_progress_screenshots"), \\
+                 patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \\
+                 patch.object(kxko, "remember"), \\
+                 patch.object(kxko.time, "monotonic", side_effect=fake_monotonic), \\
+                 patch.object(kxko.time, "sleep"), \\
+                 contextlib.redirect_stdout(io.StringIO()):
+                kxko.main()
+            self.assertEqual(cycle.call_count, 3)
+            self.assertEqual(cycle.call_args.kwargs["run_deadline"], float("inf"))
+        finally:
+            kxko.STOP_EVENT.clear()
 
     def test_autonomous_cycle_executes_only_one_selected_action(self):
         with tempfile.TemporaryDirectory() as temp:
