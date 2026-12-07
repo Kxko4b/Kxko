@@ -2695,14 +2695,29 @@ def rail_builder_phone_reply_block_reason(owner_rows, conversation_id, message_i
 
 
 def roblox_plugin_repair_explicitly_paused(messages):
-    """Detect a newer owner instruction that cancels the Rail Builder subtask."""
+    """Detect owner cancellation of the stale Rail Builder visibility/integration subtask."""
     rows = [
         row for row in (messages or [])
         if isinstance(row, (list, tuple)) and len(row) > 3
     ]
     latest_text = str(rows[-1][3] or "").casefold() if rows else ""
     mentions_plugin_task = any(
-        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin")
+        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin", "roblox studio")
+    )
+    # The owner may cancel only the Studio integration/visibility investigation
+    # while still asking Kxko to develop the Rail Builder plugin itself. Treat
+    # that distinction as an explicit cancellation of the stale subtask.
+    integration_stop = bool(
+        re.search(
+            r"\b(?:do not|don't|dont)\s+(?:continue|resume|work on)\b"
+            r".{0,100}\b(?:the\s+)?roblox studio integration\b",
+            latest_text,
+        )
+        or (
+            re.search(r"\b(?:roblox studio integration|studio integration)\b", latest_text)
+            and re.search(r"\b(?:already done|already complete|already completed|finished)\b", latest_text)
+            and re.search(r"\b(?:do not|don't|dont|stop|no longer)\b", latest_text)
+        )
     )
     # Only treat an imperative aimed at the repair task as a cancellation.
     # Substring checks for "stop" incorrectly classified "the plugin stopped
@@ -2724,7 +2739,7 @@ def roblox_plugin_repair_explicitly_paused(messages):
         latest_text,
     )
     explicit_pause = mentions_plugin_task and bool(
-        action_before_target or action_after_target or refusal_before_target
+        integration_stop or action_before_target or action_after_target or refusal_before_target
     )
     explicit_switch = any(marker in latest_text for marker in (
         "not rail builder", "not the rail builder", "not plugin repair",
