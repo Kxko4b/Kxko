@@ -15,8 +15,11 @@ begin
     alter table public.kxko_messages
       add constraint kxko_messages_attachments_array_limit
       check (
-        jsonb_typeof(attachments) = 'array'
-        and jsonb_array_length(attachments) <= 4
+        case
+          when jsonb_typeof(attachments) = 'array'
+            then jsonb_array_length(attachments) <= 4
+          else false
+        end
       );
   end if;
 end
