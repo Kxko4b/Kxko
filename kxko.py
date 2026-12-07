@@ -830,7 +830,7 @@ def flush_phone_outbox(limit=5):
     return sent
 
 def _download_and_analyse_kxko_chat_image(attachment, message_id):
-    """Download one owner-scoped signed image and read it with local Ollama vision."""
+    """Download an owner-scoped image; keep image reading local and pass only its text to the agent."""
     from urllib.parse import urlparse
 
     if not isinstance(attachment, dict):
