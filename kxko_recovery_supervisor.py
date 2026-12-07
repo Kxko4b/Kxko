@@ -399,14 +399,14 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "If the diagnosis is uncertain or the correct fix cannot be established, return "
         '{"unified_diff":""}. Otherwise return ONLY JSON with one key '
         "unified_diff containing a standard git diff. Keep changes minimal and include "
-        "or update regression tests where practical.\\n\\n"
+        "or update regression tests where practical.\n\n"
         "The current dashboard authorization mode is: " + str(item.get("authorization_mode") or "normal") +
         ". If dashboard_approve_everything is active, owner approval is already granted; "
-        "a tested patch may proceed at confidence_score >= 25. Be honest about uncertainty.\\n\\n"
-        "DIAGNOSIS (bounded):\\n" + diagnosis_text +
-        "\\n\\nINCIDENT (bounded):\\n" + incident_text +
-        "\\n\\nREDACTED SOURCE EXCERPTS (bounded):\\n" + source_context +
-        "\\n\\nREDACTED LOG CONTEXT (bounded):\\n" + bounded_log_context
+        "a tested patch may proceed at confidence_score >= 25. Be honest about uncertainty.\n\n"
+        "DIAGNOSIS (bounded):\n" + diagnosis_text +
+        "\n\nINCIDENT (bounded):\n" + incident_text +
+        "\n\nREDACTED SOURCE EXCERPTS (bounded):\n" + source_context +
+        "\n\nREDACTED LOG CONTEXT (bounded):\n" + bounded_log_context
     )
     body = json.dumps({
         "task": "problem_escalation",
