@@ -505,6 +505,34 @@ def get_owner_approval_mode() -> dict[str, Any]:
         return {"active": False, "mode": "lookup_failed"}
 
 
+def classify_tool_incident_reason(event: dict[str, Any]) -> str:
+    """Promote explicit no-progress guard evidence into a repairable loop incident.
+
+    The primary agent often labels these notifications generically as
+    tool_failure. Leaving that label untouched bypasses the supervisor's
+    preventive-loop repair path, so classify from the recorded failure evidence.
+    """
+    raw_reason = str(event.get("reason") or "").strip().casefold()
+    evidence = " ".join(
+        str(event.get(key) or "")
+        for key in ("result", "outcome", "diagnostic_context", "error", "message")
+    ).casefold()
+    if (
+        "no-progress guard" in evidence
+        or "no progress guard" in evidence
+        or "repeating it cannot advance" in evidence
+        or "repeated identical tool call" in evidence
+    ):
+        return "repeated_tool_call_no_progress"
+    if raw_reason in TRIGGER_REASONS:
+        return raw_reason
+    if "invalid tool" in evidence or raw_reason in {
+        "invalid_tool_call", "tool_validation_failed"
+    }:
+        return "repeated_invalid_tool_call"
+    return raw_reason or "tool_failure"
+
+
 def read_tool_incidents() -> list[dict[str, Any]]:
     """Read recent failed-tool notifications emitted by the primary agent."""
     path = STATE_DIR / "nvidia_incident_queue.jsonl"
@@ -534,7 +562,7 @@ def read_tool_incidents() -> list[dict[str, Any]]:
             "event_id": str(event["event_id"])[:200],
             "task_id": str(event.get("task_id") or "tool-event-" + str(event["event_id"]))[:200],
             "goal": str(event.get("goal") or "Autonomous Kxko tool execution")[:1500],
-            "reason": str(event.get("reason") or "tool_failure")[:300],
+            "reason": classify_tool_incident_reason(event)[:300],
             "tool": str(event.get("tool") or "")[:120],
             "operation": str(event.get("operation") or "")[:180],
             "arguments": str(event.get("arguments") or "")[:1600],
@@ -684,10 +712,7 @@ def process_incidents() -> None:
         item["authorization_mode"] = approval_mode.get("mode", "normal")
         item["authorization_expires_at"] = approval_mode.get("allow_until")
         if item.get("source") == "tool_notification":
-            loop_reason = item.get("reason") in {
-                "read_only_no_progress_loop",
-                "repeated_tool_call_no_progress",
-            }
+            loop_reason = item.get("reason") in TRIGGER_REASONS
             fingerprint_context = {
                 "source": "tool_notification",
                 "tool": item.get("tool"),
