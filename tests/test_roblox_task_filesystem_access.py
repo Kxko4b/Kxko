@@ -1,4 +1,6 @@
 """Regression tests for task-independent read-only workspace access."""
+import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -42,6 +44,27 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
             "path = resolved_listing_path",
             SOURCE,
         )
+
+    def test_owner_can_cancel_studio_integration_without_cancelling_plugin_development(self):
+        tree = ast.parse(SOURCE)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "roblox_plugin_repair_explicitly_paused"
+        )
+        isolated = ast.Module(body=[function], type_ignores=[])
+        namespace = {"re": re}
+        exec(compile(isolated, "<kxko-source>", "exec"), namespace)
+        should_pause = namespace["roblox_plugin_repair_explicitly_paused"]
+
+        owner_request = (
+            "DO NOT CONTINUE ON THE ROBLOX STUDIO INTEGRATION, THAT IS ALREADY DONE. "
+            "YOU NOW HAVE TO MAKE THESE CHANGES TO THE RAIL BUILDER PLUGIN."
+        )
+        self.assertTrue(should_pause([(1, 1, "owner", owner_request)]))
+        self.assertFalse(should_pause([
+            (1, 1, "owner", "The Rail Builder plugin stopped showing. Please fix it.")
+        ]))
 
 
 if __name__ == "__main__":
