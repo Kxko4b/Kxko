@@ -61,6 +61,10 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
+      - name: Test continuous agent runtime approval callbacks
+        run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
+      - name: Test V2 host automatic approval flow
+        run: python -m unittest discover -s tests -p 'test_v2_host_integration.py' -v
       - name: Test autonomous loop lifetime
         run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
       - name: Test continuous agent runtime
