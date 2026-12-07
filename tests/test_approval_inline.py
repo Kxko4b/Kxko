@@ -1,3 +1,4 @@
+# Focused regression tests for the automatic-approval tool execution contract.
 import unittest
 
 from kxko_runtime.agent import ActionToolAdapter
