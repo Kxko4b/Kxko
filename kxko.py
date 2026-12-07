@@ -9635,7 +9635,72 @@ is implemented unless its code is present.
                 owner_reason,
             )
 
-        if remote_status in {"pending", "approved"}:
+        if remote_status == "approved":
+            # The normal phone poll may not include an already-approved item
+            # (for example after its inbox row was acknowledged). The exact
+            # permission-status endpoint is authoritative, so claim by its
+            # persisted request ID here instead of parking the task again.
+            approved_request_id = (
+                remote_request.get("request_id") or mapping.get("request_id")
+            )
+            if not approved_request_id:
+                runtime_journal.set_status(
+                    runtime_task_id, "paused", "approval_status_unavailable"
+                )
+                print(
+                    "KXKO V2: approval is confirmed, but its request ID is missing; "
+                    "keeping the protected action blocked rather than guessing.",
+                    "| task=" + runtime_task_id,
+                )
+                return True
+            approved_result = run_approved_phone_action(
+                [{"id": str(approved_request_id), "status": "approved"}],
+                budget,
+            )
+            if approved_result is not None:
+                print(
+                    "KXKO V2: confirmed approval claimed directly from permission status; "
+                    "the original task transcript has been resumed.",
+                    "| task=" + runtime_task_id,
+                )
+                return approved_result
+            # A concurrent poll may have claimed it first. Recheck the
+            # authoritative state; consumed means the other path completed it.
+            try:
+                after_claim = PHONE.permission_status(approval_hash)
+                after_status = str(after_claim.get("status") or "unavailable")
+            except (PhoneBridgeError, TypeError, ValueError, OSError):
+                after_status = "unavailable"
+            if after_status == "consumed":
+                resume_v2_approval_session(
+                    approval_hash,
+                    {
+                        "success": False,
+                        "approved": False,
+                        "status": "approval_claimed_elsewhere",
+                        "reason": (
+                            "The exact approval was claimed by another host poll. "
+                            "Inspect the action result before deciding whether further work is needed."
+                        ),
+                    },
+                    succeeded=False,
+                    escalate_failure=False,
+                )
+                return True
+            runtime_journal.set_status(
+                runtime_task_id, "paused",
+                "approval_status_unavailable" if after_status == "unavailable"
+                else "owner_approval_pending",
+            )
+            print(
+                "KXKO V2: approval is confirmed but could not yet be claimed; "
+                "will retry the exact request without creating another approval.",
+                "| task=" + runtime_task_id,
+                "| status=" + after_status,
+            )
+            return True
+
+        if remote_status == "pending":
             if not tool_call_id:
                 runtime_journal.set_status(runtime_task_id, "paused", "approval_status_unavailable")
                 print(
