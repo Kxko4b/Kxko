@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Callable, Iterable, Mapping
 
@@ -53,6 +54,12 @@ class ContinuousToolAgent:
     There is no small fixed action-cycle count. The large call/turn ceilings and
     wall clock are emergency runaway guards, not a workflow step budget.
     """
+
+    # The same tool failing with the same (number-normalised) error text while
+    # only the arguments change is a disguised retry loop. Warn the model first,
+    # then pause so the recovery supervisor can diagnose it.
+    _FAMILY_WARNING_AT = 3
+    _FAMILY_PAUSE_AT = 6
 
     def __init__(
         self,
@@ -111,6 +118,11 @@ class ContinuousToolAgent:
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
         self._failure_counts: dict[str, int] = {}
+        # Signatures that failed during the CURRENT model turn. Failure counts
+        # survive a pause/resume, so the repeat check must only look at what was
+        # attempted this turn; otherwise a resumed task re-pauses right after any
+        # tool batch, even a successful one, because of its old counts.
+        self._turn_failure_signatures: set[str] = set()
         state_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
         self.learning_memory_path = Path(learning_memory_path) if learning_memory_path else state_root / "failure_lessons.jsonl"
         self.learning_memory_path.parent.mkdir(parents=True, exist_ok=True)
@@ -357,6 +369,34 @@ class ContinuousToolAgent:
                 if len(restored) > self.no_progress_window:
                     del restored[:-self.no_progress_window]
         self._recent_call_signatures = restored
+
+    @staticmethod
+    def _error_family_signature(name: str, arguments: Any, result: Any) -> str | None:
+        """Identify the same tool failing the same way regardless of its arguments.
+
+        The exact failure signature includes the arguments, so a model that keeps
+        changing one value (an ID, a number, a path) never trips the repeat limit
+        even though every attempt fails for the same reason. Numbers are
+        normalised so "goal 37 not found" and "goal 38 not found" are one family.
+        """
+        operation = ""
+        if isinstance(arguments, Mapping):
+            operation = str(arguments.get("operation") or "")
+        if isinstance(result, Mapping):
+            error_type = str(result.get("error_type") or "")
+            text = str(result.get("error") or result.get("reason") or result.get("status") or "")
+        else:
+            error_type = ""
+            text = str(result)
+        text = re.sub(r"\d+", "#", text.casefold())
+        text = re.sub(r"\s+", " ", text).strip()[:300]
+        if not text and not error_type:
+            return None
+        raw = json.dumps(
+            {"tool": name, "operation": operation, "error_type": error_type, "error": text},
+            sort_keys=True, ensure_ascii=False,
+        )
+        return "family:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _canonical_roblox_arguments(arguments: Any, operation: str | None = None) -> dict[str, Any]:
@@ -986,9 +1026,20 @@ class ContinuousToolAgent:
                 }
                 else self._failure_signature(call["name"], signature_arguments, result)
             )
+            # Same tool + same error with only the arguments changing.
+            family = (
+                None if signature == "read_only_no_progress_loop"
+                else self._error_family_signature(call["name"], call["arguments"], result)
+            )
+            family_count = 0
             with self._failure_lock:
                 self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
                 occurrence = self._failure_counts[signature]
+                self._turn_failure_signatures.add(signature)
+                if family:
+                    self._failure_counts[family] = self._failure_counts.get(family, 0) + 1
+                    family_count = self._failure_counts[family]
+                    self._turn_failure_signatures.add(family)
 
             learning = self._record_failure_lesson(
                 signature=signature, task_id=None, tool=call["name"],
@@ -999,6 +1050,18 @@ class ContinuousToolAgent:
                 result["kxko_learning"] = learning
             else:
                 result = {"success": False, "result": result, "kxko_learning": learning}
+
+            if family_count >= self._FAMILY_WARNING_AT:
+                result["kxko_loop_warning"] = {
+                    "same_error_count": family_count,
+                    "instruction": (
+                        "This tool has now failed " + str(family_count) + " times with the same error "
+                        "while only its arguments changed. Changing a value and retrying is not a new "
+                        "strategy. Read the error, use a different tool or approach, or report the exact "
+                        "blocker with phone_reply. The task will be paused after "
+                        + str(self._FAMILY_PAUSE_AT) + " such failures."
+                    ),
+                }
 
             if self.escalate_problem is not None:
                 try:
@@ -1769,6 +1832,8 @@ class ContinuousToolAgent:
             # A host crash after this point can therefore be reconciled without
             # blindly replaying a write, launch, delete or other side effect.
             tool_calls_total += len(calls)
+            with self._failure_lock:
+                self._turn_failure_signatures.clear()
             self._checkpoint(
                 task_id=task_id, messages=messages, model=model, turns=turns,
                 tool_calls=tool_calls_total, status="tool_calls_ready",
@@ -1972,12 +2037,19 @@ class ContinuousToolAgent:
                     tool_calls_total, messages, "owner_approval_required"
                 )
 
-            # Stop a model that keeps issuing the exact same failed tool call.
+            # Stop a model that keeps issuing the exact same failed tool call,
+            # or the same tool failing the same way with only its arguments
+            # changed. Only signatures that failed during THIS turn count:
+            # counts restored from an earlier pause must not re-pause a task
+            # whose latest tool batch did not fail.
             with self._failure_lock:
                 repeated = [
-                    (signature, count)
-                    for signature, count in self._failure_counts.items()
-                    if count >= self.repeat_failure_limit
+                    (signature, self._failure_counts.get(signature, 0))
+                    for signature in self._turn_failure_signatures
+                    if self._failure_counts.get(signature, 0) >= (
+                        self._FAMILY_PAUSE_AT if signature.startswith("family:")
+                        else self.repeat_failure_limit
+                    )
                 ]
             if repeated:
                 reason = "repeated_identical_tool_failure"
