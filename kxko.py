@@ -2789,9 +2789,8 @@ def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
 def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
     """Expose source-editing tools for Rail Builder implementation, not unrelated project tools."""
     allowed = {
-        "read_file", "edit_file", "write_file",
-        "permission_request", "request_permission",
-        "invoke_capability", "phone_reply",
+        "read_file", "edit_file", "write_file", "list_external_files",
+        "permission_request", "request_permission", "phone_reply",
     }
     filtered = []
     for tool in tools or []:
@@ -8479,9 +8478,12 @@ roblox_studio/KxkoRailBuilder.plugin.lua. Treat that exact file as the target.
 Start by reading that exact source file once using the most direct available
 file/GitHub read action. Do not list the workspace, list projects, inspect
 Blender, search the web, search Creator Store, or discover unrelated files.
-If the exact path is not available in the current workspace, use the GitHub
-repository file action for Kxko4b/Kxko at
-roblox_studio/KxkoRailBuilder.plugin.lua. Do not substitute an unrelated file.
+The local repository path is C:\\Users\\halea\\Kxko\\roblox_studio\\KxkoRailBuilder.plugin.lua.
+If the file is outside the workspace, use list_external_files only against its
+known parent directory and request the exact-file read approval; then read that
+exact file. If local access is unavailable, use an already-connected GitHub
+file action for Kxko4b/Kxko at roblox_studio/KxkoRailBuilder.plugin.lua.
+Do not substitute an unrelated file.
 
 After reading the source, make concrete code edits to implement the owner's
 seven requested features: coloured open-end snap ring (green/yellow/red),
