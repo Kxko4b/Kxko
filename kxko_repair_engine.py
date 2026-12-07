@@ -138,7 +138,7 @@ def publish_supabase_changes(
         )
         return result
 
-    cli = shutil.which("supabase") or shutil.which("supabase.exe")
+    cli = shutil.which("supabase", path=environment.get("PATH"))
     if not cli:
         result["reason"] = "Supabase CLI is not installed on this host."
         return result

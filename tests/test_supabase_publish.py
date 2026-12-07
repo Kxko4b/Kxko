@@ -1,3 +1,5 @@
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +79,31 @@ class SupabasePublishTests(unittest.TestCase):
         self.assertEqual(calls[0][1], "token-value")
         self.assertIn("db", calls[0][0])
         self.assertIn("kxko-agent-v2", calls[1][0])
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell stub")
+    def test_cli_is_located_from_the_supplied_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bin_dir = Path(temp) / "bin"
+            bin_dir.mkdir()
+            cli = bin_dir / "supabase"
+            cli.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ARGS_LOG"\n')
+            cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
+            log = Path(temp) / "args.log"
+            env = {
+                "PATH": str(bin_dir),
+                "SUPABASE_ACCESS_TOKEN": "token-value",
+                "SUPABASE_PROJECT_ID": "project-ref",
+                "ARGS_LOG": str(log),
+            }
+
+            result = publish_supabase_changes(
+                Path(temp),
+                ["supabase/functions/kxko-agent-v2/index.ts"],
+                env=env,
+            )
+
+            self.assertTrue(result["deployed"])
+            self.assertIn("functions deploy kxko-agent-v2", log.read_text())
 
     def test_migration_without_db_password_is_reported_as_not_deployed(self):
         env = {
