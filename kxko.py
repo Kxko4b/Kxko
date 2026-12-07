@@ -8942,18 +8942,6 @@ is implemented unless its code is present.
     v2_limits["max_model_calls_per_cycle"] = v2_max_turns
     v2_budget = ExecutionBudget(v2_limits, run_deadline=budget.run_deadline)
 
-    adapter = ActionToolAdapter(
-        action_fields=tool_fields,
-        validate_action=validate_action,
-        execute_action=lambda action: execute_action(
-            action,
-            budget=v2_budget,
-            approved_path=(
-                str(external_path_target(action))
-                if is_kxko_rail_builder_plugin_edit_target(action)
-                else None
-            ),
-        ),
     def after_tool_execute(decision, action, result):
         if decision.get("automatic_permission_claimed") is not True:
             return
@@ -8977,6 +8965,18 @@ is implemented unless its code is present.
         else:
             print("KXKO V2: automatically approved action failed; it remains claimed and will not be replayed.")
 
+    adapter = ActionToolAdapter(
+        action_fields=tool_fields,
+        validate_action=validate_action,
+        execute_action=lambda action: execute_action(
+            action,
+            budget=v2_budget,
+            approved_path=(
+                str(external_path_target(action))
+                if is_kxko_rail_builder_plugin_edit_target(action)
+                else None
+            ),
+        ),
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
