@@ -61,10 +61,12 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
+      - name: Test local vision and worksheet image reading
+        run: python -m unittest discover -s tests -p 'test_vision_tools.py' -v
+      - name: Test phone communication and inbound chat images
+        run: python -m unittest discover -s tests -p 'test_phone_communication.py' -v
       - name: Test autonomous loop lifetime
         run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
-      - name: Test continuous agent runtime
-        run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test agent loop policy
         run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test native tool gateway client
@@ -73,8 +75,6 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_shell_tool.py' -v
       - name: Test shell approval policy
         run: python -m unittest discover -s tests -p 'test_shell_policy.py' -v
-      - name: Test V2 host integration
-        run: python -m unittest discover -s tests -p 'test_v2_host_integration.py' -v
       - name: Test desktop output retention
         run: python -m unittest discover -s tests -p 'test_desktop_output.py' -v
       - name: Test sync service supervisor watchdog

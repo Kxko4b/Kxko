@@ -50,3 +50,4 @@ jobs:
           fi
           supabase functions deploy kxko-ai-assist --project-ref "$SUPABASE_PROJECT_ID" --use-api
           supabase functions deploy kxko-agent-v2 --project-ref "$SUPABASE_PROJECT_ID" --use-api
+          supabase functions deploy kxko-phone-bridge --project-ref "$SUPABASE_PROJECT_ID" --use-api

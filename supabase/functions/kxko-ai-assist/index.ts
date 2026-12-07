@@ -197,7 +197,7 @@ async function modelsFor(
       });
       if (response.ok) {
         const data = await response.json();
-        const live = (data?.models ?? [])
+        const live: string[] = (data?.models ?? [])
           .filter((m: any) => Array.isArray(m?.endpoints) && m.endpoints.includes("chat"))
           .map((m: any) => m?.name ?? m?.id)
           .filter((id: any) => typeof id === "string" && id.length > 0);

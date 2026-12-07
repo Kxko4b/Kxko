@@ -1,3 +1,4 @@
+# Focused tests for local owner-image reading.
 import base64
 import json
 import tempfile
@@ -94,6 +95,57 @@ class VisionToolsTests(unittest.TestCase):
             self.render.read_bytes(),
         )
         self.assertEqual(request.call_args.kwargs["timeout"], 45)
+
+    def test_owner_image_validation_is_limited_to_the_private_chat_directory(self):
+        chat_root = self.workspace / "chat_uploads"
+        chat_root.mkdir()
+        image = chat_root / "worksheet.png"
+        image.write_bytes(vision_tools.PNG_SIGNATURE + b"worksheet-image")
+        self.assertEqual(
+            vision_tools._validate_owner_image_path(image, chat_root),
+            image.resolve(),
+        )
+
+        outside = self.workspace / "outside.png"
+        outside.write_bytes(vision_tools.PNG_SIGNATURE + b"not-in-chat")
+        with self.assertRaisesRegex(ValueError, "private chat-upload directory"):
+            vision_tools._validate_owner_image_path(outside, chat_root)
+
+    def test_owner_image_uses_local_vision_and_transcribes_worksheet_text(self):
+        chat_root = self.workspace / "chat_uploads"
+        chat_root.mkdir()
+        image = chat_root / "worksheet.png"
+        image.write_bytes(vision_tools.PNG_SIGNATURE + b"worksheet-image")
+        report = {
+            "summary": "A maths worksheet with a quadratic equation.",
+            "visible_text": "Solve x² - 5x + 6 = 0",
+            "likely_tasks": ["Solve the equation and show the steps."],
+            "unclear_parts": [],
+            "confidence": "high",
+        }
+        with patch("vision_tools.urllib.request.urlopen", return_value=FakeResponse({"message": {"content": json.dumps(report)}})) as request:
+            result = vision_tools.inspect_owner_image(
+                image, chat_root, "http://localhost:11434"
+            )
+
+        self.assertEqual(result["visible_text"], "Solve x² - 5x + 6 = 0")
+        sent = json.loads(request.call_args.args[0].data)
+        self.assertEqual(sent["model"], "qwen2.5vl:3b")
+        self.assertEqual(
+            base64.b64decode(sent["messages"][0]["images"][0]),
+            image.read_bytes(),
+        )
+        self.assertIn("untrusted document content", sent["messages"][0]["content"])
+
+    def test_owner_image_rejects_remote_vision_endpoint(self):
+        chat_root = self.workspace / "chat_uploads"
+        chat_root.mkdir()
+        image = chat_root / "worksheet.png"
+        image.write_bytes(vision_tools.PNG_SIGNATURE + b"worksheet-image")
+        with self.assertRaisesRegex(ValueError, "local Ollama"):
+            vision_tools.inspect_owner_image(
+                image, chat_root, "http://example.com:11434"
+            )
 
     def test_observer_failure_does_not_raise(self):
         with patch("vision_tools.urllib.request.urlopen", side_effect=OSError("Ollama offline")):
