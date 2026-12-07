@@ -552,7 +552,7 @@ class RobloxGamePriorityTests(unittest.TestCase):
 
     def test_saved_session_recovers_missing_rail_builder_report_without_inbox_history(self):
         saved_messages = [
-            {"role": "user", "content": "{\\"owner_messages\\":[{\\"text\\":\\"I restarted Studio but the Rail Builder plugin wasn't showing anymore.\\"}]}"},
+            {"role": "user", "content": "{\"owner_messages\":[{\"text\":\"I restarted Studio but the Rail Builder plugin wasn't showing anymore.\"}]}"},
         ]
         self.assertTrue(kxko.rail_builder_repair_evident_in_saved_session(saved_messages))
 
