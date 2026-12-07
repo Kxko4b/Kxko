@@ -76,6 +76,8 @@ class ContinuousToolAgent:
         max_turns: int | None = None,
         max_elapsed_seconds: float | None = None,
         repeat_failure_limit: int = 2,
+        repeat_success_limit: int = 3,
+        no_progress_window: int = 8,
         result_char_limit: int = 30000,
         max_conversation_messages: int = 180,
         keep_recent_messages: int = 120,
@@ -102,6 +104,8 @@ class ContinuousToolAgent:
         self.max_turns = None if max_turns is None else max(1, int(max_turns))
         self.max_elapsed_seconds = None if max_elapsed_seconds is None else max(1.0, float(max_elapsed_seconds))
         self.repeat_failure_limit = max(1, int(repeat_failure_limit))
+        self.repeat_success_limit = max(2, int(repeat_success_limit))
+        self.no_progress_window = max(self.repeat_success_limit, min(32, int(no_progress_window)))
         self.result_char_limit = max(1000, int(result_char_limit))
         self.max_conversation_messages = max(20, int(max_conversation_messages))
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
@@ -112,6 +116,10 @@ class ContinuousToolAgent:
         self.learning_memory_path.parent.mkdir(parents=True, exist_ok=True)
         # Stop observation-only loops before they consume the whole overnight run.
         self._read_only_observation_streak = 0
+        # Track recent call signatures so a model cannot repeat the same successful
+        # observation or mutation forever without making progress. Entries are
+        # (signature, mutating) tuples; a new mutation drops older read-only entries.
+        self._recent_call_signatures: list[tuple[str, bool]] = []
         # Suppress duplicate diary writes and cache identical read-only Roblox
         # observations within a run. Invalidate Roblox observations after edits.
         self._idempotent_results: dict[str, Any] = {}
@@ -243,6 +251,112 @@ class ContinuousToolAgent:
         }
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _call_progress_signature(
+        self, name: str, arguments: Any, operation: str | None = None,
+    ) -> str:
+        """Identify a concrete tool call, ignoring cosmetic wrapper differences."""
+        if name == "roblox_studio":
+            canonical: Any = self._canonical_roblox_arguments(arguments, operation)
+        else:
+            canonical = dict(arguments) if isinstance(arguments, Mapping) else arguments
+        raw = json.dumps(
+            {"tool": name, "arguments": canonical},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _is_mutating_call(name: str, operation: str | None = None) -> bool:
+        """Return whether a successful call can change external state."""
+        if name == "roblox_studio":
+            return str(operation or "").casefold() in {
+                "create_instance", "scenery_batch", "update_instance",
+                "delete_instance", "write_script", "playtest",
+            }
+        if name in {"run_shell", "write_file"}:
+            return True
+        prefixes = (
+            "write_", "create_", "delete_", "remove_", "move_", "rename_",
+            "install_", "update_", "uninstall_", "apply_", "set_", "edit_",
+            "add_", "upload_", "run_", "execute_",
+        )
+        return name.startswith(prefixes)
+
+    def _repeated_call_block(self, name: str, occurrences: int) -> dict[str, Any]:
+        return {
+            "success": False,
+            "status": "blocked",
+            "error_type": "repeated_tool_call_no_progress",
+            "tool": name,
+            "repeat_count": occurrences + 1,
+            "reason": (
+                "NO-PROGRESS GUARD: this exact tool call has already been requested "
+                + str(occurrences) + " time(s) and repeating it cannot advance the task. "
+                "Use the observations already recorded to take a materially different "
+                "action, change the inputs or target, or report the exact blocker. "
+                "Do not repeat the same call."
+            ),
+        }
+
+    def _register_call_signature(
+        self, signature: str, *, mutating: bool,
+    ) -> int:
+        """Record a call and return how many identical calls preceded it."""
+        with self._failure_lock:
+            occurrences = sum(
+                1 for existing, _ in self._recent_call_signatures
+                if existing == signature
+            )
+            self._recent_call_signatures.append((signature, mutating))
+            if len(self._recent_call_signatures) > self.no_progress_window:
+                del self._recent_call_signatures[:-self.no_progress_window]
+            return occurrences
+
+    def _mark_mutation_progress(self) -> None:
+        """A successful mutation makes older read-only observations stale."""
+        with self._failure_lock:
+            self._recent_call_signatures = [
+                entry for entry in self._recent_call_signatures if entry[1]
+            ]
+
+    def _restore_recent_call_signatures(self, messages: list[dict[str, Any]]) -> None:
+        """Rebuild the no-progress window from a resumed transcript."""
+        restored: list[tuple[str, bool]] = []
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                name = str(function.get("name") or "")
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        arguments = {}
+                else:
+                    arguments = raw_arguments
+                if not isinstance(arguments, Mapping):
+                    arguments = {}
+                operation = None
+                if name == "roblox_studio":
+                    canonical = self._canonical_roblox_arguments(arguments)
+                    operation = str(canonical.get("operation") or "") or None
+                mutating = self._is_mutating_call(name, operation)
+                restored.append((
+                    self._call_progress_signature(name, arguments, operation),
+                    mutating,
+                ))
+                if mutating:
+                    restored = [entry for entry in restored if entry[1]]
+                if len(restored) > self.no_progress_window:
+                    del restored[:-self.no_progress_window]
+        self._recent_call_signatures = restored
 
     @staticmethod
     def _canonical_roblox_arguments(arguments: Any, operation: str | None = None) -> dict[str, Any]:
@@ -394,6 +508,10 @@ class ContinuousToolAgent:
             "status": status,
             "reason": reason,
             "failure_counts": dict(self._failure_counts),
+            "recent_call_signatures": [
+                {"signature": signature, "mutating": mutating}
+                for signature, mutating in self._recent_call_signatures
+            ],
             "in_flight_calls": [dict(item) for item in self._in_flight_calls.values()],
             "updated_at": time.time(),
         })
@@ -585,6 +703,12 @@ class ContinuousToolAgent:
                     self._scenery_batch_signatures.add(signature)
                     self._scenery_batch_count += 1
 
+    def _record_loop_guard_block(self, pair: Iterable[str]) -> None:
+        """Make repeated probing of a blocked pair count as a failed attempt."""
+        signature = "repeated_tool_loop_diversion:" + ",".join(sorted(pair))
+        with self._failure_lock:
+            self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
+
     def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
         """Block a repeated A-B-A-B tool loop while preserving this same run."""
         now = time.monotonic()
@@ -599,6 +723,7 @@ class ContinuousToolAgent:
                 self._loop_guard_until = now + 120.0
                 remaining = 120
                 pair = sorted(self._loop_guard_pair)
+                self._record_loop_guard_block(pair)
                 return {
                     "success": False, "status": "blocked",
                     "error_type": "repeated_tool_loop_diversion",
@@ -629,6 +754,7 @@ class ContinuousToolAgent:
                 self._loop_guard_stage = 1
                 self._loop_guard_until = now + 60.0
                 pair = sorted(self._loop_guard_pair)
+                self._record_loop_guard_block(pair)
                 return {
                     "success": False, "status": "blocked",
                     "error_type": "repeated_tool_loop_diversion",
@@ -669,6 +795,12 @@ class ContinuousToolAgent:
         no_progress_blocked = read_only_action and self._read_only_observation_streak >= 4
         if not read_only_action:
             self._read_only_observation_streak = 0
+        mutating_action = self._is_mutating_call(name, operation)
+        progress_signature = self._call_progress_signature(name, arguments, operation)
+        repeat_occurrences = self._register_call_signature(
+            progress_signature, mutating=mutating_action,
+        )
+        repeat_blocked = repeat_occurrences >= self.repeat_success_limit - 1
         scenery_signature = None
         if name == "roblox_studio" and operation == "scenery_batch":
             canonical_batch = self._canonical_roblox_arguments(arguments, operation)
@@ -693,7 +825,7 @@ class ContinuousToolAgent:
                         + ". Stop issuing scenery_batch calls and report the remaining work."
                     ),
                 }
-        if observation and not no_progress_blocked:
+        if observation and not no_progress_blocked and not repeat_blocked:
             canonical_observation = self._canonical_roblox_arguments(arguments, operation)
             signature = self._failure_signature(name, canonical_observation, "observation")
             if signature in self._observation_results:
@@ -709,7 +841,7 @@ class ContinuousToolAgent:
                     )
                 self._read_only_observation_streak += 1
                 return call, cached_observation
-        if name == "discover_capabilities" and not no_progress_blocked:
+        if name == "discover_capabilities" and not no_progress_blocked and not repeat_blocked:
             discovery_signature = hashlib.sha256(
                 json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
             ).hexdigest()
@@ -731,7 +863,11 @@ class ContinuousToolAgent:
         # successful update per agent run; return the recorded result for any
         # subsequent identical request instead of repeatedly restarting Studio
         # or presenting the bridge updater as progress on another plugin.
-        if name == "update_roblox_studio_plugin" and self._roblox_bridge_update_result is not None:
+        if (
+            name == "update_roblox_studio_plugin"
+            and self._roblox_bridge_update_result is not None
+            and not repeat_blocked
+        ):
             cached_update = self._roblox_bridge_update_result
             if isinstance(cached_update, Mapping):
                 cached_update = dict(cached_update)
@@ -745,7 +881,7 @@ class ContinuousToolAgent:
 
         # Diary writes are idempotent and may reuse their exact prior result.
         cacheable = name == "diary"
-        if cacheable:
+        if cacheable and not repeat_blocked:
             cache_key = self._failure_signature(name, arguments, "idempotent-result")
             if cache_key in self._idempotent_results:
                 cached = self._idempotent_results[cache_key]
@@ -761,13 +897,15 @@ class ContinuousToolAgent:
                               "note": "Duplicate diary write suppressed; continue with a new action."}
                 return call, cached
 
-        if no_progress_blocked:
+        if repeat_blocked:
+            result = self._repeated_call_block(name, repeat_occurrences)
+        elif no_progress_blocked:
             result = {
                 "success": False,
                 "status": "blocked",
                 "error_type": "read_only_no_progress_loop",
                 "error": (
-                    "Stopped this read-only action: the task has made eight consecutive "
+                    "Stopped this read-only action: the task has made four consecutive "
                     "observations/searches without taking a concrete action. Use the evidence "
                     "already collected to perform one relevant, authorized change or report "
                     "the exact blocker. Do not repeat status checks or capability searches."
@@ -796,6 +934,10 @@ class ContinuousToolAgent:
         except Exception:
             failed = self._is_failure(result)
         if not failed:
+            if mutating_action:
+                # A successful state change makes earlier observations stale, but
+                # repeated identical mutations must still be detected as a loop.
+                self._mark_mutation_progress()
             if read_only_action:
                 self._read_only_observation_streak += 1
             if name == "discover_capabilities":
@@ -836,8 +978,12 @@ class ContinuousToolAgent:
                 # unsupported operation, even when the model changes the code.
                 signature_arguments = {"operation": "execute"}
             signature = (
-                "read_only_no_progress_loop"
-                if isinstance(result, Mapping) and result.get("error_type") == "read_only_no_progress_loop"
+                str(result.get("error_type"))
+                if isinstance(result, Mapping)
+                and result.get("error_type") in {
+                    "read_only_no_progress_loop",
+                    "repeated_tool_call_no_progress",
+                }
                 else self._failure_signature(call["name"], signature_arguments, result)
             )
             with self._failure_lock:
@@ -1069,6 +1215,8 @@ class ContinuousToolAgent:
         """Receive owner corrections while a potentially long action is executing."""
         if self.poll_owner_messages is None:
             return self._execute_one(call)
+        # Catch a correction that arrived just before this long action starts.
+        self._poll_owner_inbox()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self._execute_one, call)
             while True:
@@ -1255,6 +1403,7 @@ class ContinuousToolAgent:
         resume_turns: int = 0,
         resume_tool_calls: int = 0,
         resume_failure_counts: Mapping[str, int] | None = None,
+        resume_recent_call_signatures: Iterable[Mapping[str, Any]] | None = None,
         resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
@@ -1272,6 +1421,14 @@ class ContinuousToolAgent:
             for signature, count in (resume_failure_counts or {}).items()
             if isinstance(signature, str) and isinstance(count, int) and not isinstance(count, bool)
         }
+        self._restore_recent_call_signatures(messages)
+        restored_signatures = [
+            (str(item.get("signature")), bool(item.get("mutating")))
+            for item in (resume_recent_call_signatures or [])
+            if isinstance(item, Mapping) and item.get("signature")
+        ]
+        if restored_signatures:
+            self._recent_call_signatures = restored_signatures[-self.no_progress_window:]
         last_content = next(
             (
                 str(message.get("content") or "")

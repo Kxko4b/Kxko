@@ -1,8 +1,18 @@
+import sqlite3
+import tempfile
+import time
 import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
 
 from kxko_recovery_supervisor import (
     MAX_INCIDENTS_PER_CYCLE,
+    REDIAGNOSE_SECONDS,
+    already_recorded,
     diagnosis_is_safe_to_resume,
+    init_incidents,
+    record_incident,
     repair_gate,
 )
 
@@ -68,6 +78,37 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             repair_gate(analysis, True, item),
             (False, "dashboard_approval_active_but_confidence_score_below_25_or_missing"),
         )
+
+    def test_repeated_call_no_progress_is_preventively_repaired(self):
+        analysis = {
+            "confidence": "high",
+            "confidence_score": 90,
+            "requires_owner_approval": False,
+            "code_change_required": False,
+            "safe_repair_plan": ["Choose a different action"],
+            "verification_plan": ["Verify a fresh action is selected"],
+        }
+        item = {"reason": "repeated_tool_call_no_progress"}
+        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertEqual(
+            repair_gate(analysis, False, item),
+            (True, "strict_high_confidence_no_approval_gate"),
+        )
+
+    def test_verified_repair_can_be_rediagnosed_after_cooldown(self):
+        item = {"task_id": "task-1", "reason": "repeated_identical_tool_failure"}
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "incidents.sqlite3"
+            with patch("kxko_recovery_supervisor.INCIDENT_DB", database):
+                init_incidents()
+                record_incident(item, "fp", "verified_main_push_owner_review", {})
+                self.assertTrue(already_recorded("fp"))
+                with closing(sqlite3.connect(database)) as con, con:
+                    con.execute(
+                        "UPDATE incidents SET updated_at=? WHERE fingerprint=?",
+                        (time.time() - REDIAGNOSE_SECONDS - 1, "fp"),
+                    )
+                self.assertFalse(already_recorded("fp"))
 
 
 if __name__ == "__main__":

@@ -7794,6 +7794,9 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                             "read_only_no_progress_loop"
                             if isinstance(result_value, dict)
                             and result_value.get("error_type") == "read_only_no_progress_loop"
+                            else "repeated_tool_call_no_progress"
+                            if isinstance(result_value, dict)
+                            and result_value.get("error_type") == "repeated_tool_call_no_progress"
                             else "tool_failure" if outcome == "FAILED" else "tool_diagnostics"
                         ),
                         "tool": tool_name,
@@ -9110,6 +9113,7 @@ Important distinctions:
             "turns": int(snapshot.get("turns", 0)),
             "tool_calls": int(snapshot.get("tool_calls", 0)),
             "failure_counts": dict(snapshot.get("failure_counts") or {}),
+            "recent_call_signatures": list(snapshot.get("recent_call_signatures") or []),
             "in_flight_calls": _v2_redact_value(list(snapshot.get("in_flight_calls") or [])),
             "status": snapshot.get("status"),
             "reason": snapshot.get("reason"),
@@ -9910,6 +9914,7 @@ Important distinctions:
     resume_turns = int(saved_session.get("turns", 0)) if isinstance(saved_session, dict) else 0
     resume_tool_calls = int(saved_session.get("tool_calls", 0)) if isinstance(saved_session, dict) else 0
     resume_failure_counts = saved_session.get("failure_counts", {}) if isinstance(saved_session, dict) else {}
+    resume_recent_call_signatures = saved_session.get("recent_call_signatures", []) if isinstance(saved_session, dict) else []
     resume_in_flight_calls = saved_session.get("in_flight_calls", []) if isinstance(saved_session, dict) else []
     capability_discovery_prompt = (
         "\n\nCAPABILITY DISCOVERY:\n"
@@ -10018,6 +10023,7 @@ Important distinctions:
         resume_turns=resume_turns,
         resume_tool_calls=resume_tool_calls,
         resume_failure_counts=resume_failure_counts,
+        resume_recent_call_signatures=resume_recent_call_signatures,
         resume_in_flight_calls=resume_in_flight_calls,
     )
     runtime_journal.set_status(
