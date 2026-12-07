@@ -36,6 +36,14 @@ try:
     POLL_SECONDS = max(10, min(120, int(os.environ.get("KXKO_SUPERVISOR_INTERVAL", "20"))))
 except (TypeError, ValueError):
     POLL_SECONDS = 20
+try:
+    # A recurring loop after a verified diagnosis or push must be re-diagnosed;
+    # otherwise the same fingerprint would suppress the incident forever.
+    REDIAGNOSE_SECONDS = max(
+        300, min(86400, int(os.environ.get("KXKO_SUPERVISOR_REDIAGNOSE_SECONDS", "1800")))
+    )
+except (TypeError, ValueError):
+    REDIAGNOSE_SECONDS = 1800
 STOP = False
 MAX_INCIDENTS_PER_CYCLE = 1
 LOG = logging.getLogger("kxko_recovery_supervisor")
@@ -49,6 +57,8 @@ TRIGGER_REASONS = {
     "repeated_identical_tool_failure",
     "repeated_identical_invalid_tool_call",
     "repeated_invalid_tool_call",
+    "read_only_no_progress_loop",
+    "repeated_tool_call_no_progress",
 }
 
 
@@ -180,10 +190,20 @@ def already_recorded(fingerprint: str) -> bool:
         return False
     status, updated_at = row
     # Retry transient escalation failures and rejected patches, but never hammer
-    # NVIDIA every poll cycle. Completed diagnoses remain idempotent.
-    cooldown = 120 if status == "escalation_failed" else (
-        900 if status == "repair_rejected_owner_review" else None
-    )
+    # NVIDIA every poll cycle. Completed diagnoses remain idempotent unless the
+    # same task keeps looping; a recurrence after a verified handoff or push is
+    # re-diagnosed after a bounded cooldown so a persistent defect can be fixed.
+    if status in {
+        "verified_diagnosis_safe_to_resume",
+        "verified_main_push_owner_review",
+    }:
+        cooldown = REDIAGNOSE_SECONDS
+    elif status == "escalation_failed":
+        cooldown = 120
+    elif status == "repair_rejected_owner_review":
+        cooldown = 900
+    else:
+        cooldown = None
     if cooldown is not None:
         try:
             return time.time() - float(updated_at) < cooldown
@@ -196,6 +216,7 @@ def diagnosis_is_safe_to_resume(analysis: Any, item: dict[str, Any] | None = Non
     """Only hand off genuinely operational fixes; recurring agent-control loops need supervisor repair."""
     if item and item.get("reason") in {
         "read_only_no_progress_loop",
+        "repeated_tool_call_no_progress",
         "repeated_identical_tool_failure",
         "repeated_identical_invalid_tool_call",
         "repeated_invalid_tool_call",
@@ -351,7 +372,8 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "You are the code-repair engineer for the Kxko repository. Produce one minimal, "
         "reviewable unified git diff that fixes the diagnosed incident. The supervisor "
         "may request a preventive code repair for recurring read_only_no_progress_loop, "
-        "repeated_identical_tool_failure, or repeated invalid tool-call incidents even when "
+        "repeated_tool_call_no_progress, repeated_identical_tool_failure, or repeated invalid "
+        "tool-call incidents even when "
         "the diagnosis says no immediate source change is required: inspect the agent control "
         "flow and fix the mechanism that lets the same task repeat a failed action instead of "
         "switching strategy or reporting the blocker. If no safe code-level prevention is "
@@ -364,7 +386,9 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "and ENABLE ROW LEVEL SECURITY statements. Never drop, truncate, rewrite data, grant/revoke "
         "privileges, or create executable database functions. The repair engine statically checks this "
         "allowlist and GitHub Actions performs a remote dry-run before applying migrations. Do not claim "
-        "a Supabase deployment until the workflow confirms it. "
+        "a Supabase deployment until the workflow or the direct publish step confirms it. "
+        "Every Python, TypeScript or JavaScript source change must include a focused regression test "
+        "file under tests/ in the same language, or the repair engine will reject the patch. "
         "Do not provide shell commands. Do not weaken validation to accept malformed input. "
         "If the diagnosis is uncertain or the correct fix cannot be established, return "
         '{"unified_diff":""}. Otherwise return ONLY JSON with one key '
@@ -523,6 +547,7 @@ def repair_gate(
     preventive_loop_repair = bool(
         item and item.get("reason") in {
             "read_only_no_progress_loop",
+            "repeated_tool_call_no_progress",
             "repeated_identical_tool_failure",
             "repeated_identical_invalid_tool_call",
             "repeated_invalid_tool_call",
@@ -582,16 +607,16 @@ def process_incidents() -> None:
         item["authorization_mode"] = approval_mode.get("mode", "normal")
         item["authorization_expires_at"] = approval_mode.get("allow_until")
         if item.get("source") == "tool_notification":
+            loop_reason = item.get("reason") in {
+                "read_only_no_progress_loop",
+                "repeated_tool_call_no_progress",
+            }
             fingerprint_context = {
                 "source": "tool_notification",
                 "tool": item.get("tool"),
                 "operation": item.get("operation"),
-                "arguments": (
-                    "" if item.get("reason") == "read_only_no_progress_loop"
-                    else item.get("arguments")
-                ),
-                "result": item.get("reason") if item.get("reason") == "read_only_no_progress_loop"
-                    else item.get("result"),
+                "arguments": "" if loop_reason else item.get("arguments"),
+                "result": item.get("reason") if loop_reason else item.get("result"),
             }
         else:
             fingerprint_context = {
@@ -599,7 +624,7 @@ def process_incidents() -> None:
                 "owner_message_ids": item.get("owner_message_ids", []),
             }
         material = json.dumps({
-            "recovery_policy_version": 6,
+            "recovery_policy_version": 7,
             "task_id": item["task_id"],
             "reason": item["reason"],
             "authorization_mode": item["authorization_mode"],
@@ -675,14 +700,42 @@ def process_incidents() -> None:
                     diagnosis["repair"] = repair
                     record_incident(item, fingerprint, "verified_main_push_owner_review", diagnosis)
                     reset_cycle_recovery_state_after_verified_repair(item["task_id"])
+                    deployment = repair.get("deployment") if isinstance(repair.get("deployment"), dict) else {}
+                    deployment_summary = {
+                        "attempted": bool(deployment.get("attempted")),
+                        "deployed": bool(deployment.get("deployed")),
+                        "reason": str(deployment.get("reason") or "")[:500],
+                        "functions": list(deployment.get("functions") or [])[:12],
+                        "migrations": [
+                            str(item)[:200] for item in (deployment.get("migrations") or [])[:12]
+                        ],
+                        "steps": [
+                            {
+                                "action": str(step.get("action") or "")[:60],
+                                "function": str(step.get("function") or "")[:120] or None,
+                                "status": str(step.get("status") or "")[:40],
+                                "reason": str(step.get("reason") or "")[:300] or None,
+                                "error": str(step.get("error") or "")[:300] or None,
+                            }
+                            for step in (deployment.get("steps") or [])[:12]
+                            if isinstance(step, dict)
+                        ],
+                    }
                     LOG.warning(
-                        "NVIDIA REPAIR VERIFIED AND PUSHED TO MAIN | task=%s | branch=main | files=%s | force_pushed=false | deployed=false",
+                        "NVIDIA REPAIR VERIFIED AND PUSHED TO MAIN | task=%s | branch=main | "
+                        "files=%s | force_pushed=false | deployed=%s | deployment_reason=%s",
                         item["task_id"], ",".join(repair["changed_files"]),
+                        str(bool(repair.get("deployed"))).lower(),
+                        str(deployment.get("reason") or "")[:500],
                     )
                     report_supabase_event(
                         "repair_completed", "verified_patch_pushed_to_main", item=item,
                         model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
-                        details={"changed_files": repair.get("changed_files", []), "deployed": False},
+                        details={
+                            "changed_files": repair.get("changed_files", []),
+                            "deployed": bool(repair.get("deployed")),
+                            "deployment": deployment_summary,
+                        },
                     )
                 except Exception as repair_error:
                     diagnosis["repair"] = {
