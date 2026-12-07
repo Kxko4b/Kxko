@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Mapping
 
 MAX_PATCH_BYTES = 100_000
 MAX_CHANGED_FILES = 12
@@ -23,13 +23,22 @@ ALLOWED_SUFFIXES = {".py", ".ts", ".js", ".md", ".sql"}
 ALLOWED_ROOT_FILES = {
     "kxko.py", "sync_service.py", "kxko_recovery_supervisor.py",
     "roblox_studio_bridge.py", "roblox_visual_loop.py", "kxko_repair_engine.py",
+    "application_manager.py", "blender_file_inspector.py",
+    "blender_scene_runner.py", "blender_tools.py", "browser_tools.py",
+    "desktop_output.py", "desktop_tools.py", "desktop_vision.py",
+    "internet_image_tools.py", "kxko_desktop.py",
+    "kxko_extra_capabilities.py", "phone_bridge.py",
+    "roblox_studio_installer.py", "vision_tools.py",
 }
 ALLOWED_PREFIXES = (
     "kxko_runtime/", "tests/",
     "supabase/functions/kxko-agent-v2/",
     "supabase/functions/kxko-ai-assist/",
+    "supabase/functions/kxko-phone-bridge/",
     "supabase/migrations/",
 )
+SUPABASE_FUNCTIONS_PREFIX = "supabase/functions/"
+SUPABASE_MIGRATIONS_PREFIX = "supabase/migrations/"
 DENIED_PARTS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__",
     "secrets", "credentials",
@@ -44,12 +53,15 @@ class RepairRejected(RuntimeError):
     pass
 
 
-def _run(args: list[str], cwd: Path, timeout: int = 120) -> str:
+def _run(
+    args: list[str], cwd: Path, timeout: int = 120,
+    env: dict[str, str] | None = None,
+) -> str:
     result = subprocess.run(
         args, cwd=cwd, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
+        timeout=timeout, check=False, env=env,
     )
     output = result.stdout[-12000:]
     if result.returncode:
@@ -58,19 +70,9 @@ def _run(args: list[str], cwd: Path, timeout: int = 120) -> str:
 
 
 def _configure_git_identity(repo: Path) -> None:
-    """Ensure isolated repair clones can create commits even without global Git identity."""
-    def configured(key: str) -> str:
-        result = subprocess.run(
-            ["git", "config", "--get", key], cwd=repo,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace", timeout=10,
-        )
-        return result.stdout.strip() if result.returncode == 0 else ""
-
-    if not configured("user.name"):
-        _run(["git", "config", "user.name", "Kxko Recovery Supervisor"], repo, 10)
-    if not configured("user.email"):
-        _run(["git", "config", "user.email", "kxko-recovery@users.noreply.github.com"], repo, 10)
+    """Attribute repair commits to the supervisor in the isolated clone."""
+    _run(["git", "config", "user.name", "Kxko Recovery Supervisor"], repo, 10)
+    _run(["git", "config", "user.email", "kxko-recovery@users.noreply.github.com"], repo, 10)
 
 
 def _verify_remote_main(repo: Path) -> str:
@@ -84,6 +86,130 @@ def _verify_remote_main(repo: Path) -> str:
             f"(local={local_sha[:12]}, remote={remote_sha[:12] or 'missing'})."
         )
     return remote_sha
+
+
+def _supabase_publish_targets(paths: list[str]) -> dict[str, list[str]]:
+    """Return the Supabase functions and migrations touched by a repair."""
+    functions: list[str] = []
+    migrations: list[str] = []
+    for path in paths:
+        if path.startswith(SUPABASE_FUNCTIONS_PREFIX) and path.endswith(".ts"):
+            parts = path.split("/")
+            if len(parts) >= 4 and parts[2] not in functions:
+                functions.append(parts[2])
+        elif path.startswith(SUPABASE_MIGRATIONS_PREFIX) and path.endswith(".sql"):
+            migrations.append(path)
+    return {"functions": sorted(functions), "migrations": sorted(migrations)}
+
+
+def publish_supabase_changes(
+    repo: Path,
+    paths: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """Deploy verified Supabase function/migration changes from the repair clone.
+
+    GitHub Actions remains the primary deployment path, but a host with the
+    Supabase CLI and credentials can publish directly so a verified repair does
+    not depend on a separate workflow run. Failures are reported, never hidden,
+    and never roll back the already-pushed GitHub commit.
+    """
+    environment = dict(os.environ if env is None else env)
+    targets = _supabase_publish_targets(paths)
+    result: dict[str, Any] = {
+        "attempted": False,
+        "deployed": False,
+        "functions": targets["functions"],
+        "migrations": targets["migrations"],
+        "steps": [],
+    }
+    if not targets["functions"] and not targets["migrations"]:
+        result["reason"] = "No Supabase function or migration changes."
+        return result
+
+    token = str(environment.get("SUPABASE_ACCESS_TOKEN") or "").strip()
+    project = str(environment.get("SUPABASE_PROJECT_ID") or "").strip()
+    if not token or not project:
+        result["reason"] = (
+            "SUPABASE_ACCESS_TOKEN and SUPABASE_PROJECT_ID are required for direct "
+            "Supabase publishing; GitHub Actions may still deploy the pushed commit."
+        )
+        return result
+
+    cli = shutil.which("supabase", path=environment.get("PATH"))
+    if not cli:
+        result["reason"] = "Supabase CLI is not installed on this host."
+        return result
+
+    result["attempted"] = True
+    db_password = str(environment.get("SUPABASE_DB_PASSWORD") or "").strip()
+    command_env = {**environment, "SUPABASE_ACCESS_TOKEN": token}
+    if db_password:
+        command_env["SUPABASE_DB_PASSWORD"] = db_password
+
+    def run(args: list[str], timeout: int = 240) -> str:
+        if runner is not None:
+            return runner(args, repo, timeout, command_env)
+        return _run(args, repo, timeout, env=command_env)
+
+    def redact(text: str) -> str:
+        for secret in (token, db_password):
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        return text
+
+    if targets["migrations"]:
+        if not db_password:
+            result["steps"].append({
+                "action": "db_push", "status": "skipped",
+                "reason": "SUPABASE_DB_PASSWORD is not configured.",
+            })
+        else:
+            try:
+                run([
+                    cli, "db", "push", "--project-ref", project, "--yes",
+                ])
+                result["steps"].append({"action": "db_push", "status": "succeeded"})
+            except Exception as error:
+                result["steps"].append({
+                    "action": "db_push", "status": "failed",
+                    "error": redact(type(error).__name__ + ": " + str(error))[:2000],
+                })
+                result["reason"] = "Supabase migration deployment failed."
+                return result
+
+    for function in targets["functions"]:
+        try:
+            run([
+                cli, "functions", "deploy", function,
+                "--project-ref", project, "--use-api", "--yes",
+            ])
+            result["steps"].append({
+                "action": "functions_deploy", "function": function, "status": "succeeded",
+            })
+        except Exception as error:
+            result["steps"].append({
+                "action": "functions_deploy", "function": function, "status": "failed",
+                "error": redact(type(error).__name__ + ": " + str(error))[:2000],
+            })
+            result["reason"] = "Supabase Edge Function deployment failed."
+            return result
+
+    result["deployed"] = bool(result["steps"]) and all(
+        step.get("status") == "succeeded" for step in result["steps"]
+    )
+    if not result["deployed"] and not result.get("reason"):
+        skipped = [
+            str(step.get("action") or "step")
+            for step in result["steps"] if step.get("status") == "skipped"
+        ]
+        result["reason"] = (
+            "Some Supabase changes were not deployed: " + ", ".join(skipped)
+            if skipped else "No Supabase deployment step completed."
+        )
+    return result
 
 
 def _validate_repair_path(raw: str) -> str:
@@ -377,7 +503,7 @@ def apply_nvidia_repair(
     *,
     owner_approval_active: bool = False,
 ) -> dict[str, Any]:
-    """Request, validate, test, and push one NVIDIA patch. Never merge or deploy."""
+    """Request, validate, test, and push one NVIDIA patch; deploy verified Supabase changes."""
     analysis = diagnosis.get("analysis", {})
     if not isinstance(analysis, dict):
         raise RepairRejected("Diagnosis is not structured JSON.")
@@ -385,7 +511,10 @@ def apply_nvidia_repair(
         score = analysis.get("confidence_score")
         if isinstance(score, bool) or not isinstance(score, (int, float)) or not 25 <= score <= 100:
             raise RepairRejected("Dashboard approval is active, but NVIDIA confidence is below 25% or missing.")
-    elif analysis.get("confidence") != "high" or analysis.get("requires_owner_approval") is not False:
+    elif (
+        str(analysis.get("confidence") or "").casefold() != "high"
+        or analysis.get("requires_owner_approval") is not False
+    ):
         raise RepairRejected("Diagnosis does not meet the high-confidence, no-approval gate.")
     patch_payload = request_patch(diagnosis)
     diff = _extract_diff(patch_payload)
@@ -436,6 +565,15 @@ def apply_nvidia_repair(
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
         _run(["git", "push", "origin", "HEAD:main"], repo, 180)
         pushed_sha = _verify_remote_main(repo)
+        try:
+            deployment = publish_supabase_changes(repo, paths)
+        except Exception as error:
+            # A deployment problem must not invalidate the verified GitHub push.
+            deployment = {
+                "attempted": False,
+                "deployed": False,
+                "reason": "Supabase publish crashed: " + type(error).__name__,
+            }
         return {
             "status": "verified_main_pushed",
             "branch": "main",
@@ -444,7 +582,8 @@ def apply_nvidia_repair(
             "changed_files": paths,
             "verification": verification,
             "force_pushed": False,
-            "deployed": False,
+            "deployed": bool(deployment.get("deployed")),
+            "deployment": deployment,
         }
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)

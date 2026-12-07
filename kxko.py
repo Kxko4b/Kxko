@@ -2695,14 +2695,29 @@ def rail_builder_phone_reply_block_reason(owner_rows, conversation_id, message_i
 
 
 def roblox_plugin_repair_explicitly_paused(messages):
-    """Detect a newer owner instruction that cancels the Rail Builder subtask."""
+    """Detect owner cancellation of the stale Rail Builder visibility/integration subtask."""
     rows = [
         row for row in (messages or [])
         if isinstance(row, (list, tuple)) and len(row) > 3
     ]
     latest_text = str(rows[-1][3] or "").casefold() if rows else ""
     mentions_plugin_task = any(
-        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin")
+        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin", "roblox studio")
+    )
+    # The owner may cancel only the Studio integration/visibility investigation
+    # while still asking Kxko to develop the Rail Builder plugin itself. Treat
+    # that distinction as an explicit cancellation of the stale subtask.
+    integration_stop = bool(
+        re.search(
+            r"\b(?:do not|don't|dont)\s+(?:continue|resume|work on)\b"
+            r".{0,100}\b(?:the\s+)?roblox studio integration\b",
+            latest_text,
+        )
+        or (
+            re.search(r"\b(?:roblox studio integration|studio integration)\b", latest_text)
+            and re.search(r"\b(?:already done|already complete|already completed|finished)\b", latest_text)
+            and re.search(r"\b(?:do not|don't|dont|stop|no longer)\b", latest_text)
+        )
     )
     # Only treat an imperative aimed at the repair task as a cancellation.
     # Substring checks for "stop" incorrectly classified "the plugin stopped
@@ -2724,7 +2739,7 @@ def roblox_plugin_repair_explicitly_paused(messages):
         latest_text,
     )
     explicit_pause = mentions_plugin_task and bool(
-        action_before_target or action_after_target or refusal_before_target
+        integration_stop or action_before_target or action_after_target or refusal_before_target
     )
     explicit_switch = any(marker in latest_text for marker in (
         "not rail builder", "not the rail builder", "not plugin repair",
@@ -2824,6 +2839,22 @@ def rail_builder_repair_evident_in_saved_session(messages):
     return bool(wrong_updater_loop)
 
 
+def rail_builder_feature_development_goal(goals):
+    """Distinguish Rail Builder feature implementation from obsolete Studio visibility repair."""
+    text = " ".join(
+        str(goal[1]) for goal in (goals or [])
+        if isinstance(goal, (list, tuple)) and len(goal) > 1
+    ).casefold()
+    if not text:
+        return False
+    feature_markers = (
+        "snap highlight", "parallel track", "settings panel",
+        "signal snapping", "signaledge", "numeric input for ramp",
+        "s-curve", "grass clearing", "railpiece",
+    )
+    return "rail builder" in text and sum(marker in text for marker in feature_markers) >= 2
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -2839,6 +2870,13 @@ def roblox_plugin_repair_requested(messages, goals=None):
     # the separate Rail Builder Studio plugin has vanished.
     if rail_builder_plugin_visibility_issue(messages):
         return True
+
+    # A persistent Rail Builder goal that enumerates implementation features is
+    # development work, not the older Studio toolbar/visibility investigation.
+    # Do not let the generic "rail builder" goal marker reclassify it as plugin
+    # installation repair.
+    if rail_builder_feature_development_goal(goals):
+        return False
 
     if roblox_game_development_requested(messages, goals):
         return False
@@ -6241,11 +6279,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         }
 
     if kind == "read_file":
-        if roblox_game_mode_active() and not is_roblox_plugin_read_target(action):
-            raise PermissionError(
-                "The active Roblox development task is Studio-only. Do not read workspace or repository "
-                "files; inspect and change the existing Place1 through roblox_studio."
-            )
+        # Task scope is planning context, not a filesystem permission boundary.
+        # Workspace reads remain read-only; external reads still require exact
+        # one-time owner approval through preflight.
         path = safe_path(action["path"], approved_path)
 
         if not path.is_file():
@@ -6257,17 +6293,25 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return path.read_text(encoding="utf-8")
 
     if kind == "list_external_files":
-        # Read-only directory enumeration may target any path accessible to
-        # the signed-in account. Resolve the exact canonical target and pass it
-        # as the narrowly scoped safe_path approval; no write/read permission
-        # is granted by this exception. A vanished path is a normal discovery
-        # result, not a failed tool call or supervisor incident.
+        # Read-only enumeration supports both workspace paths and external
+        # paths. The workspace root is a valid listing target here even though
+        # safe_path intentionally rejects it for ordinary file reads/writes.
         try:
-            listing_target = external_path_target(action)
-            path = safe_path(
-                action["path"],
-                str(listing_target) if listing_target is not None else approved_path,
-            )
+            raw_listing_path = os.path.expandvars(str(action.get("path") or ""))
+            normalized_listing_path = normalize_workspace_path(raw_listing_path)
+            resolved_listing_path = (
+                normalized_listing_path
+                if normalized_listing_path.is_absolute()
+                else WORKSPACE / normalized_listing_path
+            ).resolve()
+            if resolved_listing_path == WORKSPACE.resolve():
+                path = resolved_listing_path
+            else:
+                listing_target = external_path_target(action)
+                path = safe_path(
+                    action["path"],
+                    str(listing_target) if listing_target is not None else approved_path,
+                )
         except FileNotFoundError:
             return json.dumps({
                 "success": True, "status": "not_found",
@@ -6355,11 +6399,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return json.dumps(listing, ensure_ascii=False)
 
     if kind == "list_files":
-        if roblox_game_mode_active():
-            raise PermissionError(
-                "The active Roblox development task is Studio-only. Do not inventory workspace files; "
-                "inspect the existing Place1 through roblox_studio."
-            )
+        # Workspace inventory is read-only and available during every task.
+        # Roblox task scope must not hide supporting code, logs or project files.
         workspace = WORKSPACE.resolve()
         files = []
         seen = set()
@@ -6642,12 +6683,18 @@ ANTI-REPETITION IS A HARD RULE:
 - When a website/diary project already exists and research has already been done, move to implementation: create real files with write_file, then read/inspect and test them. Do not create a second duplicate project plan.
 - Prefer one concrete deliverable over more research, generic planning, or diary-only activity. If no meaningful project step is available, choose a genuinely different learning or exploration task.
 
+CAPABILITY CATALOGUE RULE:
+- discover_capabilities returns registry identifiers, not native function tools. Never call a returned name directly as a tool.
+- To execute a discovered capability, call the native invoke_capability tool with {name: exact_returned_name, arguments: the_arguments_object}. Example: invoke_capability({name:"workspace.directory_tree",arguments:{relative_path:"."}}).
+- For built-in native tools, call their exact registered native tool name. Never invent aliases or substitute similar-looking names.
+- If a capability invocation fails, inspect the returned registry error and use the exact registered name/schema; do not retry an unknown tool name.
+
 IMPORTANT WORKSPACE AND PROJECT-BOUNDARY RULES:
 - Every file-action path is relative to the workspace root. Never prefix a path with "workspace/".
 - The owner has permanently removed the V2 repository. V2 no longer exists in the workspace or as an active project. Treat it as retired, not as a missing checkout.
 - Never search for, clone, sync, recreate, restore, reference as an active project, or create placeholder files for V2. Do not recommend bringing it back.
-- During an active Roblox game-development task, do not inspect or modify ANY repository under workspace/repos. Work only through supported Roblox Studio operations in the already-open Place1.
-- For other tasks, use only repositories and files that are actually present in the current workspace inventory. Never infer that a deleted repository should be restored.
+- A Roblox game-development task does NOT disable Windows Explorer, workspace inventory, repository reads, browser research, diagnostics, or other relevant applications. Use the existing Roblox Studio session for in-game inspection and changes, while using general-purpose tools when they help diagnose or build supporting components.
+- Never infer that a deleted repository should be restored. Only use files and repositories that actually exist and are accessible.
 
 DESKTOP INPUT IS A FIRST-CLASS CAPABILITY — NEVER FORGET OR OVERLOOK IT:
 Kxko has real mouse movement, mouse clicks, keyboard text entry, and key-press tools. These are available capabilities, not hypothetical suggestions and not limited to coding tasks. At the start of EVERY action-selection cycle, explicitly consider whether the task can be advanced by operating the computer UI. When an application interface is the natural way to do the work, use the desktop tools rather than defaulting to research, code generation, or describing steps for the owner to perform.
@@ -7785,6 +7832,9 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                             "read_only_no_progress_loop"
                             if isinstance(result_value, dict)
                             and result_value.get("error_type") == "read_only_no_progress_loop"
+                            else "repeated_tool_call_no_progress"
+                            if isinstance(result_value, dict)
+                            and result_value.get("error_type") == "repeated_tool_call_no_progress"
                             else "tool_failure" if outcome == "FAILED" else "tool_diagnostics"
                         ),
                         "tool": tool_name,
@@ -8089,9 +8139,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     recent_history_issue_state = rail_builder_plugin_issue_from_message_history(
         recent_owner_bodies
     )
+    rail_builder_feature_work = (
+        rail_builder_feature_development_goal(
+            [active_goal] if isinstance(active_goal, (list, tuple)) else []
+        )
+        and not rail_builder_plugin_visibility_issue(owner_task_messages)
+    )
 
     explicit_rail_builder_cancel = (
-        roblox_plugin_repair_explicitly_paused(owner_task_messages)
+        rail_builder_feature_work
+        or roblox_plugin_repair_explicitly_paused(owner_task_messages)
         or recent_history_issue_state is False
     )
     if explicit_rail_builder_cancel:
@@ -8135,7 +8192,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
             )
             return True
+        feature_retry_generation = "rail-builder-feature-development-v1"
         if (
+            rail_builder_feature_work
+            and saved.get("rail_builder_feature_retry_generation") != feature_retry_generation
+            and pause_reason in {
+                "repeated_identical_tool_failure",
+                "repeated_identical_invalid_tool_call",
+                "repeated_invalid_tool_call",
+            }
+        ):
+            # One clean feature-development retry after deploying the routing fix.
+            # This is deliberately generation-scoped: it clears the stale Studio
+            # transcript once, while preserving all normal action/approval guards.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            recovery_state.pop("owner_review_hold_reported", None)
+            recovery_state.pop("owner_goal_resume_attempted", None)
+            recovery_state["rail_builder_feature_retry_generation"] = feature_retry_generation
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: stale Studio-repair hold cleared; starting a fresh Rail Builder feature-development session.",
+                "| task=" + runtime_task_id,
+            )
+        elif (
             owner_task_messages
             and pause_reason in {
                 "repeated_identical_tool_failure",
@@ -8459,11 +8546,14 @@ Important distinctions:
         ),
         "discover_capabilities": (
             "Search Kxko's full registered capability catalogue by query and/or category. "
-            "Returns each capability's exact name, description and argument schema."
+            "The returned names are registry identifiers, NOT direct native tool names. "
+            "Use invoke_capability to execute a discovered capability."
         ),
         "invoke_capability": (
-            "Invoke one capability returned by discover_capabilities, using its exact name "
-            "and arguments. Unknown or invalid calls are rejected by the host registry."
+            "Invoke one discovered capability. Required shape: name is the exact capability "
+            "identifier and arguments is the capability's argument object. Example: "
+            "{name: 'workspace.directory_tree', arguments: {relative_path: '.'}}. "
+            "Never call workspace.directory_tree or other registry identifiers as native tools."
         ),
         "roblox_studio": (
             "Operate the already-open Roblox Studio session through its authenticated bridge. "
@@ -9033,6 +9123,23 @@ Important distinctions:
                         "returned": len(safe_items),
                         "capabilities": safe_items,
                     }
+            if isinstance(discovered, dict):
+                discovered = {
+                    **discovered,
+                    "invocation_instruction": (
+                        "Capability names in this result are registry identifiers, NOT direct native tool names. "
+                        "To run one, call the registered native tool invoke_capability with arguments "
+                        "{\"name\":\"EXACT_CAPABILITY_NAME\",\"arguments\":{...}}. "
+                        "Do not call a capability identifier such as workspace.directory_tree directly."
+                    ),
+                    "invocation_example": {
+                        "native_tool": "invoke_capability",
+                        "arguments": {
+                            "name": "workspace.directory_tree",
+                            "arguments": {"relative_path": "."},
+                        },
+                    },
+                }
             return discovered
         if name == "invoke_capability":
             capability_name = str(arguments.get("name", "")).casefold()
@@ -9081,6 +9188,7 @@ Important distinctions:
             "turns": int(snapshot.get("turns", 0)),
             "tool_calls": int(snapshot.get("tool_calls", 0)),
             "failure_counts": dict(snapshot.get("failure_counts") or {}),
+            "recent_call_signatures": list(snapshot.get("recent_call_signatures") or []),
             "in_flight_calls": _v2_redact_value(list(snapshot.get("in_flight_calls") or [])),
             "status": snapshot.get("status"),
             "reason": snapshot.get("reason"),
@@ -9881,6 +9989,7 @@ Important distinctions:
     resume_turns = int(saved_session.get("turns", 0)) if isinstance(saved_session, dict) else 0
     resume_tool_calls = int(saved_session.get("tool_calls", 0)) if isinstance(saved_session, dict) else 0
     resume_failure_counts = saved_session.get("failure_counts", {}) if isinstance(saved_session, dict) else {}
+    resume_recent_call_signatures = saved_session.get("recent_call_signatures", []) if isinstance(saved_session, dict) else []
     resume_in_flight_calls = saved_session.get("in_flight_calls", []) if isinstance(saved_session, dict) else []
     capability_discovery_prompt = (
         "\n\nCAPABILITY DISCOVERY:\n"
@@ -9989,6 +10098,7 @@ Important distinctions:
         resume_turns=resume_turns,
         resume_tool_calls=resume_tool_calls,
         resume_failure_counts=resume_failure_counts,
+        resume_recent_call_signatures=resume_recent_call_signatures,
         resume_in_flight_calls=resume_in_flight_calls,
     )
     runtime_journal.set_status(
@@ -10337,13 +10447,9 @@ def autonomous_cycle(run_deadline=None):
         and "roblox" in str(goal[1]).casefold()
         for goal in goals_before_consolidation
     )
-    if active_roblox_scope:
-        # Do not even inventory repository files while the owner has assigned
-        # Roblox work. The existing Studio session is the sole work surface.
-        files = []
-        print("WORKSPACE INVENTORY SKIPPED: active Roblox task is Studio-only.")
-    else:
-        files = execute_action({"type": "list_files"}, budget=budget)
+    # Keep read-only workspace inventory available during Roblox tasks too;
+    # supporting plugins, scripts, diagnostics and project files may be relevant.
+    files = execute_action({"type": "list_files"}, budget=budget)
 
     if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
         consolidate_website_projects()
@@ -12486,7 +12592,13 @@ def main():
         parser.error("--inspect-memory and --delete-memory cannot be used together")
 
     limits = execution_limits()
-    run_deadline = time.monotonic() + limits["max_runtime_seconds"]
+    # --loop is an owner-requested continuous session. Process-wide runtime
+    # and cycle-count limits apply to finite --cycles runs, not to --loop.
+    # Per-cycle/model/action budgets still apply inside each autonomous cycle.
+    run_deadline = (
+        float("inf") if args.loop
+        else time.monotonic() + limits["max_runtime_seconds"]
+    )
 
     database()
 
@@ -12539,15 +12651,14 @@ def main():
     if args.cycles < 0:
         raise ValueError("--cycles cannot be negative")
 
-    looping = args.loop or args.cycles > 0
-    if not looping:
-        cycle_limit = 1
+    if args.loop:
+        cycle_limit = float("inf")
     elif args.cycles > 0:
         cycle_limit = min(args.cycles, limits["max_cycles_per_run"])
         if args.cycles > cycle_limit:
             print("Requested cycles capped at configured limit:", cycle_limit)
     else:
-        cycle_limit = limits["max_cycles_per_run"]
+        cycle_limit = 1
 
     print("\nAutonomous mode started. Press Ctrl+C to stop.")
     completed_cycles = 0

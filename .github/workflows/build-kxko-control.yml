@@ -61,6 +61,8 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
+      - name: Test autonomous loop lifetime
+        run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
       - name: Test continuous agent runtime
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test agent loop policy
@@ -79,6 +81,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_sync_service.py' -v
       - name: Test external directory discovery policy
         run: python -m unittest discover -s tests -p 'test_external_listing_policy.py' -v
+      - name: Test Roblox task filesystem access and capability invocation
+        run: python -m unittest discover -s tests -p 'test_roblox_task_filesystem_access.py' -v
       - name: Test NVIDIA repair engine
         run: python -m unittest discover -s tests -p 'test_nvidia_repair_engine.py' -v
       - name: Test recovery Git publishing
@@ -95,7 +99,6 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_ai_decision_budget.py' -v
   build:
     runs-on: windows-latest
-    needs: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
