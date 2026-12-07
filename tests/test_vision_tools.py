@@ -137,6 +137,45 @@ class VisionToolsTests(unittest.TestCase):
         )
         self.assertIn("untrusted document content", sent["messages"][0]["content"])
 
+    def test_owner_jpeg_signature_is_validated_correctly(self):
+        chat_root = self.workspace / "chat_uploads"
+        chat_root.mkdir()
+        image = chat_root / "currents.jpg"
+        image.write_bytes(b"\\xff\\xd8\\xff" + b"jpeg-image-data")
+        self.assertEqual(
+            vision_tools._validate_owner_image_path(image, chat_root),
+            image.resolve(),
+        )
+
+    def test_owner_jpeg_is_sent_to_local_vision_model(self):
+        chat_root = self.workspace / "chat_uploads"
+        chat_root.mkdir()
+        image = chat_root / "currents.jpg"
+        image.write_bytes(b"\\xff\\xd8\\xff" + b"jpeg-image-data")
+        report = {
+            "summary": "An album cover with a vivid abstract orange and blue design.",
+            "visible_text": "Currents",
+            "likely_tasks": ["Identify the album cover."],
+            "unclear_parts": [],
+            "confidence": "high",
+        }
+        with patch(
+            "vision_tools.urllib.request.urlopen",
+            return_value=FakeResponse({"message": {"content": json.dumps(report)}}),
+        ) as request:
+            result = vision_tools.inspect_owner_image(
+                image, chat_root, "http://localhost:11434"
+            )
+
+        self.assertEqual(result["summary"], report["summary"])
+        self.assertEqual(result["visible_text"], "Currents")
+        sent = json.loads(request.call_args.args[0].data)
+        self.assertEqual(sent["model"], "qwen2.5vl:3b")
+        self.assertEqual(
+            base64.b64decode(sent["messages"][0]["images"][0]),
+            image.read_bytes(),
+        )
+
     def test_owner_image_rejects_remote_vision_endpoint(self):
         chat_root = self.workspace / "chat_uploads"
         chat_root.mkdir()
