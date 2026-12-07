@@ -6241,11 +6241,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         }
 
     if kind == "read_file":
-        if roblox_game_mode_active() and not is_roblox_plugin_read_target(action):
-            raise PermissionError(
-                "The active Roblox development task is Studio-only. Do not read workspace or repository "
-                "files; inspect and change the existing Place1 through roblox_studio."
-            )
+        # Task scope is planning context, not a filesystem permission boundary.
+        # Workspace reads remain read-only; external reads still require exact
+        # one-time owner approval through preflight.
         path = safe_path(action["path"], approved_path)
 
         if not path.is_file():
@@ -6257,17 +6255,25 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return path.read_text(encoding="utf-8")
 
     if kind == "list_external_files":
-        # Read-only directory enumeration may target any path accessible to
-        # the signed-in account. Resolve the exact canonical target and pass it
-        # as the narrowly scoped safe_path approval; no write/read permission
-        # is granted by this exception. A vanished path is a normal discovery
-        # result, not a failed tool call or supervisor incident.
+        # Read-only enumeration supports both workspace paths and external
+        # paths. The workspace root is a valid listing target here even though
+        # safe_path intentionally rejects it for ordinary file reads/writes.
         try:
-            listing_target = external_path_target(action)
-            path = safe_path(
-                action["path"],
-                str(listing_target) if listing_target is not None else approved_path,
-            )
+            raw_listing_path = os.path.expandvars(str(action.get("path") or ""))
+            normalized_listing_path = normalize_workspace_path(raw_listing_path)
+            resolved_listing_path = (
+                normalized_listing_path
+                if normalized_listing_path.is_absolute()
+                else WORKSPACE / normalized_listing_path
+            ).resolve()
+            if resolved_listing_path == WORKSPACE.resolve():
+                path = resolved_listing_path
+            else:
+                listing_target = external_path_target(action)
+                path = safe_path(
+                    action["path"],
+                    str(listing_target) if listing_target is not None else approved_path,
+                )
         except FileNotFoundError:
             return json.dumps({
                 "success": True, "status": "not_found",
@@ -6355,11 +6361,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return json.dumps(listing, ensure_ascii=False)
 
     if kind == "list_files":
-        if roblox_game_mode_active():
-            raise PermissionError(
-                "The active Roblox development task is Studio-only. Do not inventory workspace files; "
-                "inspect the existing Place1 through roblox_studio."
-            )
+        # Workspace inventory is read-only and available during every task.
+        # Roblox task scope must not hide supporting code, logs or project files.
         workspace = WORKSPACE.resolve()
         files = []
         seen = set()
@@ -6646,8 +6649,8 @@ IMPORTANT WORKSPACE AND PROJECT-BOUNDARY RULES:
 - Every file-action path is relative to the workspace root. Never prefix a path with "workspace/".
 - The owner has permanently removed the V2 repository. V2 no longer exists in the workspace or as an active project. Treat it as retired, not as a missing checkout.
 - Never search for, clone, sync, recreate, restore, reference as an active project, or create placeholder files for V2. Do not recommend bringing it back.
-- During an active Roblox game-development task, do not inspect or modify ANY repository under workspace/repos. Work only through supported Roblox Studio operations in the already-open Place1.
-- For other tasks, use only repositories and files that are actually present in the current workspace inventory. Never infer that a deleted repository should be restored.
+- A Roblox game-development task does NOT disable Windows Explorer, workspace inventory, repository reads, browser research, diagnostics, or other relevant applications. Use the existing Roblox Studio session for in-game inspection and changes, while using general-purpose tools when they help diagnose or build supporting components.
+- Never infer that a deleted repository should be restored. Only use files and repositories that actually exist and are accessible.
 
 DESKTOP INPUT IS A FIRST-CLASS CAPABILITY — NEVER FORGET OR OVERLOOK IT:
 Kxko has real mouse movement, mouse clicks, keyboard text entry, and key-press tools. These are available capabilities, not hypothetical suggestions and not limited to coding tasks. At the start of EVERY action-selection cycle, explicitly consider whether the task can be advanced by operating the computer UI. When an application interface is the natural way to do the work, use the desktop tools rather than defaulting to research, code generation, or describing steps for the owner to perform.
@@ -9033,6 +9036,23 @@ Important distinctions:
                         "returned": len(safe_items),
                         "capabilities": safe_items,
                     }
+            if isinstance(discovered, dict):
+                discovered = {
+                    **discovered,
+                    "invocation_instruction": (
+                        "Capability names in this result are registry identifiers, NOT direct native tool names. "
+                        "To run one, call the registered native tool invoke_capability with arguments "
+                        "{\"name\":\"EXACT_CAPABILITY_NAME\",\"arguments\":{...}}. "
+                        "Do not call a capability identifier such as workspace.directory_tree directly."
+                    ),
+                    "invocation_example": {
+                        "native_tool": "invoke_capability",
+                        "arguments": {
+                            "name": "workspace.directory_tree",
+                            "arguments": {"relative_path": "."},
+                        },
+                    },
+                }
             return discovered
         if name == "invoke_capability":
             capability_name = str(arguments.get("name", "")).casefold()
@@ -10337,13 +10357,9 @@ def autonomous_cycle(run_deadline=None):
         and "roblox" in str(goal[1]).casefold()
         for goal in goals_before_consolidation
     )
-    if active_roblox_scope:
-        # Do not even inventory repository files while the owner has assigned
-        # Roblox work. The existing Studio session is the sole work surface.
-        files = []
-        print("WORKSPACE INVENTORY SKIPPED: active Roblox task is Studio-only.")
-    else:
-        files = execute_action({"type": "list_files"}, budget=budget)
+    # Keep read-only workspace inventory available during Roblox tasks too;
+    # supporting plugins, scripts, diagnostics and project files may be relevant.
+    files = execute_action({"type": "list_files"}, budget=budget)
 
     if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
         consolidate_website_projects()
