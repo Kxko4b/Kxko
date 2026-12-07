@@ -2170,10 +2170,12 @@ class ActionToolAdapter:
         preflight: Callable[[dict[str, Any]], Any] | None = None,
         descriptions: Mapping[str, str] | None = None,
         parallel_safe: Iterable[str] | None = None,
+        after_execute: Callable[[Mapping[str, Any], dict[str, Any], Any], None] | None = None,
     ):
         self.validate_action = validate_action
         self.execute_action = execute_action
         self.preflight = preflight
+        self.after_execute = after_execute
         safe = self.DEFAULT_PARALLEL_SAFE if parallel_safe is None else set(parallel_safe)
         self.tools = tool_specs_from_action_fields(
             action_fields,
@@ -2292,9 +2294,11 @@ class ActionToolAdapter:
                 action["arguments"] = json.dumps(
                     raw_arguments, ensure_ascii=False
                 )
+        decision_metadata: dict[str, Any] = {}
         if self.preflight is not None:
             decision = self.preflight(action)
             if isinstance(decision, Mapping):
+                decision_metadata = dict(decision)
                 if decision.get("approval_required") is True or decision.get("status") == "approval_required":
                     return dict(decision)
                 if decision.get("proceed") is False:
@@ -2307,4 +2311,17 @@ class ActionToolAdapter:
                 if isinstance(replacement, dict):
                     action = replacement
         self.validate_action(action)
-        return self.execute_action(action)
+        result = self.execute_action(action)
+        # A claimed one-time automatic permission must be audited only after the
+        # exact protected operation has returned. Never raise from this hook:
+        # doing so could make the model retry an operation that already ran.
+        if self.after_execute is not None and decision_metadata:
+            try:
+                self.after_execute(decision_metadata, action, result)
+            except Exception as error:
+                print(
+                    "KXKO TOOL POST-EXECUTION HOOK FAILED:",
+                    type(error).__name__,
+                    str(error)[:240],
+                )
+        return result
