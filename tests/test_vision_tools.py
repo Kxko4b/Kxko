@@ -141,7 +141,7 @@ class VisionToolsTests(unittest.TestCase):
         chat_root = self.workspace / "chat_uploads"
         chat_root.mkdir()
         image = chat_root / "currents.jpg"
-        image.write_bytes(b"\\xff\\xd8\\xff" + b"jpeg-image-data")
+        image.write_bytes(b"\xff\xd8\xff" + b"jpeg-image-data")
         self.assertEqual(
             vision_tools._validate_owner_image_path(image, chat_root),
             image.resolve(),
@@ -151,7 +151,7 @@ class VisionToolsTests(unittest.TestCase):
         chat_root = self.workspace / "chat_uploads"
         chat_root.mkdir()
         image = chat_root / "currents.jpg"
-        image.write_bytes(b"\\xff\\xd8\\xff" + b"jpeg-image-data")
+        image.write_bytes(b"\xff\xd8\xff" + b"jpeg-image-data")
         report = {
             "summary": "An album cover with a vivid abstract orange and blue design.",
             "visible_text": "Currents",
