@@ -9875,22 +9875,6 @@ is implemented unless its code is present.
             goal_text + " — make independent progress while owner approval is pending"
         )[:2000]
         wait_context["approval_wait_summary"] = summary
-        completed_summaries = []
-        for completed_task in completed_wait_tasks:
-            completed_session = (
-                (completed_task.get("checkpoint") or {}).get("agent_session") or {}
-            )
-            for previous_message in reversed(completed_session.get("messages", [])):
-                if (
-                    isinstance(previous_message, dict)
-                    and previous_message.get("role") == "assistant"
-                    and isinstance(previous_message.get("content"), str)
-                    and previous_message.get("content").strip()
-                ):
-                    completed_summaries.append(
-                        previous_message["content"].strip()[:500]
-                    )
-                    break
         wait_context["approval_wait_chunk"] = wait_chunk
         wait_context["approval_wait_previous_work"] = completed_summaries[-20:]
         wait_context["instruction"] = (
@@ -9911,7 +9895,7 @@ is implemented unless its code is present.
             "KXKO V2: original task parked for owner approval; starting a separate "
             "independent-work checkpoint.",
             "| wait_task=" + wait_task_id,
-            "| chunk=" + str(wait_chunk) + "/" + str(max_wait_chunks),
+            "| chunk=" + str(wait_chunk),
             "| approval_mapping_exists=" + str(mapping_exists).lower(),
         )
         try:
