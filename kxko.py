@@ -7123,7 +7123,7 @@ def _v2_remove_approval_mapping(action_hash, task_id=None):
 
 
 def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
-    """Create or reconcile one exact request; never mistake an old outbox row for a live prompt."""
+    """Create one exact request and claim approved actions before executing them inline."""
     if not phone_enabled():
         return {
             "success": False,
