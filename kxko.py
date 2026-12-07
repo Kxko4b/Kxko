@@ -4338,6 +4338,30 @@ def external_path_target(action):
     return target
 
 
+def is_kxko_rail_builder_plugin_edit_target(action):
+    """Recognize only Kxko's own installed Roblox Rail Builder plugin source.
+
+    This exact managed plugin is part of the owner's active Roblox development
+    workflow. Its source edit does not need a phone approval prompt; the normal
+    edit executor still creates and verifies a rollback backup.
+    """
+    if not isinstance(action, dict) or action.get("type") != "edit_file":
+        return False
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    raw_path = action.get("path")
+    if not local_app_data or not isinstance(raw_path, str) or not raw_path.strip():
+        return False
+    try:
+        target = Path(os.path.expandvars(raw_path)).resolve()
+        expected = (
+            Path(local_app_data) / "Roblox" / "Plugins"
+            / "KxkoRailBuilder.plugin.lua"
+        ).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return os.path.normcase(str(target)) == os.path.normcase(str(expected))
+
+
 def is_roblox_plugin_read_target(action):
     """Allow a separately approved read of the exact XML plugin named in Studio's error."""
     if not isinstance(action, dict) or action.get("type") != "read_file":
@@ -8755,6 +8779,12 @@ is implemented unless its code is present.
             if action.get("type") in {"read_file", "write_file", "edit_file"}:
                 external_target = external_path_target(action)
                 if external_target is not None:
+                    # Kxko's own installed Rail Builder plugin is an explicitly
+                    # managed development artifact, not an arbitrary external file.
+                    # Keep this exception exact: no sibling plugin or other path
+                    # inherits it.
+                    if is_kxko_rail_builder_plugin_edit_target(action):
+                        return {"proceed": True, "action": action}
                     if context.get("_approval_wait_sidecar"):
                         return {
                             "proceed": False,
@@ -8863,7 +8893,15 @@ is implemented unless its code is present.
     adapter = ActionToolAdapter(
         action_fields=tool_fields,
         validate_action=validate_action,
-        execute_action=lambda action: execute_action(action, budget=v2_budget),
+        execute_action=lambda action: execute_action(
+            action,
+            budget=v2_budget,
+            approved_path=(
+                str(external_path_target(action))
+                if is_kxko_rail_builder_plugin_edit_target(action)
+                else None
+            ),
+        ),
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
