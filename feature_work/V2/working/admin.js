@@ -185,7 +185,7 @@
       if (!blob || blob.size < 1) throw new Error('The photo could not be converted to JPEG.');
       if (blob.size > CHAT_MAX_BYTES) blob = await toJpeg(0.72);
       if (!blob || blob.size > CHAT_MAX_BYTES) throw new Error('The converted photo is still larger than 8 MB.');
-      const baseName = (file.name || 'image').replace(/\\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-90) || 'image';
+      const baseName = (file.name || 'image').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-90) || 'image';
       return new File([blob], baseName + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
     } catch (error) {
       if (String(file.type || '').toLowerCase() === 'image/heic' || String(file.type || '').toLowerCase() === 'image/heif') {
