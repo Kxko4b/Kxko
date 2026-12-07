@@ -595,6 +595,76 @@ def reset_cycle_recovery_state_after_verified_repair(task_id: str) -> None:
     )
 
 
+def resume_task_after_verified_repair(task_id: str) -> bool:
+    """Reactivate the exact paused recovery task after its repair passed tests and was pushed."""
+    if not RUNTIME_DB.exists():
+        LOG.error("Cannot resume repaired task; runtime journal is missing | task=%s", task_id)
+        return False
+    try:
+        with closing(sqlite3.connect(RUNTIME_DB, timeout=15)) as con, con:
+            row = con.execute(
+                "SELECT checkpoint_json,status FROM runtime_tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None or row[1] != "paused":
+                LOG.info(
+                    "Verified repair did not find a matching paused task to resume | task=%s",
+                    task_id,
+                )
+                return False
+            checkpoint = json.loads(row[0] or "{}")
+            if not isinstance(checkpoint, dict):
+                raise ValueError("Runtime checkpoint is not an object.")
+            session = checkpoint.get("agent_session")
+            if not isinstance(session, dict):
+                raise ValueError("Runtime checkpoint has no resumable agent session.")
+            previous_reason = str(session.get("reason") or "")
+            if previous_reason not in TRIGGER_REASONS:
+                LOG.warning(
+                    "Refusing to resume task paused for a non-recovery reason | task=%s | reason=%s",
+                    task_id, previous_reason,
+                )
+                return False
+            messages = session.get("messages")
+            if not isinstance(messages, list):
+                raise ValueError("Paused agent session has no message transcript.")
+            messages.append({
+                "role": "system",
+                "content": (
+                    "RECOVERY REPAIR VERIFIED AND PUSHED TO MAIN. The repository repair "
+                    "has passed the isolated verification suite and is now available locally "
+                    "after the managed sync restart. Resume the original owner task from this "
+                    "checkpoint. Re-evaluate the repaired code and current application state; "
+                    "do not repeat the failed tool call or the previous read-only inspection "
+                    "loop. Take the next concrete task action, then verify its real result."
+                ),
+            })
+            session["reason"] = "verified_repair_pushed_resume"
+            session["status"] = "active"
+            session["failure_counts"] = {}
+            session["recent_call_signatures"] = []
+            session["in_flight_calls"] = []
+            checkpoint["agent_session"] = session
+            changed = con.execute(
+                "UPDATE runtime_tasks SET status='active',checkpoint_json=?,updated_at=? "
+                "WHERE task_id=? AND status='paused'",
+                (json.dumps(checkpoint, ensure_ascii=False), time.time(), task_id),
+            ).rowcount
+            if changed != 1:
+                return False
+        LOG.warning(
+            "VERIFIED REPAIR TASK RESUMED | task=%s | previous_reason=%s",
+            task_id, previous_reason,
+        )
+        return True
+    except (sqlite3.Error, OSError, ValueError, TypeError) as error:
+        LOG.exception(
+            "Verified repair was pushed but the matching task could not be resumed | task=%s | error=%s",
+            task_id, error,
+        )
+        return False
+
+
 def process_incidents() -> None:
     logs = recent_log_context()
     paused = read_paused_tasks()
@@ -706,6 +776,7 @@ def process_incidents() -> None:
                     diagnosis["repair"] = repair
                     record_incident(item, fingerprint, "verified_main_push_owner_review", diagnosis)
                     reset_cycle_recovery_state_after_verified_repair(item["task_id"])
+                    resume_task_after_verified_repair(item["task_id"])
                     deployment = repair.get("deployment") if isinstance(repair.get("deployment"), dict) else {}
                     deployment_summary = {
                         "attempted": bool(deployment.get("attempted")),
