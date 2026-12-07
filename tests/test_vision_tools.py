@@ -1,3 +1,4 @@
+# Focused tests for local owner-image reading.
 import base64
 import json
 import tempfile
