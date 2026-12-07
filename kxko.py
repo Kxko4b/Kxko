@@ -7166,7 +7166,59 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
             redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
         )
 
-    if remote_status in {"pending", "approved"}:
+    if remote_status == "approved":
+        # Temporary "Approve Everything" and exact-action allow rules are
+        # converted into a one-time approved row by the phone bridge. Claim it
+        # here, inside the original tool call, so the protected action can run
+        # immediately instead of parking the whole V2 task as approval_required.
+        request_id = str(remote.get("request_id") or "")
+        if not request_id:
+            return {
+                "success": False,
+                "status": "approval_claim_failed",
+                "approval_required": False,
+                "proceed": False,
+                "error": "The bridge confirmed approval but did not return its exact request ID.",
+                "error_type": "approval_claim_failed",
+            }
+        try:
+            claimed = PHONE.claim_permission(request_id)
+        except (PhoneBridgeError, TypeError, ValueError, OSError) as error:
+            print(
+                "KXKO V2 AUTOMATIC APPROVAL CLAIM FAILED:",
+                redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
+            )
+            claimed = {}
+        claimed_action = claimed.get("action") if isinstance(claimed, dict) else None
+        claimed_hash = claimed.get("action_hash") if isinstance(claimed, dict) else None
+        if (
+            not isinstance(claimed, dict)
+            or claimed.get("claimed") is not True
+            or not isinstance(claimed_action, dict)
+            or claimed_hash != action_hash
+            or action_failure_signature(claimed_action) != action_hash
+        ):
+            return {
+                "success": False,
+                "status": "approval_claim_failed",
+                "approval_required": False,
+                "proceed": False,
+                "error": (
+                    "The automatic approval could not be claimed for this exact action. "
+                    "The protected operation remains blocked."
+                ),
+                "error_type": "approval_claim_failed",
+            }
+        return {
+            "proceed": True,
+            "action": claimed_action,
+            "automatic_permission_claimed": True,
+            "permission_request_id": request_id,
+            "approval_id": action_hash,
+            "approval_state": "approved",
+        }
+
+    if remote_status == "pending":
         _v2_store_approval_mapping(
             action_hash,
             task_id,
@@ -7182,12 +7234,8 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
             "approval_required": True,
             "approval_id": action_hash,
             "summary": summary,
-            "approval_state": remote_status,
-            "message": (
-                "An owner permission request is pending."
-                if remote_status == "pending"
-                else "This exact action is already approved; Kxko will claim that approval automatically."
-            ),
+            "approval_state": "pending",
+            "message": "An owner permission request is pending.",
         }
 
     _v2_remove_approval_mapping(action_hash, task_id)
@@ -8906,9 +8954,33 @@ is implemented unless its code is present.
                 else None
             ),
         ),
+    def after_tool_execute(decision, action, result):
+        if decision.get("automatic_permission_claimed") is not True:
+            return
+        request_id = str(decision.get("permission_request_id") or "")
+        if not request_id:
+            print("KXKO V2: automatic approval result has no request ID; audit remains incomplete.")
+            return
+        outcome = "failed" if action_result_failed(result) else "succeeded"
+        try:
+            record_phone_activity(action, result, outcome)
+        except Exception as error:
+            print("KXKO V2 AUTOMATIC APPROVAL ACTIVITY ERROR:", redact_sensitive(str(error))[:240])
+        if outcome == "succeeded":
+            try:
+                PHONE.request("ack_permissions", ids=[request_id])
+                print("KXKO V2: automatically approved action completed and audited in the original tool call.")
+            except (PhoneBridgeError, TypeError, ValueError, OSError) as error:
+                # The operation has already run. Do not raise and risk a duplicate
+                # execution; the bridge's claimed state prevents unsafe replay.
+                print("KXKO V2 AUTOMATIC APPROVAL AUDIT ERROR:", redact_sensitive(str(error))[:240])
+        else:
+            print("KXKO V2: automatically approved action failed; it remains claimed and will not be replayed.")
+
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
+        after_execute=after_tool_execute,
     )
 
     capabilities = CapabilityRegistry()
