@@ -66,6 +66,42 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
         self.assertTrue(is_feature_work([goal]))
         self.assertFalse(is_feature_work([(1, "Roblox game development in Place1", "active")]))
 
+    def test_feature_work_exposes_source_editing_and_hides_unrelated_tools(self):
+        tree = ast.parse(SOURCE)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "filter_rail_builder_feature_agent_tools"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<kxko-source>", "exec"), namespace)
+
+        class Tool:
+            def __init__(self, name):
+                self.name = name
+
+        tools = [
+            Tool("read_file"), Tool("edit_file"), Tool("write_file"),
+            Tool("permission_request"), Tool("list_files"),
+            Tool("list_blender_projects"), Tool("browser_search"),
+            Tool("roblox_studio"), Tool("phone_reply"),
+        ]
+        names = {
+            tool.name
+            for tool in namespace["filter_rail_builder_feature_agent_tools"](tools)
+        }
+        self.assertTrue({"read_file", "edit_file", "write_file", "permission_request"} <= names)
+        self.assertFalse({
+            "list_files", "list_blender_projects", "browser_search",
+            "roblox_studio", "phone_reply",
+        } & names)
+
+    def test_feature_work_prompt_targets_existing_plugin_source(self):
+        self.assertIn("ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES", SOURCE)
+        self.assertIn("roblox_studio/KxkoRailBuilder.plugin.lua", SOURCE)
+        self.assertIn("Do NOT investigate plugin visibility", SOURCE)
+        self.assertIn("rail_builder_feature_work_directive", SOURCE)
+
     def test_owner_can_cancel_studio_integration_without_cancelling_plugin_development(self):
         tree = ast.parse(SOURCE)
         function = next(
