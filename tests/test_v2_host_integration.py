@@ -705,6 +705,76 @@ class V2HostIntegrationTests(unittest.TestCase):
         )
         self.assertGreater(saved["last_checked_at"], 0)
 
+    def test_already_approved_automatic_permission_is_claimed_inline(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+            "summary": "Open the local development preview",
+        }
+        expected_hash = kxko.action_failure_signature(action)
+        claimed = {
+            "claimed": True,
+            "action": action,
+            "action_hash": expected_hash,
+        }
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko, "queue_phone_command", return_value="permission-event-1") as queue,
+            patch.object(kxko, "sync_phone_outbox") as sync,
+            patch.object(kxko.PHONE, "permission_status", return_value={
+                "status": "approved", "request_id": "permission-row-1"
+            }),
+            patch.object(kxko.PHONE, "claim_permission", return_value=claimed) as claim,
+        ):
+            result = kxko._v2_queue_owner_approval(
+                action,
+                "stable-task-id",
+                "Temporary automatic approval is active.",
+                tool_call_id="browser-open-call-8",
+            )
+
+        self.assertTrue(result["proceed"])
+        self.assertNotIn("approval_required", result)
+        self.assertTrue(result["automatic_permission_claimed"])
+        self.assertEqual(result["permission_request_id"], "permission-row-1")
+        self.assertEqual(result["action"], action)
+        queue.assert_called_once()
+        sync.assert_called_once()
+        claim.assert_called_once_with("permission-row-1")
+
+    def test_automatic_permission_claim_must_match_the_exact_action(self):
+        action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.20:8080",
+        }
+        wrong_action = {
+            "type": "browser_open",
+            "url": "http://192.168.1.21:8080",
+        }
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko, "queue_phone_command", return_value="permission-event-2"),
+            patch.object(kxko, "sync_phone_outbox"),
+            patch.object(kxko.PHONE, "permission_status", return_value={
+                "status": "approved", "request_id": "permission-row-2"
+            }),
+            patch.object(kxko.PHONE, "claim_permission", return_value={
+                "claimed": True,
+                "action": wrong_action,
+                "action_hash": kxko.action_failure_signature(wrong_action),
+            }),
+        ):
+            result = kxko._v2_queue_owner_approval(
+                action,
+                "stable-task-id",
+                "Temporary automatic approval is active.",
+                tool_call_id="browser-open-call-9",
+            )
+
+        self.assertFalse(result["proceed"])
+        self.assertFalse(result["approval_required"])
+        self.assertEqual(result["status"], "approval_claim_failed")
+
     def test_owner_approval_delivery_failure_does_not_leave_a_phantom_mapping(self):
         action = {
             "type": "browser_open",
