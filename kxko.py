@@ -9876,26 +9876,9 @@ is implemented unless its code is present.
                 (cursor_key, json.dumps(cursor_state, ensure_ascii=False)),
             )
 
-        # A recently checkpointed helper is allowed to settle before another
-        # hosted-model session is started. The cooldown is short by default and
-        # applies only to this independent-work lane, not to the scheduler.
-        if wait_task:
-            reference_updated_at = float(wait_task.get("updated_at") or 0)
-        elif latest_completed:
-            reference_updated_at = float(latest_completed.get("updated_at") or 0)
-        else:
-            reference_updated_at = last_completed_at
-        if reference_updated_at:
-            elapsed = max(0.0, time.time() - reference_updated_at)
-            if elapsed < wait_interval:
-                remaining = max(1, int(wait_interval - elapsed))
-                print(
-                    "KXKO V2: approval is pending; independent work is checkpointed. "
-                    "Next independent step remains scheduled.",
-                    "| wait_task=" + wait_task_id,
-                    "| next_check_seconds=" + str(remaining),
-                )
-                return True
+        # A paused/in-progress independent-work task is a resumable checkpoint,
+        # not a reason to idle. Resume it on this scheduler pass; throttling here
+        # caused the agent to spend repeated cycles doing no model/API work.
 
         summary = "the requested operation"
         if approval_hash:
