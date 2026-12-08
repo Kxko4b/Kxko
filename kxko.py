@@ -1116,6 +1116,10 @@ def parse_owner_abandonment(body):
             continue
         scope = str(match.group(1) or "current").strip()
         target = re.sub(r"^[\s:,-]+|[\s.!?,;:]+$", "", str(match.group("target") or ""))
+        trailing_scope = re.search(r"\s+(task|project|goal)$", target)
+        if scope == "current" and trailing_scope:
+            scope = trailing_scope.group(1)
+            target = target[:trailing_scope.start()].strip()
         if target in {"", "it", "this", "that", "current", "current task", "current project", "the task", "the project", "everything"}:
             target = ""
         return {"scope": scope, "target": target}
