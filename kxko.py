@@ -1378,7 +1378,7 @@ def activate_replacement_owner_task(messages):
             "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
             (timestamp, timestamp, body_text[:2000]),
         )
-        con.execute("DELETE FROM agent_state WHERE key='roblox_task_mode'")
+        con.execute("DELETE FROM agent_state WHERE key LIKE '%_task_mode'")
         con.execute(
             "INSERT INTO agent_state(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
