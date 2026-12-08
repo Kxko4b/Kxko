@@ -33,6 +33,21 @@ class RecoverySupervisorTests(unittest.TestCase):
                 supervisor.post_assist_json(b"{}", "secret", "test request", timeout=1)
         self.assertEqual(request.call_count, 3)
 
+    def test_abandoned_runtime_task_is_not_recovered_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "runtime.sqlite3"
+            with closing(sqlite3.connect(database)) as con, con:
+                con.execute(
+                    "CREATE TABLE runtime_tasks (task_id TEXT, status TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO runtime_tasks VALUES (?, ?)",
+                    ("abandoned-task", "abandoned"),
+                )
+            with patch.object(supervisor, "RUNTIME_DB", database):
+                self.assertTrue(supervisor.task_is_abandoned("abandoned-task"))
+                self.assertFalse(supervisor.task_is_abandoned("unknown-task"))
+
     def test_watchdog_runs_one_recovery_cycle(self):
         with patch.object(supervisor, "process_incidents") as process:
             supervisor.run_supervisor_cycle_with_watchdog()
