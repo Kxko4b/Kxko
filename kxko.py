@@ -1224,9 +1224,9 @@ def apply_owner_abandonment(messages):
                 }, ensure_ascii=False)),
             )
 
-    if selected_kind and RUNTIME_DB.exists():
+    if selected_kind and DB.exists():
         try:
-            with closing(sqlite3.connect(RUNTIME_DB, timeout=5)) as runtime:
+            with closing(sqlite3.connect(DB, timeout=5)) as runtime:
                 runtime.execute(
                     "UPDATE runtime_tasks SET status='abandoned', updated_at=? "
                     "WHERE status IN ('active','running','paused') AND goal=?",
