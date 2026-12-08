@@ -1167,9 +1167,11 @@ def apply_owner_abandonment(messages):
             return bool(words) and all(word in candidate for word in words)
 
         if scope == "project":
-            candidates = [( "project", row[0], row[1]) for row in projects if not target or matches(row[1], row[2])]
+            selected_projects = projects if target else projects[:1]
+            candidates = [("project", row[0], row[1]) for row in selected_projects if not target or matches(row[1], row[2])]
         elif scope in {"task", "goal"}:
-            candidates = [("goal", row[0], row[1]) for row in goals if not target or matches(row[1])]
+            selected_goals = goals if target else goals[:1]
+            candidates = [("goal", row[0], row[1]) for row in selected_goals if not target or matches(row[1])]
             candidates += [("project_task", row[0], row[1]) for row in project_tasks if target and matches(row[1], row[2] + " " + row[3])]
         else:
             candidates = [("goal", row[0], row[1]) for row in goals] if not target else (
