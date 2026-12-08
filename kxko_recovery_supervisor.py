@@ -483,21 +483,15 @@ def report_supabase_event(
         "cycle_id": cycle_id,
         "details": details or {},
     }
-    request = urllib.request.Request(
-        ASSIST_URL,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "x-kxko-agent-key": secret,
-        },
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(request, timeout=8) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-        if response.status != 200 or not isinstance(payload, dict) or payload.get("recorded") is not True:
-            LOG.warning("Supabase NVIDIA telemetry rejected event | type=%s | status=%s", event_type, response.status)
+        payload = post_assist_json(
+            json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            secret,
+            "Supabase NVIDIA telemetry",
+            timeout=8,
+        )
+        if payload.get("recorded") is not True:
+            LOG.warning("Supabase NVIDIA telemetry rejected event | type=%s", event_type)
             return False
         LOG.info("Supabase NVIDIA telemetry recorded | type=%s | status=%s", event_type, status)
         return True
@@ -515,15 +509,13 @@ def get_owner_approval_mode() -> dict[str, Any]:
     secret = load_agent_secret()
     if not secret:
         return {"active": False, "mode": "unavailable"}
-    request = urllib.request.Request(
-        ASSIST_URL,
-        data=json.dumps({"task": "nvidia_repair_authorization_status"}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json", "x-kxko-agent-key": secret},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(request, timeout=8) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        payload = post_assist_json(
+            json.dumps({"task": "nvidia_repair_authorization_status"}).encode("utf-8"),
+            secret,
+            "NVIDIA repair authorization lookup",
+            timeout=8,
+        )
         active = isinstance(payload, dict) and payload.get("owner_approval_active") is True
         return {"active": active, "mode": payload.get("authorization_mode", "normal"),
                 "allow_until": payload.get("allow_until") if active else None}
