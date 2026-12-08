@@ -248,6 +248,24 @@ def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnos
         )
 
 
+def previous_repair_feedback(fingerprint: str) -> str:
+    """Carry the last rejected repair's concrete failure into the next repair cycle."""
+    try:
+        with closing(sqlite3.connect(INCIDENT_DB, timeout=5)) as con:
+            row = con.execute(
+                "SELECT status, diagnosis_json FROM incidents WHERE fingerprint=?",
+                (fingerprint,),
+            ).fetchone()
+        if not row or row[0] != "repair_rejected_owner_review":
+            return ""
+        saved = json.loads(row[1] or "{}")
+        repair = saved.get("repair", {}) if isinstance(saved, dict) else {}
+        error = repair.get("error") if isinstance(repair, dict) else None
+        return redact(str(error or ""))[:5000]
+    except (sqlite3.Error, TypeError, ValueError):
+        LOG.exception("Could not load previous repair feedback | fingerprint=%s", fingerprint[:12])
+        return ""
+
 def post_assist_json(body: bytes, secret: str, purpose: str, timeout: int = 100) -> dict[str, Any]:
     """POST to the assistance gateway with bounded retries for transient transport failures."""
     headers = {
@@ -792,6 +810,10 @@ def process_incidents() -> None:
         )
         try:
             diagnosis = ask_nvidia(item, logs)
+            prior_feedback = previous_repair_feedback(fingerprint)
+            if prior_feedback:
+                diagnosis["repair_feedback"] = prior_feedback
+                LOG.warning("Retrying previously rejected repair with validation feedback | task=%s | feedback=%s", item["task_id"], prior_feedback[:1200])
             analysis = diagnosis.get("analysis", {})
             LOG.warning(
                 "NVIDIA diagnosis recorded | task=%s | model=%s | cycle=%s",
