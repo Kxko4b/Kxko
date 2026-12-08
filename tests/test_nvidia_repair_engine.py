@@ -6,6 +6,7 @@ from kxko_repair_engine import (
     RepairRejected,
     _changed_paths,
     _extract_diff,
+    _validate_patch_test_coverage,
     apply_nvidia_repair,
 )
 
@@ -102,6 +103,22 @@ class NvidiaRepairEngineTests(unittest.TestCase):
         self.assertTrue(_extract_diff(payload).startswith("diff --git "))
         with self.assertRaises(RepairRejected):
             _extract_diff({"text": "I recommend changing kxko.py"})
+
+    def test_requires_matching_regression_test_before_patch_application(self):
+        with self.assertRaisesRegex(RepairRejected, "Python source changes require"):
+            _validate_patch_test_coverage(["kxko.py"])
+        _validate_patch_test_coverage(["kxko.py", "tests/test_kxko.py"])
+
+    def test_requires_same_language_regression_test(self):
+        with self.assertRaisesRegex(RepairRejected, "TypeScript source changes require"):
+            _validate_patch_test_coverage([
+                "supabase/functions/kxko-agent-v2/index.ts",
+                "tests/test_agent.py",
+            ])
+        _validate_patch_test_coverage([
+            "supabase/functions/kxko-agent-v2/index.ts",
+            "tests/test_agent.ts",
+        ])
 
     def test_low_confidence_diagnosis_never_requests_patch(self):
         called = []
