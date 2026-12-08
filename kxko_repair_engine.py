@@ -420,6 +420,21 @@ def _extract_diff(payload: dict[str, Any]) -> str:
     return diff + "\n"
 
 
+def _validate_patch_test_coverage(paths: list[str]) -> None:
+    """Reject source patches without a same-language focused test before applying them."""
+    test_files = {
+        suffix: [p for p in paths if p.startswith("tests/") and p.endswith(suffix)
+                 and Path(p).name.startswith("test_")]
+        for suffix in (".py", ".ts", ".js")
+    }
+    source_files = [p for p in paths if not p.startswith("tests/")]
+    for suffix, label in ((".py", "Python"), (".ts", "TypeScript"), (".js", "JavaScript")):
+        if any(p.endswith(suffix) for p in source_files) and not test_files[suffix]:
+            raise RepairRejected(
+                f"{label} source changes require a focused {label} regression test in the same patch."
+            )
+
+
 def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     python_files = [p for p in paths if p.endswith(".py")]
     ts_files = [p for p in paths if p.endswith(".ts")]
@@ -516,19 +531,12 @@ def apply_nvidia_repair(
         or analysis.get("requires_owner_approval") is not False
     ):
         raise RepairRejected("Diagnosis does not meet the high-confidence, no-approval gate.")
-    patch_payload = request_patch(diagnosis)
-    diff = _extract_diff(patch_payload)
-    paths = _changed_paths(diff)
-
     safe_task = re.sub(r"[^a-zA-Z0-9-]", "-", task_id)[:32]
     temp_root = Path(tempfile.mkdtemp(prefix="kxko-nvidia-repair-"))
     repo = temp_root / "repo"
     try:
         # A separate clone avoids changing the live checkout or racing the
         # sync service's pull/restart loop while the repair is being tested.
-        # Keep the clone on main: the owner explicitly requested verified fixes
-        # be pushed directly, without opening a PR. The final push is ordinary
-        # fast-forward-only Git behaviour; concurrent updates cause rejection.
         remote_url = _run(["git", "remote", "get-url", "origin"], repo_root, 20).strip()
         if not remote_url:
             raise RepairRejected("The repository has no origin remote.")
@@ -538,13 +546,36 @@ def apply_nvidia_repair(
             300,
         )
 
-        check = subprocess.run(
-            ["git", "apply", "--check", "-"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
-        if check.returncode:
-            raise RepairRejected("NVIDIA patch failed git apply --check: " + check.stdout[-4000:])
+        # A malformed model diff or missing regression test is generation feedback,
+        # not a reason to abandon supervision. Retry a bounded number of times.
+        feedback = ""
+        diff = ""
+        paths: list[str] = []
+        for attempt in range(1, 4):
+            attempt_diagnosis = dict(diagnosis)
+            if feedback:
+                attempt_diagnosis["repair_feedback"] = feedback[:5000]
+                attempt_diagnosis["repair_attempt"] = attempt
+            try:
+                patch_payload = request_patch(attempt_diagnosis)
+                diff = _extract_diff(patch_payload)
+                paths = _changed_paths(diff)
+                _validate_patch_test_coverage(paths)
+                check = subprocess.run(
+                    ["git", "apply", "--check", "-"], cwd=repo, input=diff,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", timeout=30,
+                )
+                if check.returncode:
+                    raise RepairRejected("git apply --check rejected the generated diff: " + check.stdout[-3500:])
+                break
+            except Exception as error:
+                feedback = type(error).__name__ + ": " + str(error)
+                if attempt >= 3:
+                    raise RepairRejected(
+                        f"NVIDIA patch generation failed after {attempt} bounded attempts: {feedback}"
+                    ) from error
+
         applied = subprocess.run(
             ["git", "apply", "--"], cwd=repo, input=diff,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
