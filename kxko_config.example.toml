@@ -1,0 +1,76 @@
+# Kxko V3 configuration (example). Copy to kxko_config.toml and edit.
+# Secrets (API keys) do NOT belong here; keep them in environment variables.
+# NOTE: design template for KXKO_V3_TASK_RUNNER.md - not read by the code yet.
+# Model IDs below are placeholders: replace them with models you can use.
+
+[runner]
+enabled = false                 # true = owner tasks use the V3 task runner
+task_budget_seconds = 600       # wall-clock budget per task (10 min)
+max_fix_rounds = 2
+parallel_generations = 5        # parallel builder calls in the generate phase
+fail_fast = true                # no provider -> report immediately, no read-only loops
+
+# ---------------------------------------------------------------- models
+# Tiers are ordered lists; the first working entry is used, failures move on at once.
+[models.planner]                # reasoning / planning / final report
+providers = [
+  { name = "gateway", model = "REPLACE_WITH_STRONG_MODEL", timeout_seconds = 120 },
+  { name = "gateway", model = "REPLACE_WITH_BACKUP_MODEL", timeout_seconds = 120 },
+]
+
+[models.builder]                # long code generation (use high-RPD / strong coding models)
+providers = [
+  { name = "gateway", model = "REPLACE_WITH_CODING_MODEL", timeout_seconds = 240 },
+  { name = "gateway", model = "REPLACE_WITH_BACKUP_CODING_MODEL", timeout_seconds = 240 },
+]
+
+[models.verifier]               # reads screenshots / logs, judges the result
+providers = [
+  { name = "gateway", model = "REPLACE_WITH_VISION_MODEL", timeout_seconds = 120 },
+]
+
+[models.idle]                   # local model, only used when no task is queued
+providers = [
+  { name = "ollama", model = "qwen3:1.7b", timeout_seconds = 120 },
+]
+
+[gateway]
+url_env = "KXKO_AGENT_V2_URL"
+secret_env = "KXKO_AGENT_SECRET"
+allow_paid_models = false       # set true to let tiers use paid models
+
+# ---------------------------------------------------------------- idle mode
+[idle]
+enabled = true
+use_hosted_apis = false         # keep API quota for real tasks
+tasks = ["summarize_activity", "tidy_notes", "refresh_context"]
+yield_to_tasks = true           # unload local model as soon as a task arrives
+max_ram_percent = 80
+
+# ---------------------------------------------------------------- access
+# Edit this section to give Kxko more (or less) freedom on this computer.
+[access]
+run_as_admin = false            # elevation broker only; main agent stays normal user
+allow_shell = true
+shell_types = ["powershell", "cmd", "python"]
+shell_default_timeout_seconds = 120
+shell_auto_approve = ["git status", "git diff", "git log", "python -m pytest"]
+require_approval_for = ["delete", "purchase", "account_security", "admin", "external_upload"]
+
+allow_install_software = true   # via winget / pip / npm in the user account
+allow_browser = true
+allow_launch_apps = true
+allowed_paths = ["~", "C:/Users/%USERNAME%/Documents", "C:/Users/%USERNAME%/Desktop"]
+blocked_paths = ["C:/Windows", "C:/Program Files"]
+
+[roblox]
+use_existing_studio_session = true
+never_create_new_place = true
+visual_check = true             # screenshots in the verify phase
+max_script_chars = 200000
+
+[github]
+repo_root = "~/server/projects"
+open_pr_for_every_change = true # your standing preference
+push_allowed = true
+merge_allowed = false           # owner merges
