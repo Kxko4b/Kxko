@@ -248,6 +248,51 @@ def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnos
         )
 
 
+def post_assist_json(body: bytes, secret: str, purpose: str, timeout: int = 100) -> dict[str, Any]:
+    """POST to the assistance gateway with bounded retries for transient transport failures."""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "x-kxko-agent-key": secret,
+    }
+    retryable_http = {408, 425, 429, 500, 502, 503, 504}
+    for attempt in range(1, 4):
+        request = urllib.request.Request(
+            ASSIST_URL, data=body, headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = json.loads(response.read().decode("utf-8", errors="replace"))
+            if not isinstance(payload, dict):
+                raise RuntimeError(f"{purpose} endpoint returned a non-object response.")
+            return payload
+        except urllib.error.HTTPError as error:
+            detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
+            if error.code in retryable_http and attempt < 3:
+                delay = min(2 * attempt, 6)
+                LOG.warning(
+                    "%s transient HTTP %s; retrying bounded request | attempt=%s/3 | wait=%ss",
+                    purpose, error.code, attempt, delay,
+                )
+                time.sleep(delay)
+                continue
+            raise RuntimeError(f"{purpose} HTTP {error.code}: {detail}") from error
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
+            if attempt < 3:
+                delay = min(2 * attempt, 6)
+                LOG.warning(
+                    "%s transport failure; retrying bounded request | attempt=%s/3 | wait=%ss | error=%s",
+                    purpose, attempt, delay, redact(str(error))[:500],
+                )
+                time.sleep(delay)
+                continue
+            raise RuntimeError(
+                f"{purpose} transport failed after {attempt} attempts: "
+                + redact(type(error).__name__ + ": " + str(error))[:2000]
+            ) from error
+    raise RuntimeError(f"{purpose} request exhausted its bounded retry budget.")
+
+
 def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
     secret = load_agent_secret()
     if not secret:
@@ -276,21 +321,7 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
         "explicit_owner_request": True,
         "prompt": prompt,
     }).encode("utf-8")
-    request = urllib.request.Request(
-        ASSIST_URL, data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "x-kxko-agent-key": secret,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=100) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as error:
-        detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
-        raise RuntimeError(f"NVIDIA escalation HTTP {error.code}: {detail}") from error
+    payload = post_assist_json(body, secret, "NVIDIA escalation", timeout=100)
     if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
         raise RuntimeError("Escalation endpoint did not confirm an approved recovery provider.")
     raw = payload.get("text", "")
@@ -417,18 +448,7 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
         "explicit_owner_request": True,
         "prompt": prompt,
     }).encode("utf-8")
-    request = urllib.request.Request(
-        ASSIST_URL, data=body,
-        headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "x-kxko-agent-key": secret},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=100) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as error:
-        detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
-        raise RuntimeError(f"NVIDIA repair request HTTP {error.code}: {detail}") from error
+    payload = post_assist_json(body, secret, "NVIDIA repair request", timeout=100)
     if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
         raise RuntimeError("Repair endpoint did not confirm an approved recovery provider.")
     return payload
