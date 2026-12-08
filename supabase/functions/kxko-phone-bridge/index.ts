@@ -144,7 +144,8 @@ async function poll() {
   const permissions = await rest("GET", "kxko_permission_requests",
     "?select=id,action,decided_at,status&owner_id=eq." + OWNER_ID +
     "&status=eq.approved&expires_at=gt." + nowFilter +
-    "&order=decided_at.asc&limit=30");
+    // New approvals must not be starved behind old, still-unexpired rows.
+    "&order=decided_at.desc&limit=100");
 
   const auditRows = audits ?? [];
   const stillAuthorised = new Set<string>();
@@ -530,22 +531,32 @@ async function claimPermission(requestId: string) {
   if (!(await automaticAuthorizationStillActive(actionData))) {
     return { claimed: false, error: "automatic approval has expired or been revoked" };
   }
-  const audits = await rest("GET", "kxko_permission_audit",
-    "?select=id,to_status,created_at&owner_id=eq." + OWNER_ID + "&request_id=eq." + requestId +
-    "&actor=eq.kxko&order=created_at.desc&limit=20");
-  const history = audits ?? [];
-  if (history.some((a: any) => a.to_status === "completed")) return { claimed: false };
-  if (history.length) {
-    const latest = history[0];
-    const age = Date.now() - Date.parse(latest.created_at || "");
-    const retrySafe = ["read_file", "list_files", "list_external_files"].includes(actionData.action.type);
-    if (!retrySafe || age < 120_000) return { claimed: false };
+
+  // Claim through a database transaction that locks the permission row.
+  // Both the inline tool executor and the background poller can observe the
+  // same approval; only one is allowed to win the claim.
+  const result = await rest("POST", "rpc/kxko_claim_permission", "", {
+    p_owner_id: OWNER_ID,
+    p_request_id: requestId,
+  });
+  const claimed = result && typeof result === "object" && !Array.isArray(result)
+    ? result
+    : {};
+  console.log("[KXKO_BRIDGE] permission_claim", JSON.stringify({
+    request_id: requestId,
+    claimed: claimed.claimed === true,
+    reason: text(claimed.reason, 80),
+  }));
+  if (claimed.claimed !== true) return { claimed: false, reason: claimed.reason };
+  if (!claimed.action || typeof claimed.action !== "object" ||
+      claimed.action_hash !== actionData.hash) {
+    return { claimed: false, error: "atomic claim returned a mismatched action" };
   }
-  await rest("POST", "kxko_permission_audit", "", {
-    owner_id: OWNER_ID, request_id: requestId,
-    from_status: "approved", to_status: "claimed", actor: "kxko",
-  }, "return=minimal");
-  return { claimed: true, action: actionData.action, action_hash: actionData.hash };
+  return {
+    claimed: true,
+    action: claimed.action,
+    action_hash: claimed.action_hash,
+  };
 }
 
 Deno.serve(async (req) => {
