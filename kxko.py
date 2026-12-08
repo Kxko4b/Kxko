@@ -1227,7 +1227,7 @@ def apply_owner_abandonment(messages):
             with closing(sqlite3.connect(DB, timeout=5)) as runtime:
                 runtime.execute(
                     "UPDATE runtime_tasks SET status='abandoned', updated_at=? "
-                    "WHERE status IN ('active','running','paused') AND instr(lower(goal), lower(?)) > 0",
+                    "WHERE status NOT IN ('completed','failed','abandoned','cancelled') AND instr(lower(goal), lower(?)) > 0",
                     (time.time(), str(selected_label)),
                 )
                 runtime.commit()
@@ -1354,7 +1354,7 @@ def activate_replacement_owner_task(messages):
         referenced_project_ids = []
         reactivated_project_ids = []
         explicit_resume = bool(re.search(
-            r"\\b(?:resume|continue|restart|reopen|reactivate|pick up)\\b", folded_body
+            r"\b(?:resume|continue|restart|reopen|reactivate|pick up)\b", folded_body
         ))
         for project_id, name, description, status in known_projects:
             name_terms = [token for token in re.findall(r"[a-z0-9]{3,}", str(name or "").casefold())]
