@@ -1512,7 +1512,7 @@ class ReadOnlyProgressResumeTests(unittest.TestCase):
     def make_agent(self):
         return ContinuousToolAgent(
             transport=lambda messages, tools: {"role": "assistant", "content": "done"},
-            tool_specs=[tool("read_file"), tool("write_file")],
+            tools=[tool("read_file"), tool("write_file")],
             execute_tool=lambda name, arguments: {"success": True, "content": "source"},
             max_turns=2,
         )
