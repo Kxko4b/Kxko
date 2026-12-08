@@ -3580,7 +3580,7 @@ class AIProvider:
         if isinstance(local_user, dict):
             cached_source = local_user.get("previous_file_read")
             cached_source_path = (
-                str(cached_source.get("path", "")).replace("\\\\", "/").casefold()
+                str(cached_source.get("path", "")).replace("\\", "/").casefold()
                 if isinstance(cached_source, dict) else ""
             )
             preserve_rail_builder_source = (
@@ -5340,7 +5340,7 @@ def recover_rail_builder_file_action(action, enabled, context=None):
     previous_read = (context or {}).get("previous_file_read")
     has_cached_source = (
         isinstance(previous_read, dict)
-        and str(previous_read.get("path", "")).replace("\\\\", "/").casefold()
+        and str(previous_read.get("path", "")).replace("\\", "/").casefold()
         == target.casefold()
         and isinstance(previous_read.get("content"), str)
         and bool(previous_read.get("content"))
@@ -5348,7 +5348,7 @@ def recover_rail_builder_file_action(action, enabled, context=None):
     )
     raw_path = action.get("path")
     normalized_path = (
-        str(raw_path).replace("\\\\", "/").casefold()
+        str(raw_path).replace("\\", "/").casefold()
         if isinstance(raw_path, str) else ""
     )
     content = action.get("content")
@@ -5744,7 +5744,7 @@ def validate_action(action):
         # Providers sometimes return a UI label rather than the canonical
         # executable name. Normalize known aliases, but keep the allowlist closed.
         if isinstance(action.get("shell"), str):
-            shell_name = re.sub(r"\\s+", " ", action["shell"].strip().casefold())
+            shell_name = re.sub(r"\s+", " ", action["shell"].strip().casefold())
             shell_aliases = {
                 "powershell": "powershell",
                 "powershell.exe": "powershell",
