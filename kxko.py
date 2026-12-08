@@ -11833,15 +11833,28 @@ def autonomous_cycle(run_deadline=None):
             original_file_action = action.get("type") if isinstance(action, dict) else "invalid"
             action = rail_builder_file_recovery
             decision["action"] = action
-            decision["summary"] = (
-                "Use the exact owner-designated Rail Builder source. Read it first; "
-                "afterward provide a complete edit_file action using the cached source."
-            )
+            recovered_type = action.get("type") if isinstance(action, dict) else "invalid"
+            if recovered_type == "read_file":
+                decision["summary"] = (
+                    "Use the exact owner-designated Rail Builder source. Read it once, "
+                    "then use the returned content for a complete edit_file action."
+                )
+            elif recovered_type == "edit_file":
+                decision["summary"] = (
+                    "The known Rail Builder file already exists and its source is cached. "
+                    "Apply the supplied complete content with edit_file, not write_file."
+                )
+            else:
+                decision["summary"] = (
+                    "The proposed file action did not match the known Rail Builder target "
+                    "or was incomplete. No file mutation was performed; correct the action."
+                )
             print(
                 "RAIL BUILDER FILE RECOVERY: replaced",
                 original_file_action,
-                "with read_file",
-                action["path"],
+                "with",
+                recovered_type,
+                action.get("path", "<no path>") if isinstance(action, dict) else "<no path>",
             )
         try:
             for field in ("goal", "summary"):
