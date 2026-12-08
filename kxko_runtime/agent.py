@@ -311,6 +311,42 @@ class ContinuousToolAgent:
             ),
         }
 
+    @staticmethod
+    def _tool_result_guidance(name: str, result: Any) -> str | None:
+        """Give the next model turn concrete instructions derived from tool outcomes."""
+        failed = ContinuousToolAgent._is_failure(result)
+        detail = ""
+        if isinstance(result, Mapping):
+            detail = str(result.get("error") or result.get("message") or "")
+        elif isinstance(result, str):
+            detail = result[:1200]
+
+        if name == "read_file" and not failed:
+            return (
+                "The preceding read_file call succeeded. Use the returned file contents "
+                "directly in your next step; do not read the same path again. For an "
+                "existing file use edit_file with both path and complete updated content. "
+                "write_file is only for creating a genuinely new file."
+            )
+        if name == "write_file" and failed:
+            if "missing fields" in detail.casefold() or "malformed write_file" in detail.casefold():
+                return (
+                    "The write_file call did not execute because its required fields are "
+                    "incomplete. Supply BOTH path and content. If the target already exists, "
+                    "use edit_file instead; do not repeat the incomplete call."
+                )
+            if "already exists" in detail.casefold():
+                return (
+                    "The target already exists. Do not retry write_file; use edit_file with "
+                    "the exact path and complete updated content."
+                )
+        if name == "run_shell" and failed and "shell must be" in detail.casefold():
+            return (
+                "The shell name was rejected. Use exactly one supported canonical value: "
+                "powershell, cmd, or python. Do not send a UI label or add the word console."
+            )
+        return None
+
     def _register_call_signature(
         self, signature: str, *, mutating: bool,
     ) -> int:
@@ -371,7 +407,7 @@ class ContinuousToolAgent:
         self._recent_call_signatures = restored
 
     def _restore_read_only_observation_streak(self, messages: list[dict[str, Any]]) -> None:
-        """Restore the consecutive successful observation count after a task resume."""
+        """Restore consecutive successful observations after a task resume."""
         read_only_names = {
             "discover_capabilities", "observe_desktop", "share_desktop_screenshot",
             "desktop.foreground_application", "list_applications",
@@ -1889,6 +1925,7 @@ class ContinuousToolAgent:
                 and all(spec is not None and spec.parallel_safe for spec in specs)
             )
             approval_required = False
+            tool_guidance: list[str] = []
 
             if can_parallelise:
                 # Parallel batches are restricted to explicitly read-only tools.
@@ -1960,6 +1997,9 @@ class ContinuousToolAgent:
                         "name": call["name"],
                         "content": self._json_text(result, self.result_char_limit),
                     })
+                    guidance = self._tool_result_guidance(call["name"], result)
+                    if guidance:
+                        tool_guidance.append(call["name"] + ": " + guidance)
                 self._in_flight_calls.clear()
                 status = "approval_required" if approval_required else "active"
                 self._checkpoint(
@@ -2059,6 +2099,9 @@ class ContinuousToolAgent:
                         "name": executed_call["name"],
                         "content": self._json_text(result, self.result_char_limit),
                     })
+                    guidance = self._tool_result_guidance(executed_call["name"], result)
+                    if guidance:
+                        tool_guidance.append(executed_call["name"] + ": " + guidance)
                     self._in_flight_calls.clear()
                     if isinstance(result, Mapping) and (
                         result.get("approval_required") is True
@@ -2072,6 +2115,20 @@ class ContinuousToolAgent:
                         status="approval_required" if approval_encountered else "active",
                         reason="owner_approval_required" if approval_encountered else None,
                     )
+
+            if tool_guidance:
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "Deterministic tool-result guidance (use the matched results above; "
+                        "do not repeat the failed or successful call):\\n- "
+                        + "\\n- ".join(tool_guidance[-8:])
+                    ),
+                })
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="active",
+                )
 
             if approval_required:
                 return AgentResult(
