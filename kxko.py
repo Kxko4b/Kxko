@@ -1120,6 +1120,8 @@ def parse_owner_abandonment(body):
         if scope == "current" and trailing_scope:
             scope = trailing_scope.group(1)
             target = target[:trailing_scope.start()].strip()
+        if target in {"task", "project", "goal"} and scope == "current":
+            scope, target = target, ""
         if target in {"", "it", "this", "that", "current", "current task", "current project", "the task", "the project", "everything"}:
             target = ""
         return {"scope": scope, "target": target}
