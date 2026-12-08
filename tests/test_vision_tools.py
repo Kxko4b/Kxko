@@ -123,7 +123,7 @@ class VisionToolsTests(unittest.TestCase):
             "unclear_parts": [],
             "confidence": "high",
         }
-        with patch("vision_tools.urllib.request.urlopen", return_value=FakeResponse({"message": {"content": json.dumps(report)}})) as request:
+        with patch("vision_tools.urllib.request.urlopen", return_value=FakeResponse(report)) as request:
             result = vision_tools.inspect_owner_image(
                 image, chat_root, "http://localhost:11434"
             )
