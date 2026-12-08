@@ -1347,30 +1347,50 @@ def activate_replacement_owner_task(messages):
         if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
             return False
 
-        active_projects = con.execute(
-            "SELECT id, name, description FROM projects WHERE status='active'"
+        known_projects = con.execute(
+            "SELECT id, name, description, status FROM projects "
+            "WHERE status IN ('active','paused','abandoned')"
         ).fetchall()
-        retained_project_ids = []
-        for project_id, name, description in active_projects:
-            terms = [str(name or "").strip().casefold()]
-            terms.extend(
-                token for token in re.findall(r"[a-z0-9]{4,}", str(description or "").casefold())
-            )
-            if any(term and term in folded_body for term in terms):
-                retained_project_ids.append(project_id)
+        referenced_project_ids = []
+        reactivated_project_ids = []
+        explicit_resume = bool(re.search(
+            r"\\b(?:resume|continue|restart|reopen|reactivate|pick up)\\b", folded_body
+        ))
+        for project_id, name, description, status in known_projects:
+            name_terms = [token for token in re.findall(r"[a-z0-9]{3,}", str(name or "").casefold())]
+            name_match = bool(name_terms) and all(term in folded_body for term in name_terms)
+            if name_match:
+                referenced_project_ids.append(project_id)
+                if status == "abandoned" and explicit_resume:
+                    reactivated_project_ids.append(project_id)
 
         con.execute(
             "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
             (timestamp,),
         )
-        if retained_project_ids:
-            placeholders = ",".join("?" for _ in retained_project_ids)
+        if referenced_project_ids:
+            placeholders = ",".join("?" for _ in referenced_project_ids)
             con.execute(
                 f"UPDATE projects SET status='paused' WHERE status='active' AND id NOT IN ({placeholders})",
-                retained_project_ids,
+                referenced_project_ids,
+            )
+            con.execute(
+                f"UPDATE projects SET status='active' WHERE id IN ({placeholders}) AND status='paused'",
+                referenced_project_ids,
             )
         else:
             con.execute("UPDATE projects SET status='paused' WHERE status='active'")
+        if reactivated_project_ids:
+            placeholders = ",".join("?" for _ in reactivated_project_ids)
+            con.execute(
+                f"UPDATE projects SET status='active' WHERE id IN ({placeholders}) AND status='abandoned'",
+                reactivated_project_ids,
+            )
+            con.execute(
+                f"UPDATE project_tasks SET status='pending', result='Reactivated by explicit owner instruction', updated=? "
+                f"WHERE project_id IN ({placeholders}) AND status='abandoned'",
+                [timestamp, *reactivated_project_ids],
+            )
 
         con.execute(
             "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
