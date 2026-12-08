@@ -1436,9 +1436,16 @@ def direct_calculation_reply(message):
     """Answer simple one-operation arithmetic questions without depending on an AI provider."""
     if not isinstance(message, str):
         return None
-    match = re.search(
-        r"(?i)(?:what\s+is\s+)?(-?\d+(?:\.\d+)?)\s*([+\-×x*/÷])\s*(-?\d+(?:\.\d+)?)",
+    # Only answer a message that consists entirely of one simple arithmetic
+    # expression. An unanchored search used to match fragments inside algebra,
+    # worksheets and ordinary sentences (for example, the "2 - 5" in x^2 - 5x),
+    # then return that fragment's result instead of answering the actual question.
+    match = re.fullmatch(
+        r"\s*(?:(?:what\s+is|calculate|compute)\s+)?"
+        r"(-?\d+(?:\.\d+)?)\s*([+\-×x*/÷])\s*"
+        r"(-?\d+(?:\.\d+)?)\s*(?:=\s*\?)?\s*\??\s*",
         message.strip(),
+        flags=re.IGNORECASE,
     )
     if not match:
         return None
