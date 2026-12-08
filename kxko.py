@@ -1100,6 +1100,159 @@ def owner_message_attempts(message_id, increment=False):
     return count
 
 
+def parse_owner_abandonment(body):
+    """Parse an explicit owner request to abandon a task, goal, or project."""
+    text = re.sub(r"\s+", " ", str(body or "").strip().casefold())
+    if re.search(r"\b(?:do not|don't|never|should not|shouldn't)\s+(?:ever\s+)?(?:abandon|cancel|drop|discard|delete)\b", text):
+        return None
+    patterns = (
+        r"\b(?:abandon|cancel|drop|discard|delete)\s+(?:(?:the|this|that|my|current)\s+)?(?:(task|project|goal)\s+)?(?P<target>.*)$",
+        r"\b(?:stop|quit|discontinue)\s+(?:working\s+on\s+)?(?:(?:the|this|that|my|current)\s+)?(?:(task|project|goal)\s+)?(?P<target>.*)$",
+        r"\bgive\s+up\s+on\s+(?:(?:the|this|that|my|current)\s+)?(?:(task|project|goal)\s+)?(?P<target>.*)$",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        scope = str(match.group(1) or "current").strip()
+        target = re.sub(r"^[\s:,-]+|[\s.!?,;:]+$", "", str(match.group("target") or ""))
+        trailing_scope = re.search(r"\s+(task|project|goal)$", target)
+        if scope == "current" and trailing_scope:
+            scope = trailing_scope.group(1)
+            target = target[:trailing_scope.start()].strip()
+        if target in {"task", "project", "goal"} and scope == "current":
+            scope, target = target, ""
+        if target in {"", "it", "this", "that", "current", "current task", "current project", "the task", "the project", "everything"}:
+            target = ""
+        return {"scope": scope, "target": target}
+    return None
+
+
+def apply_owner_abandonment(messages):
+    """Apply explicit owner abandonment to persistent goals/projects and runtime checkpoints."""
+    if not messages:
+        return False
+    message_id, conversation_id, _, body = messages[-1]
+    command = parse_owner_abandonment(body)
+    if not command:
+        return False
+
+    scope = command["scope"]
+    target = command["target"]
+    timestamp = now()
+    selected_kind = None
+    selected_id = None
+    selected_label = None
+    ambiguous = False
+
+    with database_connection() as con:
+        goals = con.execute(
+            "SELECT id, description FROM goals WHERE status='active' ORDER BY id DESC"
+        ).fetchall()
+        projects = con.execute(
+            "SELECT id, name, description FROM projects WHERE status='active' ORDER BY id DESC"
+        ).fetchall()
+        project_tasks = con.execute(
+            "SELECT t.id, t.title, t.description, p.name FROM project_tasks t "
+            "JOIN projects p ON p.id=t.project_id WHERE t.status NOT IN ('completed','abandoned') "
+            "AND p.status='active' ORDER BY t.id DESC"
+        ).fetchall()
+
+        def matches(label, description=""):
+            candidate = " ".join((str(label or ""), str(description or ""))).casefold()
+            wanted = target.casefold()
+            if not wanted:
+                return False
+            if wanted in candidate:
+                return True
+            words = [word for word in re.findall(r"[a-z0-9]+", wanted) if len(word) > 2]
+            return bool(words) and all(word in candidate for word in words)
+
+        if scope == "project":
+            selected_projects = projects if target else projects[:1]
+            candidates = [("project", row[0], row[1]) for row in selected_projects if not target or matches(row[1], row[2])]
+        elif scope in {"task", "goal"}:
+            selected_goals = goals if target else goals[:1]
+            candidates = [("goal", row[0], row[1]) for row in selected_goals if not target or matches(row[1])]
+            candidates += [("project_task", row[0], row[1]) for row in project_tasks if target and matches(row[1], row[2] + " " + row[3])]
+        else:
+            candidates = [("goal", goals[0][0], goals[0][1])] if not target and goals else (
+                [("goal", row[0], row[1]) for row in goals if matches(row[1])] +
+                [("project", row[0], row[1]) for row in projects if matches(row[1], row[2])] +
+                [("project_task", row[0], row[1]) for row in project_tasks if matches(row[1], row[2] + " " + row[3])]
+            )
+
+        if len(candidates) == 1:
+            selected_kind, selected_id, selected_label = candidates[0]
+        elif len(candidates) > 1:
+            ambiguous = True
+        elif not target and scope in {"current", "task", "goal"} and goals:
+            selected_kind, selected_id, selected_label = "goal", goals[0][0], goals[0][1]
+
+        if selected_kind == "goal":
+            con.execute(
+                "UPDATE goals SET status='abandoned', updated=? WHERE id=? AND status='active'",
+                (timestamp, selected_id),
+            )
+        elif selected_kind == "project":
+            con.execute(
+                "UPDATE projects SET status='abandoned' WHERE id=? AND status='active'",
+                (selected_id,),
+            )
+            con.execute(
+                "UPDATE project_tasks SET status='abandoned', result='Abandoned by owner', updated=? "
+                "WHERE project_id=? AND status NOT IN ('completed','abandoned')",
+                (timestamp, selected_id),
+            )
+            con.execute(
+                "UPDATE goals SET status='abandoned', updated=? WHERE status='active' "
+                "AND lower(description) LIKE ?",
+                (timestamp, "%" + str(selected_label).casefold() + "%"),
+            )
+        elif selected_kind == "project_task":
+            con.execute(
+                "UPDATE project_tasks SET status='abandoned', result='Abandoned by owner', updated=? "
+                "WHERE id=? AND status NOT IN ('completed','abandoned')",
+                (timestamp, selected_id),
+            )
+        if selected_kind:
+            con.execute(
+                "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                (timestamp, "owner_abandoned_work", json.dumps({
+                    "kind": selected_kind, "id": selected_id, "label": selected_label,
+                    "message_id": str(message_id),
+                }, ensure_ascii=False)),
+            )
+
+    if selected_kind and DB.exists():
+        try:
+            with closing(sqlite3.connect(DB, timeout=5)) as runtime:
+                runtime.execute(
+                    "UPDATE runtime_tasks SET status='abandoned', updated_at=? "
+                    "WHERE status NOT IN ('completed','failed','abandoned','cancelled') AND instr(lower(goal), lower(?)) > 0",
+                    (time.time(), str(selected_label)),
+                )
+                runtime.commit()
+        except sqlite3.Error as error:
+            print("OWNER ABANDONMENT: persistent goal updated; runtime checkpoint update failed:", error)
+
+    if selected_kind:
+        reply = f"Abandoned {selected_kind.replace('_', ' ')}: {selected_label}. It will no longer be scheduled."
+    elif ambiguous:
+        reply = "I found more than one matching item, so I left everything unchanged. Please give me the exact task or project name."
+    else:
+        reply = "I couldn't identify an active task or project matching that request, so I left everything unchanged."
+    queue_phone_command(
+        "message",
+        {"id": str(uuid.uuid4()), "conversation_id": str(conversation_id),
+         "body": reply, "message_type": "message"},
+        event_id="message:answer:" + str(message_id),
+    )
+    mark_phone_messages_processed([message_id])
+    print("OWNER ABANDONMENT:", reply)
+    return True
+
+
 def owner_task_replaces_active_work(messages):
     """Only an actual new instruction replaces the current goal; corrections add context."""
     if not messages:
@@ -1116,11 +1269,8 @@ def owner_task_replaces_active_work(messages):
         r"\b(?:i want you to|i need you to|your task is to)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
-        r"\b(?:stop|pause|suspend)\s+(?:the\s+)?(?:github\s+sync(?:hronisation|ization)?|rail\s+builder(?:\s+recovery)?|plugin\s+repair|repository\s+recovery)\b.{0,240}\b(?:resume|continue|instead|game\s+development|highest[- ]priority)\b",
-        r"\bactive\s+task\s+is\s+roblox\b.{0,240}\bnot\b",
         # An explicit pause-and-prioritise instruction replaces the current task.
         r"\b(?:set|put)\s+(?:that|this|the|current|existing)\s+(?:project|task|work)\s+(?:on\s+pause|on\s+hold|aside)\b.{0,240}\b(?:first|before|then|instead|priorit)\w*\b",
-        r"\b(?:complete|finish|fix|resolve|repair|prioritise|prioritize)\s+(?:the|your|this)\s+(?:rail\s+builder|[a-z0-9_-]+)\s+(?:project|task|work)\b.{0,100}\b(?:first|before|instead|next)\b",
 
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
@@ -1172,23 +1322,13 @@ def recover_unactivated_replacement_task():
                 exists = con.execute(
                     "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
                 ).fetchone()
-                mode_row = con.execute(
-                    "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
-                ).fetchone()
-            # Older versions marked the owner's game switch as activated while
-            # preserving any Roblox goal, including the stale Rail Builder task.
-            # Replay that exact processed message once when the mode migration is absent.
-            game_mode_migration_needed = (
-                roblox_game_development_requested(candidate, [])
-                and (not mode_row or mode_row[0] != "game_development")
-            )
-            if not exists or game_mode_migration_needed:
+            if not exists:
                 return candidate
     return []
 
 
 def activate_replacement_owner_task(messages):
-    """Persist a new owner task while retaining an existing matching Roblox project."""
+    """Persist an owner instruction using live project data, never project-name special cases."""
     if not messages or not owner_message_requires_action(messages):
         return False
     message_id, _, _, body = messages[-1]
@@ -1197,117 +1337,74 @@ def activate_replacement_owner_task(messages):
 
     state_key = "replacement_owner_task:" + str(message_id)
     timestamp = now()
-    preserve_roblox = bool(re.search(r"\broblox\b", str(body or ""), re.IGNORECASE))
-    cleanup = "Skipped; preserving the live Roblox Studio session." if preserve_roblox else None
+    body_text = str(body or "").strip()
+    folded_body = body_text.casefold()
     with database_connection() as con:
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
-        already_activated = con.execute(
-            "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
-        ).fetchone()
-        current_game_mode = con.execute(
-            "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
-        ).fetchone()
-        game_mode_migration_needed = (
-            roblox_game_development_requested(messages, [])
-            and (not current_game_mode or current_game_mode[0] != "game_development")
-        )
-        if already_activated and not game_mode_migration_needed:
+        if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
             return False
 
-        if preserve_roblox and roblox_game_development_requested(messages, []):
-            # Game development explicitly replaces any previous Roblox plugin/repository
-            # recovery task. Keep the existing Studio session, not the stale task.
-            canonical_goal = "Roblox game development in existing Place1"
-            existing_game_goal = con.execute(
-                "SELECT id FROM goals WHERE status='active' "
-                "AND lower(description) LIKE '%roblox%' "
-                "AND (lower(description) LIKE '%game development%' "
-                "OR lower(description) LIKE '%roblox game%') "
-                "AND lower(description) NOT LIKE '%rail builder%' "
-                "AND lower(description) NOT LIKE '%localscript.rbxmx%' "
-                "AND lower(description) NOT LIKE '%plugin repair%' "
-                "AND lower(description) NOT LIKE '%github sync%' "
-                "ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+        known_projects = con.execute(
+            "SELECT id, name, description, status FROM projects "
+            "WHERE status IN ('active','paused','abandoned')"
+        ).fetchall()
+        referenced_project_ids = []
+        reactivated_project_ids = []
+        explicit_resume = bool(re.search(
+            r"\b(?:resume|continue|restart|reopen|reactivate|pick up)\b", folded_body
+        ))
+        for project_id, name, description, status in known_projects:
+            name_terms = [token for token in re.findall(r"[a-z0-9]{3,}", str(name or "").casefold())]
+            name_match = bool(name_terms) and all(term in folded_body for term in name_terms)
+            if name_match:
+                referenced_project_ids.append(project_id)
+                if status == "abandoned" and explicit_resume:
+                    reactivated_project_ids.append(project_id)
+
+        con.execute(
+            "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
+            (timestamp,),
+        )
+        if referenced_project_ids:
+            placeholders = ",".join("?" for _ in referenced_project_ids)
             con.execute(
-                "UPDATE goals SET status='superseded', updated=? WHERE status='active' "
-                "AND id != COALESCE(?, -1)",
-                (timestamp, existing_game_goal[0] if existing_game_goal else None)
+                f"UPDATE projects SET status='paused' WHERE status='active' AND id NOT IN ({placeholders})",
+                referenced_project_ids,
             )
             con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active' "
-                "AND lower(coalesce(name,'')) NOT LIKE '%roblox game%' "
-                "AND lower(coalesce(description,'')) NOT LIKE '%roblox game%'"
+                f"UPDATE projects SET status='active' WHERE id IN ({placeholders}) AND status='paused'",
+                referenced_project_ids,
             )
-            if existing_game_goal:
-                con.execute(
-                    "UPDATE goals SET description=?, updated=? WHERE id=?",
-                    (canonical_goal, timestamp, existing_game_goal[0])
-                )
-            else:
-                con.execute(
-                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                    (timestamp, timestamp, canonical_goal)
-                )
-            con.execute(
-                "INSERT INTO agent_state(key,value) VALUES ('roblox_task_mode','game_development') "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-            )
-        elif preserve_roblox:
-            # An actual Roblox plugin/integration request continues integration work,
-            # while superseding unrelated tasks.
-            existing_roblox_goal = con.execute(
-                "SELECT 1 FROM goals WHERE status='active' AND lower(description) LIKE '%roblox%' LIMIT 1"
-            ).fetchone()
-            con.execute(
-                "UPDATE goals SET status='superseded', updated=? "
-                "WHERE status='active' AND lower(description) NOT LIKE '%roblox%'",
-                (timestamp,)
-            )
-            con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active' "
-                "AND lower(coalesce(name,'')) NOT LIKE '%roblox%' "
-                "AND lower(coalesce(description,'')) NOT LIKE '%roblox%'"
-            )
-            if not existing_roblox_goal:
-                con.execute(
-                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                    (timestamp, timestamp, str(body).strip()[:2000])
-                )
         else:
-            # A genuinely unrelated replacement pauses the previous work.
-            # Clear the persistent Roblox mode as well, otherwise Roblox scope
-            # can keep suppressing workspace inventory after the owner switches tasks.
+            con.execute("UPDATE projects SET status='paused' WHERE status='active'")
+        if reactivated_project_ids:
+            placeholders = ",".join("?" for _ in reactivated_project_ids)
             con.execute(
-                "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
-                (timestamp,)
+                f"UPDATE projects SET status='active' WHERE id IN ({placeholders}) AND status='abandoned'",
+                reactivated_project_ids,
             )
             con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active'"
-            )
-            con.execute(
-                "DELETE FROM agent_state WHERE key='roblox_task_mode'"
-            )
-            con.execute(
-                "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                (timestamp, timestamp, str(body).strip()[:2000])
+                f"UPDATE project_tasks SET status='pending', result='Reactivated by explicit owner instruction', updated=? "
+                f"WHERE project_id IN ({placeholders}) AND status='abandoned'",
+                [timestamp, *reactivated_project_ids],
             )
 
         con.execute(
+            "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+            (timestamp, timestamp, body_text[:2000]),
+        )
+        con.execute("DELETE FROM agent_state WHERE key LIKE '%_task_mode'")
+        con.execute(
             "INSERT INTO agent_state(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (state_key, timestamp)
+            (state_key, timestamp),
         )
 
-    if not preserve_roblox:
-        cleanup = application_manager.close_owned_applications()
     print(
-        "OWNER TASK ACTIVATED:",
-        "continuing existing Roblox work and preserving Studio" if preserve_roblox
-        else "previous active work paused; replacement goal persisted",
-        "app cleanup:", cleanup,
+        "OWNER TASK ACTIVATED: latest owner instruction persisted; "
+        "unreferenced projects paused and explicitly referenced project state preserved."
     )
     return True
 
@@ -1413,24 +1510,6 @@ def owner_message_requires_action(messages):
         r"\b(?:continue|resume)\s+(?:to\s+)?(?:model|build|work)\b",
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
-
-def should_consolidate_website_projects(owner_task_messages, goals):
-    """Avoid unrelated website-project housekeeping while Roblox is the active task."""
-    active_roblox_goal = any(
-        isinstance(goal, (list, tuple))
-        and len(goal) >= 3
-        and goal[2] == "active"
-        and "roblox" in str(goal[1]).casefold()
-        for goal in (goals or [])
-    )
-    incoming_roblox_task = False
-    if owner_task_messages and owner_message_requires_action(owner_task_messages):
-        incoming_text = " ".join(
-            str(row[3]) for row in owner_task_messages if len(row) > 3
-        ).casefold()
-        incoming_roblox_task = "roblox" in incoming_text
-    return not (active_roblox_goal or incoming_roblox_task)
-
 
 def direct_calculation_reply(message):
     """Answer simple one-operation arithmetic questions without depending on an AI provider."""
@@ -1867,149 +1946,6 @@ def get_projects():
                 ],
             })
         return output
-
-
-def consolidate_website_projects():
-    """
-    Merge the two known overlapping website projects without deleting history.
-    Task rows keep their IDs, statuses, results, timestamps and completion data.
-    The old project row and its original plan are retained with status='merged'.
-    """
-    canonical_name = "Daily Activities Showcase Website"
-    legacy_name = "Website and Diary Project"
-
-    with database_connection() as con:
-        matches = con.execute(
-            "SELECT id, name, description, status FROM projects "
-            "WHERE LOWER(name) IN (?, ?)",
-            (canonical_name.casefold(), legacy_name.casefold())
-        ).fetchall()
-
-        canonical = [row for row in matches if row[1].casefold() == canonical_name.casefold()]
-        legacy = [row for row in matches if row[1].casefold() == legacy_name.casefold()]
-        if len(canonical) != 1 or len(legacy) != 1:
-            return False
-
-        canonical_id, _, canonical_description, canonical_status = canonical[0]
-        legacy_id, _, legacy_description, legacy_status = legacy[0]
-        if canonical_id == legacy_id or legacy_status == "merged":
-            return False
-        if canonical_status != "active":
-            print("PROJECT CONSOLIDATION SKIPPED: canonical website project is not active.")
-            return False
-
-        canonical_plan = con.execute(
-            "SELECT completion_criteria, blender_project_id FROM project_plans WHERE project_id=?",
-            (canonical_id,)
-        ).fetchone()
-        legacy_plan = con.execute(
-            "SELECT completion_criteria, blender_project_id FROM project_plans WHERE project_id=?",
-            (legacy_id,)
-        ).fetchone()
-
-        canonical_criteria = canonical_plan[0] if canonical_plan else ""
-        legacy_criteria = legacy_plan[0] if legacy_plan else ""
-        criteria_parts = []
-        for value in (canonical_criteria, legacy_criteria):
-            value = str(value or "").strip()
-            if value and value not in criteria_parts:
-                criteria_parts.append(value)
-        merged_criteria = " Also: ".join(criteria_parts)
-
-        retained_blender_id = (
-            (canonical_plan[1] if canonical_plan else None)
-            or (legacy_plan[1] if legacy_plan else None)
-        )
-        timestamp = now()
-        if canonical_plan:
-            con.execute(
-                "UPDATE project_plans SET completion_criteria=?, blender_project_id=?, updated=? "
-                "WHERE project_id=?",
-                (merged_criteria, retained_blender_id, timestamp, canonical_id)
-            )
-        elif legacy_plan:
-            con.execute(
-                "INSERT INTO project_plans(project_id, completion_criteria, blender_project_id, updated) "
-                "VALUES (?, ?, ?, ?)",
-                (canonical_id, merged_criteria, retained_blender_id, timestamp)
-            )
-
-        # Re-parent task records instead of recreating/deleting them. IDs and
-        # task progress fields remain intact; only project_id and display order change.
-        con.execute(
-            "UPDATE project_tasks SET project_id=? WHERE project_id=?",
-            (canonical_id, legacy_id)
-        )
-        tasks = con.execute(
-            "SELECT id, title, sequence FROM project_tasks WHERE project_id=?",
-            (canonical_id,)
-        ).fetchall()
-
-        preferred_order = [
-            "Research website design and development",
-            "Design website layout and user interface",
-            "Create basic website structure",
-            "Create Home Page",
-            "Create Diary Entries Page",
-            "Link Diary to Home Page",
-            "Develop diary section",
-            "Develop showcase section for daily activities",
-            "Test website",
-        ]
-        ordered_ids = []
-        used_ids = set()
-        for title in preferred_order:
-            for task_id, task_title, _sequence in tasks:
-                if task_title.strip().casefold() == title.casefold() and task_id not in used_ids:
-                    ordered_ids.append(task_id)
-                    used_ids.add(task_id)
-        for task_id, _title, _sequence in sorted(tasks, key=lambda row: (row[2], row[0])):
-            if task_id not in used_ids:
-                ordered_ids.append(task_id)
-                used_ids.add(task_id)
-        for sequence, task_id in enumerate(ordered_ids, start=1):
-            con.execute(
-                "UPDATE project_tasks SET sequence=? WHERE id=? AND project_id=?",
-                (sequence, task_id, canonical_id)
-            )
-
-        combined_description = (
-            (canonical_description or "").strip()
-            + " Includes the home page and diary-page requirements from the merged "
-            + "Website and Diary Project."
-        ).strip()
-        con.execute(
-            "UPDATE projects SET name=?, description=? WHERE id=?",
-            ("Daily Activities & Diary Website", combined_description, canonical_id)
-        )
-        con.execute(
-            "UPDATE projects SET status='merged' WHERE id=?",
-            (legacy_id,)
-        )
-        con.execute(
-            "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
-            (
-                timestamp,
-                "project_consolidation",
-                json.dumps({
-                    "canonical_project_id": canonical_id,
-                    "merged_project_id": legacy_id,
-                    "retained_task_ids": ordered_ids,
-                    "retained_task_count": len(ordered_ids),
-                    "legacy_description_retained": bool(legacy_description),
-                    "legacy_project_row_retained": True,
-                    "legacy_project_plan_retained": bool(legacy_plan),
-                }, ensure_ascii=False)
-            )
-        )
-
-    print(
-        "WEBSITE PROJECTS CONSOLIDATED:",
-        str(legacy_id), "->", str(canonical_id),
-        "| retained", len(ordered_ids), "task records and their progress."
-    )
-    return True
-
 
 
 def get_recent_failed_actions(limit=30):
@@ -10797,6 +10733,10 @@ def autonomous_cycle(run_deadline=None):
         sync_phone_outbox()
         return True
 
+    if phone_messages and apply_owner_abandonment(phone_messages):
+        sync_phone_outbox()
+        return True
+
     replacement_task = activate_replacement_owner_task(phone_messages)
     recovered_task = []
     if not phone_messages:
@@ -10834,13 +10774,8 @@ def autonomous_cycle(run_deadline=None):
     # supporting plugins, scripts, diagnostics and project files may be relevant.
     files = execute_action({"type": "list_files"}, budget=budget)
 
-    if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
-        consolidate_website_projects()
-    else:
-        print(
-            "WEBSITE CONSOLIDATION SKIPPED:",
-            "an active Roblox task takes priority; unrelated project housekeeping is paused."
-        )
+    # Project consolidation is never inferred from hardcoded project names.
+    # It must be an explicit owner request or a future data-driven maintenance action.
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.

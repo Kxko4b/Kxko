@@ -420,6 +420,21 @@ def _extract_diff(payload: dict[str, Any]) -> str:
     return diff + "\n"
 
 
+def _validate_patch_test_coverage(paths: list[str]) -> None:
+    """Reject source patches without a same-language focused test before applying them."""
+    test_files = {
+        suffix: [p for p in paths if p.startswith("tests/") and p.endswith(suffix)
+                 and Path(p).name.startswith("test_")]
+        for suffix in (".py", ".ts", ".js")
+    }
+    source_files = [p for p in paths if not p.startswith("tests/")]
+    for suffix, label in ((".py", "Python"), (".ts", "TypeScript"), (".js", "JavaScript")):
+        if any(p.endswith(suffix) for p in source_files) and not test_files[suffix]:
+            raise RepairRejected(
+                f"{label} source changes require a focused {label} regression test in the same patch."
+            )
+
+
 def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     python_files = [p for p in paths if p.endswith(".py")]
     ts_files = [p for p in paths if p.endswith(".ts")]
@@ -495,6 +510,54 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     return "syntax checks, focused regression tests, and additive Supabase migration policy checks passed"
 
 
+def _generate_apply_and_test_repair(
+    repo: Path, diagnosis: dict[str, Any], request_patch: Any, *, max_attempts: int = 3
+) -> tuple[str, list[str], str]:
+    """Retry the entire patch lifecycle, including isolated tests, from a clean base."""
+    base_commit = _run(["git", "rev-parse", "HEAD"], repo, 10).strip()
+    feedback = ""
+    for attempt in range(1, max_attempts + 1):
+        _run(["git", "reset", "--hard", base_commit], repo, 20)
+        _run(["git", "clean", "-fd"], repo, 20)
+        attempt_diagnosis = dict(diagnosis)
+        if feedback:
+            attempt_diagnosis["repair_feedback"] = feedback[:5000]
+            attempt_diagnosis["repair_attempt"] = attempt
+        try:
+            payload = request_patch(attempt_diagnosis)
+            diff = _extract_diff(payload)
+            paths = _changed_paths(diff)
+            _validate_patch_test_coverage(paths)
+            check = subprocess.run(
+                ["git", "apply", "--check", "-"], cwd=repo, input=diff,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if check.returncode:
+                raise RepairRejected("git apply --check rejected the generated diff: " + check.stdout[-3500:])
+            applied = subprocess.run(
+                ["git", "apply", "--"], cwd=repo, input=diff,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if applied.returncode:
+                raise RepairRejected("git apply rejected the generated diff: " + applied.stdout[-3500:])
+            status = _run(["git", "status", "--short", "--untracked-files=all"], repo, 20)
+            actual = sorted(line[3:] for line in status.splitlines() if len(line) > 3)
+            if actual != paths:
+                raise RepairRejected(f"Patch changed unexpected paths. Expected {paths}; got {actual}")
+            _run(["git", "diff", "--check"], repo, 30)
+            verification = _validate_and_test(repo, paths)
+            _run(["git", "diff", "--check"], repo, 30)
+            return diff, paths, verification
+        except Exception as error:
+            feedback = type(error).__name__ + ": " + str(error)
+            if attempt >= max_attempts:
+                raise RepairRejected(
+                    f"NVIDIA patch generation/verification failed after {attempt} bounded attempts: {feedback}"
+                ) from error
+    raise RepairRejected("NVIDIA repair exhausted its bounded retry budget.")
+
 def apply_nvidia_repair(
     repo_root: Path,
     task_id: str,
@@ -516,19 +579,12 @@ def apply_nvidia_repair(
         or analysis.get("requires_owner_approval") is not False
     ):
         raise RepairRejected("Diagnosis does not meet the high-confidence, no-approval gate.")
-    patch_payload = request_patch(diagnosis)
-    diff = _extract_diff(patch_payload)
-    paths = _changed_paths(diff)
-
     safe_task = re.sub(r"[^a-zA-Z0-9-]", "-", task_id)[:32]
     temp_root = Path(tempfile.mkdtemp(prefix="kxko-nvidia-repair-"))
     repo = temp_root / "repo"
     try:
         # A separate clone avoids changing the live checkout or racing the
         # sync service's pull/restart loop while the repair is being tested.
-        # Keep the clone on main: the owner explicitly requested verified fixes
-        # be pushed directly, without opening a PR. The final push is ordinary
-        # fast-forward-only Git behaviour; concurrent updates cause rejection.
         remote_url = _run(["git", "remote", "get-url", "origin"], repo_root, 20).strip()
         if not remote_url:
             raise RepairRejected("The repository has no origin remote.")
@@ -538,28 +594,10 @@ def apply_nvidia_repair(
             300,
         )
 
-        check = subprocess.run(
-            ["git", "apply", "--check", "-"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
+        diff, paths, verification = _generate_apply_and_test_repair(
+            repo, diagnosis, request_patch, max_attempts=3
         )
-        if check.returncode:
-            raise RepairRejected("NVIDIA patch failed git apply --check: " + check.stdout[-4000:])
-        applied = subprocess.run(
-            ["git", "apply", "--"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
-        if applied.returncode:
-            raise RepairRejected("NVIDIA patch failed to apply: " + applied.stdout[-4000:])
-
         _configure_git_identity(repo)
-        status = _run(["git", "status", "--short", "--untracked-files=all"], repo, 20)
-        actual = sorted(line[3:] for line in status.splitlines() if len(line) > 3)
-        if actual != paths:
-            raise RepairRejected(f"Patch changed unexpected paths. Expected {paths}; got {actual}")
-        _run(["git", "diff", "--check"], repo, 30)
-        verification = _validate_and_test(repo, paths)
         _run(["git", "diff", "--check"], repo, 30)
         _run(["git", "add", "--", *paths], repo, 30)
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
