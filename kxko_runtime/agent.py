@@ -2079,8 +2079,8 @@ class ContinuousToolAgent:
                     "role": "system",
                     "content": (
                         "Deterministic tool-result guidance (use the matched results above; "
-                        "do not repeat the failed or successful call):\\n- "
-                        + "\\n- ".join(tool_guidance[-8:])
+                        "do not repeat the failed or successful call):\n- "
+                        + "\n- ".join(tool_guidance[-8:])
                     ),
                 })
 
