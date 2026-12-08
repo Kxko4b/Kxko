@@ -251,10 +251,12 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertEqual(str(uuid.UUID(payload["conversation_id"])), payload["conversation_id"])
         self.assertEqual(str(uuid.UUID(payload["id"])), payload["id"])
         with kxko.database_connection() as con:
-            stored = json.loads(con.execute(
-                "SELECT payload FROM phone_outbox WHERE id='legacy-invalid-message'"
-            ).fetchone()[0])
-        self.assertEqual(stored["conversation_id"], payload["conversation_id"])
+            sent_at, stored_payload = con.execute(
+                "SELECT sent_at, payload FROM phone_outbox WHERE id='legacy-invalid-message'"
+            ).fetchone()
+        self.assertIsNotNone(sent_at)
+        # Successfully delivered payloads are cleared from persistent storage.
+        self.assertEqual(json.loads(stored_payload), {})
 
     def test_inbound_phone_messages_are_persisted_before_ack_and_deduplicated(self):
         self.phone.messages = [{
