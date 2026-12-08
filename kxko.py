@@ -5741,9 +5741,27 @@ def validate_action(action):
             )
 
     if kind == "run_shell":
-        # Models may use display casing such as PowerShell or CMD.
+        # Providers sometimes return a UI label rather than the canonical
+        # executable name. Normalize known aliases, but keep the allowlist closed.
         if isinstance(action.get("shell"), str):
-            action["shell"] = action["shell"].strip().casefold()
+            shell_name = re.sub(r"\\s+", " ", action["shell"].strip().casefold())
+            shell_aliases = {
+                "powershell": "powershell",
+                "powershell.exe": "powershell",
+                "powershell console": "powershell",
+                "windows powershell": "powershell",
+                "windows powershell console": "powershell",
+                "pwsh": "powershell",
+                "pwsh.exe": "powershell",
+                "cmd": "cmd",
+                "cmd.exe": "cmd",
+                "command prompt": "cmd",
+                "windows command prompt": "cmd",
+                "python": "python",
+                "python.exe": "python",
+                "python3": "python",
+            }
+            action["shell"] = shell_aliases.get(shell_name, shell_name)
         if action["shell"] not in {"powershell", "cmd", "python"}:
             raise ValueError("Shell must be powershell, cmd, or python.")
         if not 1 <= action["timeout_seconds"] <= 3600:
