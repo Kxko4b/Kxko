@@ -2079,10 +2079,14 @@ class ContinuousToolAgent:
                     "role": "system",
                     "content": (
                         "Deterministic tool-result guidance (use the matched results above; "
-                        "do not repeat the failed or successful call):\n- "
-                        + "\n- ".join(tool_guidance[-8:])
+                        "do not repeat the failed or successful call):\\n- "
+                        + "\\n- ".join(tool_guidance[-8:])
                     ),
                 })
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="active",
+                )
 
             if approval_required:
                 return AgentResult(
