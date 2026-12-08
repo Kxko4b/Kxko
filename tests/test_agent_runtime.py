@@ -1506,3 +1506,61 @@ class ContinuousAgentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadOnlyProgressResumeTests(unittest.TestCase):
+    def make_agent(self):
+        return ContinuousToolAgent(
+            transport=lambda messages, tools: {"role": "assistant", "content": "done"},
+            tool_specs=[tool("read_file"), tool("write_file")],
+            execute_tool=lambda name, arguments: {"success": True, "content": "source"},
+            max_turns=2,
+        )
+
+    def test_restores_consecutive_successful_reads_from_transcript(self):
+        agent = self.make_agent()
+        messages = []
+        for index in range(4):
+            call_id = f"read-{index}"
+            messages.extend([
+                {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": call_id,
+                        "function": {"name": "read_file", "arguments": json.dumps({"path": f"file-{index}.lua"})},
+                    }],
+                },
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True, "content": "source"})},
+            ])
+        agent._restore_read_only_observation_streak(messages)
+        self.assertEqual(agent._read_only_observation_streak, 4)
+
+    def test_mutation_resets_restored_observation_streak(self):
+        agent = self.make_agent()
+        messages = [
+            {"role": "assistant", "tool_calls": [
+                {"id": "r1", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "r1", "content": '{"success":true,"content":"a"}'},
+            {"role": "assistant", "tool_calls": [
+                {"id": "w1", "function": {"name": "write_file", "arguments": '{"path":"b","content":"x"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "w1", "content": '{"success":true}'},
+            {"role": "assistant", "tool_calls": [
+                {"id": "r2", "function": {"name": "read_file", "arguments": '{"path":"c"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "r2", "content": '{"success":true,"content":"c"}'},
+        ]
+        agent._restore_read_only_observation_streak(messages)
+        self.assertEqual(agent._read_only_observation_streak, 1)
+
+    def test_failed_reads_do_not_increment_observation_streak(self):
+        agent = self.make_agent()
+        messages = [
+            {"role": "assistant", "tool_calls": [
+                {"id": "r1", "function": {"name": "read_file", "arguments": '{"path":"missing"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "r1", "content": '{"success":false,"error":"not found"}'},
+        ]
+        agent._restore_read_only_observation_streak(messages)
+        self.assertEqual(agent._read_only_observation_streak, 0)
