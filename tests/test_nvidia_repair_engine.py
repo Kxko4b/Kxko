@@ -129,7 +129,7 @@ class NvidiaRepairEngineTests(unittest.TestCase):
             subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
             subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
-            (repo / "sample.py").write_text("VALUE = 1\\n", encoding="utf-8")
+            (repo / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
             subprocess.run(["git", "add", "sample.py"], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
 
@@ -144,13 +144,13 @@ class NvidiaRepairEngineTests(unittest.TestCase):
                     "    unittest.main()",
                 ]
                 patch = (
-                    "diff --git a/sample.py b/sample.py\\n"
-                    "--- a/sample.py\\n+++ b/sample.py\\n"
-                    "@@ -1 +1 @@\\n-VALUE = 1\\n+VALUE = 2\\n"
-                    "diff --git a/tests/test_sample.py b/tests/test_sample.py\\n"
-                    "new file mode 100644\\n--- /dev/null\\n+++ b/tests/test_sample.py\\n"
-                    "@@ -0,0 +1,7 @@\\n" +
-                    "".join("+" + line + "\\n" for line in test_source)
+                    "diff --git a/sample.py b/sample.py\n"
+                    "--- a/sample.py\n+++ b/sample.py\n"
+                    "@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
+                    "diff --git a/tests/test_sample.py b/tests/test_sample.py\n"
+                    "new file mode 100644\n--- /dev/null\n+++ b/tests/test_sample.py\n"
+                    "@@ -0,0 +1,7 @@\n" +
+                    "".join("+" + line + "\n" for line in test_source)
                 )
                 return {"text": json.dumps({"unified_diff": patch})}
 
@@ -166,6 +166,7 @@ class NvidiaRepairEngineTests(unittest.TestCase):
             self.assertIn("AssertionError", attempts[1]["repair_feedback"])
             self.assertEqual(paths, ["sample.py", "tests/test_sample.py"])
             self.assertIn("focused regression tests", verification)
+
     def test_low_confidence_diagnosis_never_requests_patch(self):
         called = []
         with self.assertRaises(RepairRejected):
