@@ -2987,6 +2987,7 @@ def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
     now_value = time.time() if current_time is None else float(current_time)
     return retry_after <= now_value
 
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -8405,7 +8406,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # was rewritten by a later recovery layer.
         if _v2_owner_review_retry_due(runtime_task, active_goal):
             # Keep the owner goal alive. Retry model decision-making after a short
-            # cooldown, but preserve no-progress history and every action approval gate.
+            # cooldown. The fresh session still uses the normal no-progress guard and
+            # every tool/action approval gate; this does not approve any operation.
             recovery_state = dict(saved) if isinstance(saved, dict) else {}
             recovery_state.pop("agent_session", None)
             recovery_state.pop("owner_review_hold_reported", None)
