@@ -48,6 +48,23 @@ class RecoverySupervisorTests(unittest.TestCase):
                 self.assertTrue(supervisor.task_is_abandoned("abandoned-task"))
                 self.assertFalse(supervisor.task_is_abandoned("unknown-task"))
 
+    def test_source_context_discovers_unlisted_repository_modules(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "custom_component.py"
+            source.write_text(
+                "def unique_signal_recovery_handler():\\n"
+                "    return 'unique_signal_recovery_handler'\\n",
+                encoding="utf-8",
+            )
+            with patch.object(supervisor, "ROOT", root):
+                context = supervisor.relevant_source_context({
+                    "goal": "repair unique_signal_recovery_handler",
+                    "reason": "source_discovery_test",
+                    "evidence": "unique_signal_recovery_handler failed",
+                })
+            self.assertIn("custom_component.py", context)
+            self.assertIn("unique_signal_recovery_handler", context)
     def test_watchdog_runs_one_recovery_cycle(self):
         with patch.object(supervisor, "process_incidents") as process:
             supervisor.run_supervisor_cycle_with_watchdog()
