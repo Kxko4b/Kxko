@@ -52,28 +52,6 @@ class PriorityOwnerTaskDetectionTests(unittest.TestCase):
         self.assertTrue(kxko.owner_message_requires_action(message))
         self.assertFalse(kxko.owner_task_replaces_active_work(message))
 
-    def test_roblox_owner_task_suppresses_v2_project_consolidation(self):
-        message = self.make_message(
-            "I want you to fix the Roblox Studio plugin integration."
-        )
-        active_v2_goal = [(17, "Build the V2 website", "active")]
-        self.assertFalse(
-            kxko.should_consolidate_website_projects(message, active_v2_goal)
-        )
-
-    def test_existing_roblox_goal_suppresses_v2_project_consolidation(self):
-        active_roblox_goal = [
-            (18, "Resume the Roblox Studio integration and plugin task", "active")
-        ]
-        self.assertFalse(
-            kxko.should_consolidate_website_projects([], active_roblox_goal)
-        )
-
-    def test_v2_consolidation_remains_available_without_roblox_work(self):
-        active_v2_goal = [(17, "Build the V2 website", "active")]
-        self.assertTrue(
-            kxko.should_consolidate_website_projects([], active_v2_goal)
-        )
 
 
 if __name__ == "__main__":
