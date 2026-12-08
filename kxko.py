@@ -10918,13 +10918,8 @@ def autonomous_cycle(run_deadline=None):
     # supporting plugins, scripts, diagnostics and project files may be relevant.
     files = execute_action({"type": "list_files"}, budget=budget)
 
-    if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
-        consolidate_website_projects()
-    else:
-        print(
-            "WEBSITE CONSOLIDATION SKIPPED:",
-            "an active Roblox task takes priority; unrelated project housekeeping is paused."
-        )
+    # Project consolidation is never inferred from hardcoded project names.
+    # It must be an explicit owner request or a future data-driven maintenance action.
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but must not compete with
     # the owner's currently active project.
