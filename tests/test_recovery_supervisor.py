@@ -66,6 +66,19 @@ class RecoverySupervisorTests(unittest.TestCase):
             self.assertIn("custom_component.py", context)
             self.assertIn("unique_signal_recovery_handler", context)
 
+    def test_previous_patch_rejection_is_carried_into_next_cycle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "incidents.sqlite3"
+            item = {"task_id": "task-retry", "reason": "repeated_identical_tool_failure"}
+            with patch.object(supervisor, "INCIDENT_DB", database):
+                supervisor.init_incidents()
+                supervisor.record_incident(
+                    item, "retry-fingerprint", "repair_rejected_owner_review",
+                    {"repair": {"error": "AssertionError: generated regression test failed"}},
+                )
+                feedback = supervisor.previous_repair_feedback("retry-fingerprint")
+            self.assertIn("AssertionError", feedback)
+            self.assertIn("regression test failed", feedback)
     def test_watchdog_runs_one_recovery_cycle(self):
         with patch.object(supervisor, "process_incidents") as process:
             supervisor.run_supervisor_cycle_with_watchdog()
