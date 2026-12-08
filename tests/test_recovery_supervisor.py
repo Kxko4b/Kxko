@@ -4,12 +4,35 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import kxko_recovery_supervisor as supervisor
 
 
 class RecoverySupervisorTests(unittest.TestCase):
+    def test_assist_transport_retries_transient_disconnect(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"ok": true}'
+        with patch.object(
+            supervisor.urllib.request, "urlopen",
+            side_effect=[ConnectionResetError("remote disconnected"), response],
+        ) as request, patch.object(supervisor.time, "sleep") as sleep:
+            payload = supervisor.post_assist_json(b"{}", "secret", "test request", timeout=1)
+        self.assertEqual(payload, {"ok": True})
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(2)
+
+    def test_assist_transport_stops_after_bounded_retries(self):
+        with patch.object(
+            supervisor.urllib.request, "urlopen",
+            side_effect=ConnectionResetError("remote disconnected"),
+        ) as request, patch.object(supervisor.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "failed after 3 attempts"):
+                supervisor.post_assist_json(b"{}", "secret", "test request", timeout=1)
+        self.assertEqual(request.call_count, 3)
+
     def test_watchdog_runs_one_recovery_cycle(self):
         with patch.object(supervisor, "process_incidents") as process:
             supervisor.run_supervisor_cycle_with_watchdog()
