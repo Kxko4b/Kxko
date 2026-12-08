@@ -1317,23 +1317,13 @@ def recover_unactivated_replacement_task():
                 exists = con.execute(
                     "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
                 ).fetchone()
-                mode_row = con.execute(
-                    "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
-                ).fetchone()
-            # Older versions marked the owner's game switch as activated while
-            # preserving any Roblox goal, including the stale Rail Builder task.
-            # Replay that exact processed message once when the mode migration is absent.
-            game_mode_migration_needed = (
-                roblox_game_development_requested(candidate, [])
-                and (not mode_row or mode_row[0] != "game_development")
-            )
-            if not exists or game_mode_migration_needed:
+            if not exists:
                 return candidate
     return []
 
 
 def activate_replacement_owner_task(messages):
-    """Persist a new owner task while retaining an existing matching Roblox project."""
+    """Persist an owner instruction using live project data, never project-name special cases."""
     if not messages or not owner_message_requires_action(messages):
         return False
     message_id, _, _, body = messages[-1]
@@ -1342,117 +1332,54 @@ def activate_replacement_owner_task(messages):
 
     state_key = "replacement_owner_task:" + str(message_id)
     timestamp = now()
-    preserve_roblox = bool(re.search(r"\broblox\b", str(body or ""), re.IGNORECASE))
-    cleanup = "Skipped; preserving the live Roblox Studio session." if preserve_roblox else None
+    body_text = str(body or "").strip()
+    folded_body = body_text.casefold()
     with database_connection() as con:
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
-        already_activated = con.execute(
-            "SELECT 1 FROM agent_state WHERE key=?", (state_key,)
-        ).fetchone()
-        current_game_mode = con.execute(
-            "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
-        ).fetchone()
-        game_mode_migration_needed = (
-            roblox_game_development_requested(messages, [])
-            and (not current_game_mode or current_game_mode[0] != "game_development")
-        )
-        if already_activated and not game_mode_migration_needed:
+        if con.execute("SELECT 1 FROM agent_state WHERE key=?", (state_key,)).fetchone():
             return False
 
-        if preserve_roblox and roblox_game_development_requested(messages, []):
-            # Game development explicitly replaces any previous Roblox plugin/repository
-            # recovery task. Keep the existing Studio session, not the stale task.
-            canonical_goal = "Roblox game development in existing Place1"
-            existing_game_goal = con.execute(
-                "SELECT id FROM goals WHERE status='active' "
-                "AND lower(description) LIKE '%roblox%' "
-                "AND (lower(description) LIKE '%game development%' "
-                "OR lower(description) LIKE '%roblox game%') "
-                "AND lower(description) NOT LIKE '%rail builder%' "
-                "AND lower(description) NOT LIKE '%localscript.rbxmx%' "
-                "AND lower(description) NOT LIKE '%plugin repair%' "
-                "AND lower(description) NOT LIKE '%github sync%' "
-                "ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            con.execute(
-                "UPDATE goals SET status='superseded', updated=? WHERE status='active' "
-                "AND id != COALESCE(?, -1)",
-                (timestamp, existing_game_goal[0] if existing_game_goal else None)
+        active_projects = con.execute(
+            "SELECT id, name, description FROM projects WHERE status='active'"
+        ).fetchall()
+        retained_project_ids = []
+        for project_id, name, description in active_projects:
+            terms = [str(name or "").strip().casefold()]
+            terms.extend(
+                token for token in re.findall(r"[a-z0-9]{4,}", str(description or "").casefold())
             )
-            con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active' "
-                "AND lower(coalesce(name,'')) NOT LIKE '%roblox game%' "
-                "AND lower(coalesce(description,'')) NOT LIKE '%roblox game%'"
-            )
-            if existing_game_goal:
-                con.execute(
-                    "UPDATE goals SET description=?, updated=? WHERE id=?",
-                    (canonical_goal, timestamp, existing_game_goal[0])
-                )
-            else:
-                con.execute(
-                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                    (timestamp, timestamp, canonical_goal)
-                )
-            con.execute(
-                "INSERT INTO agent_state(key,value) VALUES ('roblox_task_mode','game_development') "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-            )
-        elif preserve_roblox:
-            # An actual Roblox plugin/integration request continues integration work,
-            # while superseding unrelated tasks.
-            existing_roblox_goal = con.execute(
-                "SELECT 1 FROM goals WHERE status='active' AND lower(description) LIKE '%roblox%' LIMIT 1"
-            ).fetchone()
-            con.execute(
-                "UPDATE goals SET status='superseded', updated=? "
-                "WHERE status='active' AND lower(description) NOT LIKE '%roblox%'",
-                (timestamp,)
-            )
-            con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active' "
-                "AND lower(coalesce(name,'')) NOT LIKE '%roblox%' "
-                "AND lower(coalesce(description,'')) NOT LIKE '%roblox%'"
-            )
-            if not existing_roblox_goal:
-                con.execute(
-                    "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                    (timestamp, timestamp, str(body).strip()[:2000])
-                )
-        else:
-            # A genuinely unrelated replacement pauses the previous work.
-            # Clear the persistent Roblox mode as well, otherwise Roblox scope
-            # can keep suppressing workspace inventory after the owner switches tasks.
-            con.execute(
-                "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
-                (timestamp,)
-            )
-            con.execute(
-                "UPDATE projects SET status='paused' WHERE status='active'"
-            )
-            con.execute(
-                "DELETE FROM agent_state WHERE key='roblox_task_mode'"
-            )
-            con.execute(
-                "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                (timestamp, timestamp, str(body).strip()[:2000])
-            )
+            if any(term and term in folded_body for term in terms):
+                retained_project_ids.append(project_id)
 
+        con.execute(
+            "UPDATE goals SET status='superseded', updated=? WHERE status='active'",
+            (timestamp,),
+        )
+        if retained_project_ids:
+            placeholders = ",".join("?" for _ in retained_project_ids)
+            con.execute(
+                f"UPDATE projects SET status='paused' WHERE status='active' AND id NOT IN ({placeholders})",
+                retained_project_ids,
+            )
+        else:
+            con.execute("UPDATE projects SET status='paused' WHERE status='active'")
+
+        con.execute(
+            "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
+            (timestamp, timestamp, body_text[:2000]),
+        )
+        con.execute("DELETE FROM agent_state WHERE key='roblox_task_mode'")
         con.execute(
             "INSERT INTO agent_state(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (state_key, timestamp)
+            (state_key, timestamp),
         )
 
-    if not preserve_roblox:
-        cleanup = application_manager.close_owned_applications()
     print(
-        "OWNER TASK ACTIVATED:",
-        "continuing existing Roblox work and preserving Studio" if preserve_roblox
-        else "previous active work paused; replacement goal persisted",
-        "app cleanup:", cleanup,
+        "OWNER TASK ACTIVATED: latest owner instruction persisted; "
+        "unreferenced projects paused and explicitly referenced project state preserved."
     )
     return True
 
