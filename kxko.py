@@ -1103,6 +1103,8 @@ def owner_message_attempts(message_id, increment=False):
 def parse_owner_abandonment(body):
     """Parse an explicit owner request to abandon a task, goal, or project."""
     text = re.sub(r"\\s+", " ", str(body or "").strip().casefold())
+    if re.search(r"\\b(?:do not|don't|never|should not|shouldn't)\\s+(?:ever\\s+)?(?:abandon|cancel|drop|discard|delete)\\b", text):
+        return None
     patterns = (
         r"\\b(?:abandon|cancel|drop|discard|delete)\\s+(?:(?:the|this|that|my|current)\\s+)?(?:(task|project|goal)\\s+)?(?P<target>.*)$",
         r"\\b(?:stop|quit|discontinue)\\s+(?:working\\s+on\\s+)?(?:(?:the|this|that|my|current)\\s+)?(?:(task|project|goal)\\s+)?(?P<target>.*)$",
