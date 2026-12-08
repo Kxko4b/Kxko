@@ -284,7 +284,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                         "type": "function",
                         "function": {
                             "name": "roblox_studio",
-                            "arguments": "{\\"operation\\":\\"status\\",\\"arguments\\":{}}",
+                            "arguments": "{\"operation\":\"status\",\"arguments\":{}}",
                         },
                     },
                     {
@@ -292,12 +292,12 @@ class ToolGatewayClientTests(unittest.TestCase):
                         "type": "function",
                         "function": {
                             "name": "roblox_studio",
-                            "arguments": "{\\"operation\\":\\"edit\\",",
+                            "arguments": "{\"operation\":\"edit\",",
                         },
                     },
                 ],
             },
-            {"role": "tool", "tool_call_id": "call_valid", "content": "{\\"ok\\":true}"},
+            {"role": "tool", "tool_call_id": "call_valid", "content": "{\"ok\":true}"},
             {"role": "tool", "tool_call_id": "call_broken", "content": "bad result"},
         ]
         response = {"model": "qwen3:1.7b", "message": {"role": "assistant", "content": "Continue."}}
