@@ -247,10 +247,10 @@ class FailureHandlingTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.database()
                 ai.generate_json.side_effect = responses
-                self.assertFalse(kxko.autonomous_cycle())
+                # The cycle's stop result is terminal after the failed write;
+                # a subsequent cycle must also refuse to replay that action.
+                self.assertTrue(kxko.autonomous_cycle())
                 failed_actions = kxko.get_recent_failed_actions()
-                # A second cycle must stop on the persisted identical failure
-                # instead of re-executing the same write.
                 self.assertTrue(kxko.autonomous_cycle())
 
             self.assertEqual(len(attempted_writes), 1)
