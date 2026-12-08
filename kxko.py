@@ -1180,8 +1180,6 @@ def apply_owner_abandonment(messages):
                 [("project_task", row[0], row[1]) for row in project_tasks if matches(row[1], row[2] + " " + row[3])]
             )
 
-        if not target and scope == "project":
-            candidates = [("project", row[0], row[1]) for row in projects]
         if len(candidates) == 1:
             selected_kind, selected_id, selected_label = candidates[0]
         elif len(candidates) > 1:
