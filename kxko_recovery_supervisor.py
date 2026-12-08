@@ -556,6 +556,23 @@ def classify_tool_incident_reason(event: dict[str, Any]) -> str:
     return raw_reason or "tool_failure"
 
 
+def task_is_abandoned(task_id: str) -> bool:
+    """Prevent abandoned runtime work from being re-escalated or resumed by supervision."""
+    if not task_id or not RUNTIME_DB.exists():
+        return False
+    try:
+        uri = RUNTIME_DB.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as con:
+            row = con.execute(
+                "SELECT status FROM runtime_tasks WHERE task_id=?",
+                (str(task_id),),
+            ).fetchone()
+        return bool(row and str(row[0]).casefold() in {"abandoned", "cancelled"})
+    except sqlite3.Error:
+        LOG.exception("Could not check abandoned task state | task=%s", task_id)
+        return False
+
+
 def read_tool_incidents() -> list[dict[str, Any]]:
     """Read recent failed-tool notifications emitted by the primary agent."""
     path = STATE_DIR / "nvidia_incident_queue.jsonl"
@@ -722,7 +739,10 @@ def process_incidents() -> None:
     paused = read_paused_tasks()
     tool_events = read_tool_incidents()
     approval_mode = get_owner_approval_mode()
-    incidents = paused + tool_events
+    incidents = [
+        item for item in (paused + tool_events)
+        if not task_is_abandoned(str(item.get("task_id") or ""))
+    ]
     if not incidents:
         LOG.info(
             "No paused runtime incidents or failed-tool notifications require NVIDIA diagnosis | "
