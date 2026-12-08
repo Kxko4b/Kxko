@@ -1174,7 +1174,7 @@ def apply_owner_abandonment(messages):
             candidates = [("goal", row[0], row[1]) for row in selected_goals if not target or matches(row[1])]
             candidates += [("project_task", row[0], row[1]) for row in project_tasks if target and matches(row[1], row[2] + " " + row[3])]
         else:
-            candidates = [("goal", row[0], row[1]) for row in goals] if not target else (
+            candidates = [("goal", goals[0][0], goals[0][1])] if not target and goals else (
                 [("goal", row[0], row[1]) for row in goals if matches(row[1])] +
                 [("project", row[0], row[1]) for row in projects if matches(row[1], row[2])] +
                 [("project_task", row[0], row[1]) for row in project_tasks if matches(row[1], row[2] + " " + row[3])]
