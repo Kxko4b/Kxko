@@ -11521,6 +11521,16 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
+    # This legacy action fallback runs in autonomous_cycle, not inside the
+    # V2 session helper where the similarly named flag is also calculated.
+    # Define it here explicitly so ordinary cycles never reference an
+    # unbound local when no Rail Builder feature task is active.
+    rail_builder_feature_work = (
+        rail_builder_feature_development_goal(
+            [active_goal] if isinstance(active_goal, (list, tuple)) else []
+        )
+        and not rail_builder_plugin_visibility_issue(owner_task_messages)
+    )
     project_task_focus = next(
         (
             item for item in unfinished_focus
