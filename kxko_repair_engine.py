@@ -538,15 +538,21 @@ def apply_nvidia_repair(
             300,
         )
 
+        # LLM-generated unified diffs often contain stale hunk line counts or
+        # trailing whitespace. Recount hunks and fix whitespace on added lines
+        # during BOTH validation and application. The strict path allowlist,
+        # isolated worktree, post-apply diff --check, tests and fast-forward push
+        # remain mandatory, so this only repairs formatting defects in the diff.
+        apply_options = ["git", "apply", "--recount", "--whitespace=fix"]
         check = subprocess.run(
-            ["git", "apply", "--check", "-"], cwd=repo, input=diff,
+            [*apply_options, "--check", "-"], cwd=repo, input=diff,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", timeout=30,
         )
         if check.returncode:
             raise RepairRejected("NVIDIA patch failed git apply --check: " + check.stdout[-4000:])
         applied = subprocess.run(
-            ["git", "apply", "--"], cwd=repo, input=diff,
+            [*apply_options, "--"], cwd=repo, input=diff,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", timeout=30,
         )
