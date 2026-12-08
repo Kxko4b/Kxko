@@ -53,8 +53,8 @@ class RecoverySupervisorTests(unittest.TestCase):
             root = Path(temp)
             source = root / "custom_component.py"
             source.write_text(
-                "def unique_signal_recovery_handler():\\n"
-                "    return 'unique_signal_recovery_handler'\\n",
+                "def unique_signal_recovery_handler():\n"
+                "    return 'unique_signal_recovery_handler'\n",
                 encoding="utf-8",
             )
             with patch.object(supervisor, "ROOT", root):
@@ -65,6 +65,7 @@ class RecoverySupervisorTests(unittest.TestCase):
                 })
             self.assertIn("custom_component.py", context)
             self.assertIn("unique_signal_recovery_handler", context)
+
     def test_watchdog_runs_one_recovery_cycle(self):
         with patch.object(supervisor, "process_incidents") as process:
             supervisor.run_supervisor_cycle_with_watchdog()
