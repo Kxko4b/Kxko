@@ -5317,19 +5317,32 @@ def recover_rail_builder_file_action(action, enabled, context=None):
 
     target = "roblox_studio/KxkoRailBuilder.plugin.lua"
     previous_read = (context or {}).get("previous_file_read")
-    if (
+    has_cached_source = (
         isinstance(previous_read, dict)
         and str(previous_read.get("path", "")).replace("\\", "/").casefold()
         == target.casefold()
         and isinstance(previous_read.get("content"), str)
-        and previous_read.get("content")
+        and bool(previous_read.get("content"))
+    )
+
+    # A complete edit is allowed only after the exact source has been read.
+    if (
+        kind == "edit_file"
+        and set(action) == {"type", "path", "content"}
+        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+        and isinstance(action.get("content"), str)
+        and has_cached_source
     ):
-        # The source is already in the prompt. Do not reread it or invent edit
-        # content; let the next model response provide a complete edit_file.
         return None
 
-    # write_file is never appropriate for this known existing source. Likewise,
-    # malformed reads and generic listing requests add no value to this task.
+    # Let an exact, well-formed read proceed normally. Every other file action
+    # (including directory listings and write_file) becomes this safe read.
+    if (
+        kind == "read_file"
+        and set(action) == {"type", "path"}
+        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+    ):
+        return None
     return {"type": "read_file", "path": target}
 
 
@@ -11757,6 +11770,27 @@ def autonomous_cycle(run_deadline=None):
         )
         if isinstance(decision, dict):
             decision["action"] = action
+
+        # Keep Rail Builder feature work on its single known source file. Do this
+        # before schema validation/execution so valid-but-irrelevant directory
+        # listings and write_file requests cannot enter the tool loop.
+        rail_builder_file_recovery = recover_rail_builder_file_action(
+            action, rail_builder_feature_work, context
+        )
+        if rail_builder_file_recovery is not None:
+            original_file_action = action.get("type") if isinstance(action, dict) else "invalid"
+            action = rail_builder_file_recovery
+            decision["action"] = action
+            decision["summary"] = (
+                "Use the exact owner-designated Rail Builder source. Read it first; "
+                "afterward provide a complete edit_file action using the cached source."
+            )
+            print(
+                "RAIL BUILDER FILE RECOVERY: replaced",
+                original_file_action,
+                "with read_file",
+                action["path"],
+            )
         try:
             for field in ("goal", "summary"):
                 if not isinstance(decision.get(field), str) or not decision[field].strip():
@@ -11780,29 +11814,13 @@ def autonomous_cycle(run_deadline=None):
                     "Roblox Studio arguments",
                 ))
             )
-            rail_builder_file_recovery = recover_rail_builder_file_action(
-                action, rail_builder_feature_work, context
-            )
-            recovery_action = rail_builder_file_recovery or (
+            recovery_action = (
                 recover_invalid_roblox_game_action(
                     action, owner_task_messages, goals, context
                 )
                 if recoverable_roblox_schema_error else None
             )
-            if rail_builder_file_recovery is not None:
-                action = rail_builder_file_recovery
-                decision["action"] = recovery_action
-                decision["summary"] = (
-                    "Recovered an incomplete or irrelevant file action by reading the "
-                    "exact owner-designated Rail Builder source. No file was modified."
-                )
-                print(
-                    "RAIL BUILDER FILE RECOVERY: replaced",
-                    str(action.get("type", "invalid")),
-                    "with read_file",
-                    recovery_action["path"],
-                )
-            elif recovery_action is not None:
+            if recovery_action is not None:
                 action = recovery_action
                 recovered_malformed_roblox_action = True
                 decision["action"] = recovery_action
