@@ -212,10 +212,6 @@ class RecoverySupervisorTests(unittest.TestCase):
         self.assertIn("[REDACTED]", result)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_tool_incident_preserves_exact_error_and_message(self):
         with tempfile.TemporaryDirectory() as temp:
             queue = Path(temp) / "nvidia_incident_queue.jsonl"
@@ -230,7 +226,7 @@ if __name__ == "__main__":
                 "message": "Read file failed",
                 "created_at": 1234,
             }
-            queue.write_text(json.dumps(event) + "\\n", encoding="utf-8")
+            queue.write_text(json.dumps(event) + "\n", encoding="utf-8")
             with patch.object(supervisor, "STATE_DIR", Path(temp)):
                 incidents = supervisor.read_tool_incidents()
 
@@ -252,3 +248,7 @@ if __name__ == "__main__":
             "error": "File does not exist.",
         }
         self.assertEqual(supervisor.classify_tool_incident_reason(event), "tool_failure")
+
+
+if __name__ == "__main__":
+    unittest.main()
