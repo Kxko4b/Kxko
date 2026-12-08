@@ -72,7 +72,7 @@ class PhoneCommunicationTests(unittest.TestCase):
             "action_hash": kxko.action_failure_signature(action),
         }
         request = {"id": "local-browser-approval-1", "status": "approved"}
-        budget = SimpleNamespace(begin_selected_action=lambda: None)
+        budget = SimpleNamespace(begin_selected_action=lambda: None, check_time=lambda: 30)
 
         with patch.object(kxko.webbrowser, "open", return_value=True) as open_browser:
             result = kxko.run_approved_phone_action([request], budget)
@@ -251,10 +251,12 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertEqual(str(uuid.UUID(payload["conversation_id"])), payload["conversation_id"])
         self.assertEqual(str(uuid.UUID(payload["id"])), payload["id"])
         with kxko.database_connection() as con:
-            stored = json.loads(con.execute(
-                "SELECT payload FROM phone_outbox WHERE id='legacy-invalid-message'"
-            ).fetchone()[0])
-        self.assertEqual(stored["conversation_id"], payload["conversation_id"])
+            sent_at, stored_payload = con.execute(
+                "SELECT sent_at, payload FROM phone_outbox WHERE id='legacy-invalid-message'"
+            ).fetchone()
+        self.assertIsNotNone(sent_at)
+        # Successfully delivered payloads are cleared from persistent storage.
+        self.assertEqual(json.loads(stored_payload), {})
 
     def test_inbound_phone_messages_are_persisted_before_ack_and_deduplicated(self):
         self.phone.messages = [{
@@ -285,15 +287,15 @@ class PhoneCommunicationTests(unittest.TestCase):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
         body = (
-            "Please solve the equation in my photo.\\n\\n"
-            "[Attached image: worksheet.jpg]\\n"
-            "Visual summary: A maths worksheet with a quadratic equation.\\n"
-            "Visible text and equations:\\nSolve x^2 - 5x + 6 = 0\\n"
-            "Likely tasks: Solve the quadratic equation\\nVision confidence: high"
+            "Please solve the equation in my photo.\n\n"
+            "[Attached image: worksheet.jpg]\n"
+            "Visual summary: A maths worksheet with a quadratic equation.\n"
+            "Visible text and equations:\nSolve x^2 - 5x + 6 = 0\n"
+            "Likely tasks: Solve the quadratic equation\nVision confidence: high"
         )
-        with patch.object(kxko, "get_goals", return_value=[]), \\
-             patch.object(kxko, "get_projects", return_value=[]), \\
-             patch.object(kxko, "get_memory", return_value=[]), \\
+        with patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "get_memory", return_value=[]), \
              patch.object(kxko.AI, "generate_json", return_value={
                  "goal": "Explain the worksheet",
                  "summary": "Read the attached equation",
@@ -332,7 +334,7 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertEqual(payload["body"], "Yes, I can help with that.")
         self.assertEqual(payload["message_type"], "message")
 
-    def test_owner_message_retries_then_sends_honest_failure_reply(self):
+    def test_owner_message_stays_pending_when_model_is_unavailable(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
         self.phone.messages = [{
@@ -354,7 +356,9 @@ class PhoneCommunicationTests(unittest.TestCase):
             self.assertEqual(len(kxko.pending_phone_messages()), 1)
             kxko.answer_owner_messages(kxko.pending_phone_messages())
 
-        self.assertEqual(kxko.pending_phone_messages(), [])
+        # Do not silently mark the owner's message processed or send a canned
+        # reply when every model route is unavailable; retry it on a later cycle.
+        self.assertEqual(len(kxko.pending_phone_messages()), 1)
         with kxko.database_connection() as con:
             row = con.execute(
                 "SELECT payload FROM phone_outbox WHERE id=?",
@@ -365,7 +369,7 @@ class PhoneCommunicationTests(unittest.TestCase):
                 ("msg_attempts:" + message_id,)
             ).fetchone()
         self.assertEqual(int(attempts[0]), 3)
-        self.assertIn("could not form an answer", json.loads(row[0])["body"].lower())
+        self.assertIsNone(row)
 
     def test_outside_workspace_access_requires_exact_one_time_path_approval(self):
         workspace = Path(self.temp.name) / "workspace"
@@ -408,7 +412,7 @@ class PhoneCommunicationTests(unittest.TestCase):
         target.write_text("keep", encoding="utf-8")
         action = {"type": "write_file", "path": str(target), "content": "replace"}
         with patch.object(kxko, "WORKSPACE", workspace):
-            with self.assertRaisesRegex(FileExistsError, "cannot be overwritten"):
+            with self.assertRaisesRegex(FileExistsError, "File already exists"):
                 kxko.external_path_target(action)
         self.assertEqual(target.read_text(encoding="utf-8"), "keep")
 

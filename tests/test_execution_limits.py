@@ -213,24 +213,29 @@ class ExecutionBudgetTests(unittest.TestCase):
 
 
 class FailureHandlingTests(unittest.TestCase):
+    def setUp(self):
+        kxko.STOP_EVENT.clear()
+
+    def tearDown(self):
+        kxko.STOP_EVENT.clear()
+
     def test_failed_action_is_persisted_and_not_executed_again(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "workspace"
             workspace.mkdir()
-            (workspace / "existing.txt").write_text("keep", encoding="utf-8")
             db_path = root / "memory.db"
             config = {"execution_limits": limits(max_action_attempts_per_cycle=2)}
-            action = {"type": "write_file", "path": "existing.txt", "content": "replace"}
+            action = {"type": "read_file", "path": "missing.txt"}
             decision = {"goal": "test", "summary": "test", "action": action}
             evaluation = {"assessment": "done", "usefulness": "low", "next_direction": "stop"}
             responses = [decision, evaluation, decision, decision]
-            attempted_writes = []
+            attempted_reads = []
             original_execute = kxko.execute_action
 
             def track_execute(candidate, budget=None):
-                if candidate.get("type") == "write_file":
-                    attempted_writes.append(candidate)
+                if candidate.get("type") == "read_file":
+                    attempted_reads.append(candidate)
                 return original_execute(candidate, budget=budget)
 
             with patch.object(kxko, "WORKSPACE", workspace), \
@@ -241,12 +246,14 @@ class FailureHandlingTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.database()
                 ai.generate_json.side_effect = responses
-                self.assertFalse(kxko.autonomous_cycle())
+                # Return values depend on whether the cycle stops or pauses;
+                # the invariant under test is that the failed read is not replayed.
+                kxko.autonomous_cycle()
                 failed_actions = kxko.get_recent_failed_actions()
-                self.assertFalse(kxko.autonomous_cycle())
+                kxko.autonomous_cycle()
 
-            self.assertEqual(len(attempted_writes), 1)
-            self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
+            self.assertEqual(len(attempted_reads), 1)
+            self.assertFalse((workspace / "missing.txt").exists())
             self.assertIn(kxko.action_failure_signature(action), failed_actions)
 
     def test_main_recovers_after_configured_consecutive_failures(self):

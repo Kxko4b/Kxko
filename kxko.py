@@ -3303,7 +3303,7 @@ def compact_gateway_user_context(user, task="complex_work"):
 
     if not blender_mode:
         if user.get("previous_file_read"):
-            compact["previous_file_read"] = clipped(user["previous_file_read"], 1500, 3)
+            compact["previous_file_read"] = clipped(user["previous_file_read"], 12000, 3)
         if user.get("projects"):
             compact["projects"] = clipped(user["projects"], 260, 3)
         if user.get("active_project_focus"):
@@ -3578,13 +3578,27 @@ class AIProvider:
         # Keep the active instruction and owner message, dropping bulky history
         # first if the local model still receives an unusually large context.
         if isinstance(local_user, dict):
-            for key in (
+            cached_source = local_user.get("previous_file_read")
+            cached_source_path = (
+                str(cached_source.get("path", "")).replace("\\", "/").casefold()
+                if isinstance(cached_source, dict) else ""
+            )
+            preserve_rail_builder_source = (
+                cached_source_path == "roblox_studio/kxkorailbuilder.plugin.lua"
+                and isinstance(cached_source.get("content"), str)
+                and bool(cached_source.get("content"))
+                and not cached_source.get("truncated")
+            )
+            removable_context = [
                 "workspace", "recent_history", "recent_actions",
                 "previous_evaluations", "recently_failed_actions",
-                "previous_blender_inspection", "previous_file_read",
+                "previous_blender_inspection",
                 "projects", "active_project_focus",
-            ):
-                if len(json.dumps(local_user, ensure_ascii=False)) <= 6500:
+            ]
+            if not preserve_rail_builder_source:
+                removable_context.insert(6, "previous_file_read")
+            for key in removable_context:
+                if len(json.dumps(local_user, ensure_ascii=False)) <= 9000:
                     break
                 local_user.pop(key, None)
         local_user_json = json.dumps(local_user, ensure_ascii=False, separators=(",", ":"))
@@ -5305,13 +5319,12 @@ def coerce_roblox_color_arguments(action):
 
 
 def recover_rail_builder_file_action(action, enabled, context=None):
-    """Replace malformed or discovery-only file actions with the exact known source read.
+    """Keep Rail Builder edits on the known source without converting failed edits into repeated reads.
 
-    The active Rail Builder feature task has a single owner-specified source path.
-    A small model may omit required write_file fields or drift into directory
-    discovery. Never guess a destination or attempt an incomplete mutation:
-    inspect the known existing source first, then let the model propose a complete
-    edit_file action using the cached source.
+    A first discovery/read is redirected to the exact managed source. Once that
+    source is cached, a complete write_file is normalized to edit_file because
+    the target already exists. Incomplete edits are left intact so validation
+    reports the missing field instead of silently rereading the same file.
     """
     if not enabled or not isinstance(action, dict):
         return None
@@ -5331,24 +5344,37 @@ def recover_rail_builder_file_action(action, enabled, context=None):
         == target.casefold()
         and isinstance(previous_read.get("content"), str)
         and bool(previous_read.get("content"))
+        and not previous_read.get("truncated")
     )
+    raw_path = action.get("path")
+    normalized_path = (
+        str(raw_path).replace("\\", "/").casefold()
+        if isinstance(raw_path, str) else ""
+    )
+    content = action.get("content")
 
-    # A complete edit is allowed only after the exact source has been read.
-    if (
-        kind == "edit_file"
-        and set(action) == {"type", "path", "content"}
-        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
-        and isinstance(action.get("content"), str)
-        and has_cached_source
-    ):
-        return None
+    if has_cached_source:
+        if kind == "write_file":
+            # The target already exists, so a well-formed write is an edit.
+            # A missing content field must reach validation as an error; never
+            # turn it into another successful read that makes no task progress.
+            if isinstance(content, str) and content and normalized_path in {"", target.casefold()}:
+                return {"type": "edit_file", "path": target, "content": content}
+            if normalized_path == target.casefold() and not isinstance(content, str):
+                return action
+            return {"type": "invalid_rail_builder_target"}
+        if kind == "edit_file":
+            if normalized_path == target.casefold() and isinstance(content, str):
+                return None
+            return {"type": "invalid_rail_builder_target"}
+        if kind == "read_file" and normalized_path == target.casefold():
+            return None
+        return {"type": "invalid_rail_builder_target"}
 
-    # Let an exact, well-formed read proceed normally. Every other file action
-    # (including directory listings and write_file) becomes this safe read.
+    # Before the exact source has been read, keep all file work scoped to it.
     if (
         kind == "read_file"
-        and set(action) == {"type", "path"}
-        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+        and normalized_path == target.casefold()
     ):
         return None
     return {"type": "read_file", "path": target}
@@ -5715,9 +5741,27 @@ def validate_action(action):
             )
 
     if kind == "run_shell":
-        # Models may use display casing such as PowerShell or CMD.
+        # Providers sometimes return a UI label rather than the canonical
+        # executable name. Normalize known aliases, but keep the allowlist closed.
         if isinstance(action.get("shell"), str):
-            action["shell"] = action["shell"].strip().casefold()
+            shell_name = re.sub(r"\s+", " ", action["shell"].strip().casefold())
+            shell_aliases = {
+                "powershell": "powershell",
+                "powershell.exe": "powershell",
+                "powershell console": "powershell",
+                "windows powershell": "powershell",
+                "windows powershell console": "powershell",
+                "pwsh": "powershell",
+                "pwsh.exe": "powershell",
+                "cmd": "cmd",
+                "cmd.exe": "cmd",
+                "command prompt": "cmd",
+                "windows command prompt": "cmd",
+                "python": "python",
+                "python.exe": "python",
+                "python3": "python",
+            }
+            action["shell"] = shell_aliases.get(shell_name, shell_name)
         if action["shell"] not in {"powershell", "cmd", "python"}:
             raise ValueError("Shell must be powershell, cmd, or python.")
         if not 1 <= action["timeout_seconds"] <= 3600:
@@ -11477,6 +11521,16 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
+    # This legacy action fallback runs in autonomous_cycle, not inside the
+    # V2 session helper where the similarly named flag is also calculated.
+    # Define it here explicitly so ordinary cycles never reference an
+    # unbound local when no Rail Builder feature task is active.
+    rail_builder_feature_work = (
+        rail_builder_feature_development_goal(
+            [active_goal] if isinstance(active_goal, (list, tuple)) else []
+        )
+        and not rail_builder_plugin_visibility_issue(owner_task_messages)
+    )
     project_task_focus = next(
         (
             item for item in unfinished_focus
@@ -11789,15 +11843,28 @@ def autonomous_cycle(run_deadline=None):
             original_file_action = action.get("type") if isinstance(action, dict) else "invalid"
             action = rail_builder_file_recovery
             decision["action"] = action
-            decision["summary"] = (
-                "Use the exact owner-designated Rail Builder source. Read it first; "
-                "afterward provide a complete edit_file action using the cached source."
-            )
+            recovered_type = action.get("type") if isinstance(action, dict) else "invalid"
+            if recovered_type == "read_file":
+                decision["summary"] = (
+                    "Use the exact owner-designated Rail Builder source. Read it once, "
+                    "then use the returned content for a complete edit_file action."
+                )
+            elif recovered_type == "edit_file":
+                decision["summary"] = (
+                    "The known Rail Builder file already exists and its source is cached. "
+                    "Apply the supplied complete content with edit_file, not write_file."
+                )
+            else:
+                decision["summary"] = (
+                    "The proposed file action did not match the known Rail Builder target "
+                    "or was incomplete. No file mutation was performed; correct the action."
+                )
             print(
                 "RAIL BUILDER FILE RECOVERY: replaced",
                 original_file_action,
-                "with read_file",
-                action["path"],
+                "with",
+                recovered_type,
+                action.get("path", "<no path>") if isinstance(action, dict) else "<no path>",
             )
         try:
             for field in ("goal", "summary"):
