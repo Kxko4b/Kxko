@@ -1,4 +1,6 @@
 import json
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -6,6 +8,7 @@ from kxko_repair_engine import (
     RepairRejected,
     _changed_paths,
     _extract_diff,
+    _generate_apply_and_test_repair,
     _validate_patch_test_coverage,
     apply_nvidia_repair,
 )
@@ -120,6 +123,49 @@ class NvidiaRepairEngineTests(unittest.TestCase):
             "tests/test_agent.ts",
         ])
 
+    def test_retries_when_applied_patch_fails_its_regression_test(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            (repo / "sample.py").write_text("VALUE = 1\\n", encoding="utf-8")
+            subprocess.run(["git", "add", "sample.py"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+
+            def patch_for(expected):
+                test_source = [
+                    "import unittest",
+                    "import sample",
+                    "class SampleTests(unittest.TestCase):",
+                    "    def test_value(self):",
+                    f"        self.assertEqual(sample.VALUE, {expected})",
+                    "if __name__ == '__main__':",
+                    "    unittest.main()",
+                ]
+                patch = (
+                    "diff --git a/sample.py b/sample.py\\n"
+                    "--- a/sample.py\\n+++ b/sample.py\\n"
+                    "@@ -1 +1 @@\\n-VALUE = 1\\n+VALUE = 2\\n"
+                    "diff --git a/tests/test_sample.py b/tests/test_sample.py\\n"
+                    "new file mode 100644\\n--- /dev/null\\n+++ b/tests/test_sample.py\\n"
+                    "@@ -0,0 +1,7 @@\\n" +
+                    "".join("+" + line + "\\n" for line in test_source)
+                )
+                return {"text": json.dumps({"unified_diff": patch})}
+
+            attempts = []
+            def request_patch(diagnosis):
+                attempts.append(dict(diagnosis))
+                return patch_for(999 if len(attempts) == 1 else 2)
+
+            _, paths, verification = _generate_apply_and_test_repair(
+                repo, {"analysis": {"root_cause": "test"}}, request_patch
+            )
+            self.assertEqual(len(attempts), 2)
+            self.assertIn("AssertionError", attempts[1]["repair_feedback"])
+            self.assertEqual(paths, ["sample.py", "tests/test_sample.py"])
+            self.assertIn("focused regression tests", verification)
     def test_low_confidence_diagnosis_never_requests_patch(self):
         called = []
         with self.assertRaises(RepairRejected):
