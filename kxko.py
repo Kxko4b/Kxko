@@ -5296,6 +5296,43 @@ def coerce_roblox_color_arguments(action):
     return action
 
 
+def recover_rail_builder_file_action(action, enabled, context=None):
+    """Replace malformed or discovery-only file actions with the exact known source read.
+
+    The active Rail Builder feature task has a single owner-specified source path.
+    A small model may omit required write_file fields or drift into directory
+    discovery. Never guess a destination or attempt an incomplete mutation:
+    inspect the known existing source first, then let the model propose a complete
+    edit_file action using the cached source.
+    """
+    if not enabled or not isinstance(action, dict):
+        return None
+
+    kind = action.get("type")
+    if kind not in {
+        "write_file", "edit_file", "read_file",
+        "list_external_files", "list_files",
+    }:
+        return None
+
+    target = "roblox_studio/KxkoRailBuilder.plugin.lua"
+    previous_read = (context or {}).get("previous_file_read")
+    if (
+        isinstance(previous_read, dict)
+        and str(previous_read.get("path", "")).replace("\\", "/").casefold()
+        == target.casefold()
+        and isinstance(previous_read.get("content"), str)
+        and previous_read.get("content")
+    ):
+        # The source is already in the prompt. Do not reread it or invent edit
+        # content; let the next model response provide a complete edit_file.
+        return None
+
+    # write_file is never appropriate for this known existing source. Likewise,
+    # malformed reads and generic listing requests add no value to this task.
+    return {"type": "read_file", "path": target}
+
+
 def coerce_model_action(action):
     """Drop harmless extra keys and coerce numeric strings so a small model can act."""
     if not isinstance(action, dict):
@@ -11743,13 +11780,29 @@ def autonomous_cycle(run_deadline=None):
                     "Roblox Studio arguments",
                 ))
             )
-            recovery_action = (
+            rail_builder_file_recovery = recover_rail_builder_file_action(
+                action, rail_builder_feature_work, context
+            )
+            recovery_action = rail_builder_file_recovery or (
                 recover_invalid_roblox_game_action(
                     action, owner_task_messages, goals, context
                 )
                 if recoverable_roblox_schema_error else None
             )
-            if recovery_action is not None:
+            if rail_builder_file_recovery is not None:
+                action = rail_builder_file_recovery
+                decision["action"] = recovery_action
+                decision["summary"] = (
+                    "Recovered an incomplete or irrelevant file action by reading the "
+                    "exact owner-designated Rail Builder source. No file was modified."
+                )
+                print(
+                    "RAIL BUILDER FILE RECOVERY: replaced",
+                    str(action.get("type", "invalid")),
+                    "with read_file",
+                    recovery_action["path"],
+                )
+            elif recovery_action is not None:
                 action = recovery_action
                 recovered_malformed_roblox_action = True
                 decision["action"] = recovery_action
