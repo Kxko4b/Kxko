@@ -339,61 +339,66 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
 
 
 def relevant_source_context(item: dict[str, Any], limit: int = 18000) -> str:
-    """Collect bounded source excerpts around incident vocabulary; never read env/config files."""
+    """Find relevant repository source dynamically; never rely on a project/file shortlist."""
     haystack = (str(item.get("goal", "")) + " " + str(item.get("reason", "")) + " " +
                 str(item.get("evidence", ""))).lower()
-    tokens = {
-        token for token in re.findall(r"[a-z_]{5,}", haystack)
-        if token not in {"false", "true", "error", "valueerror", "success", "failed",
-                         "failure", "tool", "tools", "arguments", "properties"}
+    ignored_tokens = {
+        "false", "true", "error", "valueerror", "success", "failed", "failure",
+        "tool", "tools", "arguments", "properties", "string", "none", "return",
     }
-    candidates = [
-        ROOT / "kxko.py",
-        ROOT / "roblox_studio_bridge.py",
-        ROOT / "roblox_visual_loop.py",
-        ROOT / "kxko_runtime" / "agent.py",
-        ROOT / "kxko_runtime" / "agent_gateway.py",
-        ROOT / "kxko_recovery_supervisor.py",
-        ROOT / "kxko_repair_engine.py",
-        ROOT / "supabase" / "functions" / "kxko-ai-assist" / "index.ts",
-        ROOT / "supabase" / "functions" / "kxko-agent-v2" / "index.ts",
-    ]
-    migration_dir = ROOT / "supabase" / "migrations"
-    try:
-        candidates.extend(sorted(migration_dir.glob("*.sql"))[-5:])
-    except OSError:
-        pass
-    excerpts = []
+    tokens = {token for token in re.findall(r"[a-z_]{4,}", haystack) if token not in ignored_tokens}
+    ignored_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__",
+                    "memory", "secrets", "credentials", "dist", "build"}
+    allowed_suffixes = {".py", ".ts", ".js", ".sql"}
+    excerpts: list[str] = []
     used = 0
-    for path in candidates:
+    scanned = 0
+    try:
+        paths = sorted(ROOT.rglob("*"), key=lambda path: path.as_posix().casefold())
+    except OSError as error:
+        return "[Repository source discovery failed: " + type(error).__name__ + "]"
+    for path in paths:
+        if not path.is_file() or path.suffix.casefold() not in allowed_suffixes:
+            continue
+        try:
+            relative = path.relative_to(ROOT)
+        except ValueError:
+            continue
+        if any(part.casefold() in ignored_dirs or part.startswith(".") for part in relative.parts):
+            continue
+        scanned += 1
+        if scanned > 4000:
+            break
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
             continue
-        selected = set()
+        selected: set[int] = set()
         for index, line in enumerate(lines):
-            lowered = line.lower()
+            lowered = line.casefold()
             if any(token in lowered for token in tokens):
-                selected.update(range(max(0, index - 5), min(len(lines), index + 9)))
+                selected.update(range(max(0, index - 4), min(len(lines), index + 7)))
         if not selected:
             continue
-        chunks = []
+        chunks: list[str] = []
         last = -2
         for index in sorted(selected):
             if index > last + 1:
                 chunks.append("...")
             chunks.append(f"{index + 1}: {lines[index]}")
             last = index
-        block = f"\n--- {path.relative_to(ROOT).as_posix()} ---\n" + "\n".join(chunks)
+        block = "\n--- " + relative.as_posix() + " ---\n" + "\n".join(chunks)
         block = redact(block)
-        if used + len(block) > limit:
-            block = block[:max(0, limit - used)]
-        excerpts.append(block)
-        used += len(block)
+        remaining = limit - used
+        if remaining <= 0:
+            break
+        excerpts.append(block[:remaining])
+        used += min(len(block), remaining)
         if used >= limit:
             break
-    return "\n".join(excerpts) if excerpts else "[No matching source excerpts found; do not guess a patch.]"
-
+    if excerpts:
+        return "\n".join(excerpts)
+    return "[No matching source excerpts found in the repository; broaden diagnosis or return an empty patch.]"
 
 def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_context: str) -> dict[str, Any]:
     """Ask NVIDIA for a minimal unified diff; never accept shell commands."""
