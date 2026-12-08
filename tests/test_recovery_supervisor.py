@@ -214,3 +214,41 @@ class RecoverySupervisorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_tool_incident_preserves_exact_error_and_message(self):
+        with tempfile.TemporaryDirectory() as temp:
+            queue = Path(temp) / "nvidia_incident_queue.jsonl"
+            event = {
+                "event_id": "event-1",
+                "task_id": "task-1",
+                "tool": "read_file",
+                "operation": "read",
+                "arguments": {"path": "game.ServerScriptService.BR648 CustomTrack"},
+                "result": {"success": False, "error": "File does not exist."},
+                "error": "File does not exist.",
+                "message": "Read file failed",
+                "created_at": 1234,
+            }
+            queue.write_text(json.dumps(event) + "\\n", encoding="utf-8")
+            with patch.object(supervisor, "STATE_DIR", Path(temp)):
+                incidents = supervisor.read_tool_incidents()
+
+        self.assertEqual(len(incidents), 1)
+        incident = incidents[0]
+        self.assertEqual(incident["tool"], "read_file")
+        self.assertIn("BR648 CustomTrack", incident["arguments"])
+        self.assertIn("File does not exist", incident["result"])
+        self.assertEqual(incident["error"], "File does not exist.")
+        self.assertEqual(incident["message"], "Read file failed")
+        self.assertIn("File does not exist", incident["evidence"])
+
+    def test_missing_roblox_instance_is_not_classified_as_plugin_read_block(self):
+        event = {
+            "reason": "tool_failure",
+            "tool": "read_file",
+            "arguments": {"path": "game.ServerScriptService.BR648 CustomTrack"},
+            "result": {"success": False, "error": "File does not exist."},
+            "error": "File does not exist.",
+        }
+        self.assertEqual(supervisor.classify_tool_incident_reason(event), "tool_failure")
