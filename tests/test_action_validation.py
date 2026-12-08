@@ -76,6 +76,22 @@ class ActionValidationTests(unittest.TestCase):
             {"type": "read_file", "path": target},
         )
 
+    def test_cached_source_rejects_an_unrelated_file_target_without_rereading(self):
+        target = "roblox_studio/KxkoRailBuilder.plugin.lua"
+        cached = {
+            "previous_file_read": {
+                "path": target,
+                "content": "-- existing source",
+                "truncated": False,
+            }
+        }
+        result = kxko.recover_rail_builder_file_action(
+            {"type": "write_file", "path": "other.lua", "content": "-- other"},
+            True,
+            cached,
+        )
+        self.assertEqual(result, {"type": "invalid_rail_builder_target"})
+
     def test_cached_source_is_not_truncated_to_1500_characters(self):
         source = "x" * 8000
         compact = kxko.compact_gateway_user_context({
