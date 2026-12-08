@@ -99,25 +99,25 @@ class NvidiaRepairEngineTests(unittest.TestCase):
                 _changed_paths(diff)
 
     def test_requires_json_unified_diff_from_nvidia(self):
-        payload = {"text": '{"unified_diff":"diff --git a/kxko.py b/kxko.py\\n"}'}
+        payload = {"text": '{"unified_diff":"diff --git a/kxko.py b/kxko.py\n"}'}
         self.assertTrue(_extract_diff(payload).startswith("diff --git "))
         with self.assertRaises(RepairRejected):
             _extract_diff({"text": "I recommend changing kxko.py"})
 
     def test_accepts_complete_raw_unified_diff_without_json_wrapper(self):
         raw = (
-            "diff --git a/kxko.py b/kxko.py\\n"
-            "--- a/kxko.py\\n+++ b/kxko.py\\n"
-            "@@ -1 +1 @@\\n-before\\n+after\\n"
+            "diff --git a/kxko.py b/kxko.py\n"
+            "--- a/kxko.py\n+++ b/kxko.py\n"
+            "@@ -1 +1 @@\n-before\n+after\n"
         )
         self.assertEqual(_extract_diff({"text": raw}), raw)
 
     def test_accepts_a_single_fenced_raw_unified_diff(self):
         raw = (
-            "```diff\\n"
-            "diff --git a/kxko.py b/kxko.py\\n"
-            "--- a/kxko.py\\n+++ b/kxko.py\\n"
-            "@@ -1 +1 @@\\n-before\\n+after\\n"
+            "```diff\n"
+            "diff --git a/kxko.py b/kxko.py\n"
+            "--- a/kxko.py\n+++ b/kxko.py\n"
+            "@@ -1 +1 @@\n-before\n+after\n"
             "```"
         )
         self.assertTrue(_extract_diff({"text": raw}).startswith("diff --git "))
@@ -128,13 +128,13 @@ class NvidiaRepairEngineTests(unittest.TestCase):
 
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="")
         with patch("kxko_repair_engine.subprocess.run", return_value=completed) as run:
-            _run_git_apply(Path("."), "diff --git a/kxko.py b/kxko.py\\n", check=True)
+            _run_git_apply(Path("."), "diff --git a/kxko.py b/kxko.py\n", check=True)
             check_args = run.call_args.args[0]
             self.assertEqual(
                 check_args,
                 ["git", "apply", "--recount", "--whitespace=fix", "--check", "-"],
             )
-            _run_git_apply(Path("."), "diff --git a/kxko.py b/kxko.py\\n", check=False)
+            _run_git_apply(Path("."), "diff --git a/kxko.py b/kxko.py\n", check=False)
             apply_args = run.call_args.args[0]
             self.assertEqual(
                 apply_args,
