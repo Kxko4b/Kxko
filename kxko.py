@@ -2968,6 +2968,26 @@ def rail_builder_feature_development_goal(goals):
     return "rail builder" in text and sum(marker in text for marker in feature_markers) >= 2
 
 
+
+
+def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
+    """Check whether an active Rail Builder feature goal may leave a stale review hold."""
+    if not isinstance(runtime_task, dict) or runtime_task.get("status") != "paused":
+        return False
+    checkpoint = runtime_task.get("checkpoint", {})
+    if not isinstance(checkpoint, dict) or not checkpoint.get("owner_review_hold_reported"):
+        return False
+    goal_rows = [active_goal] if isinstance(active_goal, (list, tuple)) else []
+    if not rail_builder_feature_development_goal(goal_rows):
+        return False
+    try:
+        retry_after = float(checkpoint.get("owner_review_retry_after") or 0)
+    except (TypeError, ValueError):
+        retry_after = 0
+    now_value = time.time() if current_time is None else float(current_time)
+    return retry_after <= now_value
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -8384,27 +8404,20 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # feature-development goal with an owner-review marker is sufficient
         # evidence to grant one fresh session, even if the stored pause reason
         # was rewritten by a later recovery layer.
-        feature_retry_generation = "rail-builder-feature-development-v3"
-        if (
-            rail_builder_feature_work
-            and saved.get("rail_builder_feature_retry_generation") != feature_retry_generation
-            and (
-                bool(saved.get("owner_review_hold_reported"))
-                or pause_reason in {
-                    "repeated_identical_tool_failure",
-                    "repeated_identical_invalid_tool_call",
-                    "repeated_invalid_tool_call",
-                }
-            )
-        ):
-            # One clean feature-development retry after deploying the routing fix.
-            # This is deliberately generation-scoped: it clears the stale Studio
-            # transcript once, while preserving all normal action/approval guards.
+        if _v2_owner_review_retry_due(runtime_task, active_goal):
+            # Keep the owner goal alive. Retry model decision-making after a short
+            # cooldown. The fresh session still uses the normal no-progress guard and
+            # every tool/action approval gate; this does not approve any operation.
             recovery_state = dict(saved) if isinstance(saved, dict) else {}
             recovery_state.pop("agent_session", None)
             recovery_state.pop("owner_review_hold_reported", None)
-            recovery_state.pop("owner_goal_resume_attempted", None)
-            recovery_state["rail_builder_feature_retry_generation"] = feature_retry_generation
+            recovery_state["owner_goal_resume_attempted"] = True
+            try:
+                retry_count = int(recovery_state.get("owner_review_retry_count", 0) or 0) + 1
+            except (TypeError, ValueError):
+                retry_count = 1
+            recovery_state["owner_review_retry_count"] = retry_count
+            recovery_state["owner_review_retry_after"] = time.time() + 60
             runtime_journal.checkpoint(
                 runtime_task_id,
                 current_step=int(runtime_task.get("current_step", 0)),
@@ -8414,8 +8427,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             runtime_journal.set_status(runtime_task_id, "active")
             runtime_task = runtime_journal.get(runtime_task_id)
             print(
-                "KXKO V2: stale Studio-repair hold cleared; starting a fresh Rail Builder feature-development session.",
+                "KXKO V2: resumed the active Rail Builder feature goal after its owner-review cooldown; "
+                "starting a clean decision session without changing action permissions.",
                 "| task=" + runtime_task_id,
+                "| retry=" + str(retry_count),
             )
         elif (
             owner_task_messages
@@ -11502,16 +11517,11 @@ def autonomous_cycle(run_deadline=None):
         # run_kxko_v2_session(). Let that session execute once when the
         # active owner goal has not used its retry yet; otherwise this
         # scheduler-level guard makes the recovery branch unreachable.
+        and not _v2_owner_review_retry_due(runtime_task, active_goal)
         and not (
             active_goal
-            and (
-                not runtime_checkpoint.get("owner_goal_resume_attempted")
-                or (
-                    rail_builder_feature_development_goal([active_goal])
-                    and runtime_checkpoint.get("rail_builder_feature_retry_generation")
-                    != "rail-builder-feature-development-v3"
-                )
-            )
+            and not runtime_checkpoint.get("owner_goal_resume_attempted")
+            and not runtime_checkpoint.get("owner_review_hold_reported")
         )
     ):
         print(
