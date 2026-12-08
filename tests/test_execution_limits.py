@@ -251,7 +251,7 @@ class FailureHandlingTests(unittest.TestCase):
                 # a subsequent cycle must also refuse to replay that action.
                 self.assertTrue(kxko.autonomous_cycle())
                 failed_actions = kxko.get_recent_failed_actions()
-                self.assertTrue(kxko.autonomous_cycle())
+                self.assertFalse(kxko.autonomous_cycle())
 
             self.assertEqual(len(attempted_writes), 1)
             self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
