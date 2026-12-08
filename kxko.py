@@ -1100,6 +1100,151 @@ def owner_message_attempts(message_id, increment=False):
     return count
 
 
+def parse_owner_abandonment(body):
+    """Parse an explicit owner request to abandon a task, goal, or project."""
+    text = re.sub(r"\\s+", " ", str(body or "").strip().casefold())
+    patterns = (
+        r"\\b(?:abandon|cancel|drop|discard|delete)\\s+(?:(?:the|this|that|my|current)\\s+)?(?:(task|project|goal)\\s+)?(?P<target>.*)$",
+        r"\\b(?:stop|quit|discontinue)\\s+(?:working\\s+on\\s+)?(?:(?:the|this|that|my|current)\\s+)?(?:(task|project|goal)\\s+)?(?P<target>.*)$",
+        r"\\bgive\\s+up\\s+on\\s+(?:(?:the|this|that|my|current)\\s+)?(?:(task|project|goal)\\s+)?(?P<target>.*)$",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        scope = str(match.group(1) or "current").strip()
+        target = re.sub(r"^[\\s:,-]+|[\\s.!?,;:]+$", "", str(match.group("target") or ""))
+        if target in {"", "it", "this", "that", "current", "current task", "current project", "the task", "the project", "everything"}:
+            target = ""
+        return {"scope": scope, "target": target}
+    return None
+
+
+def apply_owner_abandonment(messages):
+    """Apply explicit owner abandonment to persistent goals/projects and runtime checkpoints."""
+    if not messages:
+        return False
+    message_id, conversation_id, _, body = messages[-1]
+    command = parse_owner_abandonment(body)
+    if not command:
+        return False
+
+    scope = command["scope"]
+    target = command["target"]
+    timestamp = now()
+    selected_kind = None
+    selected_id = None
+    selected_label = None
+    ambiguous = False
+
+    with database_connection() as con:
+        goals = con.execute(
+            "SELECT id, description FROM goals WHERE status='active' ORDER BY id DESC"
+        ).fetchall()
+        projects = con.execute(
+            "SELECT id, name, description FROM projects WHERE status='active' ORDER BY id DESC"
+        ).fetchall()
+        project_tasks = con.execute(
+            "SELECT t.id, t.title, t.description, p.name FROM project_tasks t "
+            "JOIN projects p ON p.id=t.project_id WHERE t.status NOT IN ('completed','abandoned') "
+            "AND p.status='active' ORDER BY t.id DESC"
+        ).fetchall()
+
+        def matches(label, description=""):
+            candidate = " ".join((str(label or ""), str(description or ""))).casefold()
+            wanted = target.casefold()
+            if not wanted:
+                return False
+            if wanted in candidate:
+                return True
+            words = [word for word in re.findall(r"[a-z0-9]+", wanted) if len(word) > 2]
+            return bool(words) and all(word in candidate for word in words)
+
+        if scope == "project":
+            candidates = [( "project", row[0], row[1]) for row in projects if not target or matches(row[1], row[2])]
+        elif scope in {"task", "goal"}:
+            candidates = [("goal", row[0], row[1]) for row in goals if not target or matches(row[1])]
+            candidates += [("project_task", row[0], row[1]) for row in project_tasks if target and matches(row[1], row[2] + " " + row[3])]
+        else:
+            candidates = [("goal", row[0], row[1]) for row in goals] if not target else (
+                [("goal", row[0], row[1]) for row in goals if matches(row[1])] +
+                [("project", row[0], row[1]) for row in projects if matches(row[1], row[2])] +
+                [("project_task", row[0], row[1]) for row in project_tasks if matches(row[1], row[2] + " " + row[3])]
+            )
+
+        if not target and scope == "project":
+            candidates = [("project", row[0], row[1]) for row in projects]
+        if len(candidates) == 1:
+            selected_kind, selected_id, selected_label = candidates[0]
+        elif len(candidates) > 1:
+            ambiguous = True
+        elif not target and scope in {"current", "task", "goal"} and goals:
+            selected_kind, selected_id, selected_label = "goal", goals[0][0], goals[0][1]
+
+        if selected_kind == "goal":
+            con.execute(
+                "UPDATE goals SET status='abandoned', updated=? WHERE id=? AND status='active'",
+                (timestamp, selected_id),
+            )
+        elif selected_kind == "project":
+            con.execute(
+                "UPDATE projects SET status='abandoned' WHERE id=? AND status='active'",
+                (selected_id,),
+            )
+            con.execute(
+                "UPDATE project_tasks SET status='abandoned', result='Abandoned by owner', updated=? "
+                "WHERE project_id=? AND status NOT IN ('completed','abandoned')",
+                (timestamp, selected_id),
+            )
+            con.execute(
+                "UPDATE goals SET status='abandoned', updated=? WHERE status='active' "
+                "AND lower(description) LIKE ?",
+                (timestamp, "%" + str(selected_label).casefold() + "%"),
+            )
+        elif selected_kind == "project_task":
+            con.execute(
+                "UPDATE project_tasks SET status='abandoned', result='Abandoned by owner', updated=? "
+                "WHERE id=? AND status NOT IN ('completed','abandoned')",
+                (timestamp, selected_id),
+            )
+        if selected_kind:
+            con.execute(
+                "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                (timestamp, "owner_abandoned_work", json.dumps({
+                    "kind": selected_kind, "id": selected_id, "label": selected_label,
+                    "message_id": str(message_id),
+                }, ensure_ascii=False)),
+            )
+
+    if selected_kind and RUNTIME_DB.exists():
+        try:
+            with closing(sqlite3.connect(RUNTIME_DB, timeout=5)) as runtime:
+                runtime.execute(
+                    "UPDATE runtime_tasks SET status='abandoned', updated_at=? "
+                    "WHERE status IN ('active','running','paused') AND goal=?",
+                    (time.time(), str(selected_label)),
+                )
+                runtime.commit()
+        except sqlite3.Error as error:
+            print("OWNER ABANDONMENT: persistent goal updated; runtime checkpoint update failed:", error)
+
+    if selected_kind:
+        reply = f"Abandoned {selected_kind.replace('_', ' ')}: {selected_label}. It will no longer be scheduled."
+    elif ambiguous:
+        reply = "I found more than one matching item, so I left everything unchanged. Please give me the exact task or project name."
+    else:
+        reply = "I couldn't identify an active task or project matching that request, so I left everything unchanged."
+    queue_phone_command(
+        "message",
+        {"id": str(uuid.uuid4()), "conversation_id": str(conversation_id),
+         "body": reply, "message_type": "message"},
+        event_id="message:answer:" + str(message_id),
+    )
+    mark_phone_messages_processed([message_id])
+    print("OWNER ABANDONMENT:", reply)
+    return True
+
+
 def owner_task_replaces_active_work(messages):
     """Only an actual new instruction replaces the current goal; corrections add context."""
     if not messages:
@@ -10794,6 +10939,10 @@ def autonomous_cycle(run_deadline=None):
     ):
         print("OWNER API 6 DIAGNOSTIC: reporting Cerebras paid-provider status; no API request will be sent.")
         answer_owner_messages(phone_messages)
+        sync_phone_outbox()
+        return True
+
+    if phone_messages and apply_owner_abandonment(phone_messages):
         sync_phone_outbox()
         return True
 
