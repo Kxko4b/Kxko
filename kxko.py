@@ -3303,7 +3303,7 @@ def compact_gateway_user_context(user, task="complex_work"):
 
     if not blender_mode:
         if user.get("previous_file_read"):
-            compact["previous_file_read"] = clipped(user["previous_file_read"], 1500, 3)
+            compact["previous_file_read"] = clipped(user["previous_file_read"], 12000, 3)
         if user.get("projects"):
             compact["projects"] = clipped(user["projects"], 260, 3)
         if user.get("active_project_focus"):
@@ -3578,13 +3578,27 @@ class AIProvider:
         # Keep the active instruction and owner message, dropping bulky history
         # first if the local model still receives an unusually large context.
         if isinstance(local_user, dict):
-            for key in (
+            cached_source = local_user.get("previous_file_read")
+            cached_source_path = (
+                str(cached_source.get("path", "")).replace("\\\\", "/").casefold()
+                if isinstance(cached_source, dict) else ""
+            )
+            preserve_rail_builder_source = (
+                cached_source_path == "roblox_studio/kxkorailbuilder.plugin.lua"
+                and isinstance(cached_source.get("content"), str)
+                and bool(cached_source.get("content"))
+                and not cached_source.get("truncated")
+            )
+            removable_context = [
                 "workspace", "recent_history", "recent_actions",
                 "previous_evaluations", "recently_failed_actions",
-                "previous_blender_inspection", "previous_file_read",
+                "previous_blender_inspection",
                 "projects", "active_project_focus",
-            ):
-                if len(json.dumps(local_user, ensure_ascii=False)) <= 6500:
+            ]
+            if not preserve_rail_builder_source:
+                removable_context.insert(6, "previous_file_read")
+            for key in removable_context:
+                if len(json.dumps(local_user, ensure_ascii=False)) <= 9000:
                     break
                 local_user.pop(key, None)
         local_user_json = json.dumps(local_user, ensure_ascii=False, separators=(",", ":"))
@@ -5305,13 +5319,12 @@ def coerce_roblox_color_arguments(action):
 
 
 def recover_rail_builder_file_action(action, enabled, context=None):
-    """Replace malformed or discovery-only file actions with the exact known source read.
+    """Keep Rail Builder edits on the known source without converting failed edits into repeated reads.
 
-    The active Rail Builder feature task has a single owner-specified source path.
-    A small model may omit required write_file fields or drift into directory
-    discovery. Never guess a destination or attempt an incomplete mutation:
-    inspect the known existing source first, then let the model propose a complete
-    edit_file action using the cached source.
+    A first discovery/read is redirected to the exact managed source. Once that
+    source is cached, a complete write_file is normalized to edit_file because
+    the target already exists. Incomplete edits are left intact so validation
+    reports the missing field instead of silently rereading the same file.
     """
     if not enabled or not isinstance(action, dict):
         return None
@@ -5327,28 +5340,41 @@ def recover_rail_builder_file_action(action, enabled, context=None):
     previous_read = (context or {}).get("previous_file_read")
     has_cached_source = (
         isinstance(previous_read, dict)
-        and str(previous_read.get("path", "")).replace("\\", "/").casefold()
+        and str(previous_read.get("path", "")).replace("\\\\", "/").casefold()
         == target.casefold()
         and isinstance(previous_read.get("content"), str)
         and bool(previous_read.get("content"))
+        and not previous_read.get("truncated")
     )
+    raw_path = action.get("path")
+    normalized_path = (
+        str(raw_path).replace("\\\\", "/").casefold()
+        if isinstance(raw_path, str) else ""
+    )
+    content = action.get("content")
 
-    # A complete edit is allowed only after the exact source has been read.
-    if (
-        kind == "edit_file"
-        and set(action) == {"type", "path", "content"}
-        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
-        and isinstance(action.get("content"), str)
-        and has_cached_source
-    ):
-        return None
+    if has_cached_source:
+        if kind == "write_file":
+            # The target already exists, so a well-formed write is an edit.
+            # A missing content field must reach validation as an error; never
+            # turn it into another successful read that makes no task progress.
+            if isinstance(content, str) and content and normalized_path in {"", target.casefold()}:
+                return {"type": "edit_file", "path": target, "content": content}
+            if normalized_path == target.casefold() and not isinstance(content, str):
+                return action
+            return {"type": "invalid_rail_builder_target"}
+        if kind == "edit_file":
+            if normalized_path == target.casefold() and isinstance(content, str):
+                return None
+            return {"type": "invalid_rail_builder_target"}
+        if kind == "read_file" and normalized_path == target.casefold():
+            return None
+        return {"type": "invalid_rail_builder_target"}
 
-    # Let an exact, well-formed read proceed normally. Every other file action
-    # (including directory listings and write_file) becomes this safe read.
+    # Before the exact source has been read, keep all file work scoped to it.
     if (
         kind == "read_file"
-        and set(action) == {"type", "path"}
-        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+        and normalized_path == target.casefold()
     ):
         return None
     return {"type": "read_file", "path": target}
