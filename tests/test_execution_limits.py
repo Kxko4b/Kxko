@@ -249,7 +249,9 @@ class FailureHandlingTests(unittest.TestCase):
                 ai.generate_json.side_effect = responses
                 self.assertFalse(kxko.autonomous_cycle())
                 failed_actions = kxko.get_recent_failed_actions()
-                self.assertFalse(kxko.autonomous_cycle())
+                # A second cycle must stop on the persisted identical failure
+                # instead of re-executing the same write.
+                self.assertTrue(kxko.autonomous_cycle())
 
             self.assertEqual(len(attempted_writes), 1)
             self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
