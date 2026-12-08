@@ -5296,6 +5296,56 @@ def coerce_roblox_color_arguments(action):
     return action
 
 
+def recover_rail_builder_file_action(action, enabled, context=None):
+    """Replace malformed or discovery-only file actions with the exact known source read.
+
+    The active Rail Builder feature task has a single owner-specified source path.
+    A small model may omit required write_file fields or drift into directory
+    discovery. Never guess a destination or attempt an incomplete mutation:
+    inspect the known existing source first, then let the model propose a complete
+    edit_file action using the cached source.
+    """
+    if not enabled or not isinstance(action, dict):
+        return None
+
+    kind = action.get("type")
+    if kind not in {
+        "write_file", "edit_file", "read_file",
+        "list_external_files", "list_files",
+    }:
+        return None
+
+    target = "roblox_studio/KxkoRailBuilder.plugin.lua"
+    previous_read = (context or {}).get("previous_file_read")
+    has_cached_source = (
+        isinstance(previous_read, dict)
+        and str(previous_read.get("path", "")).replace("\\", "/").casefold()
+        == target.casefold()
+        and isinstance(previous_read.get("content"), str)
+        and bool(previous_read.get("content"))
+    )
+
+    # A complete edit is allowed only after the exact source has been read.
+    if (
+        kind == "edit_file"
+        and set(action) == {"type", "path", "content"}
+        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+        and isinstance(action.get("content"), str)
+        and has_cached_source
+    ):
+        return None
+
+    # Let an exact, well-formed read proceed normally. Every other file action
+    # (including directory listings and write_file) becomes this safe read.
+    if (
+        kind == "read_file"
+        and set(action) == {"type", "path"}
+        and str(action.get("path", "")).replace("\\", "/").casefold() == target.casefold()
+    ):
+        return None
+    return {"type": "read_file", "path": target}
+
+
 def coerce_model_action(action):
     """Drop harmless extra keys and coerce numeric strings so a small model can act."""
     if not isinstance(action, dict):
@@ -11720,6 +11770,27 @@ def autonomous_cycle(run_deadline=None):
         )
         if isinstance(decision, dict):
             decision["action"] = action
+
+        # Keep Rail Builder feature work on its single known source file. Do this
+        # before schema validation/execution so valid-but-irrelevant directory
+        # listings and write_file requests cannot enter the tool loop.
+        rail_builder_file_recovery = recover_rail_builder_file_action(
+            action, rail_builder_feature_work, context
+        )
+        if rail_builder_file_recovery is not None:
+            original_file_action = action.get("type") if isinstance(action, dict) else "invalid"
+            action = rail_builder_file_recovery
+            decision["action"] = action
+            decision["summary"] = (
+                "Use the exact owner-designated Rail Builder source. Read it first; "
+                "afterward provide a complete edit_file action using the cached source."
+            )
+            print(
+                "RAIL BUILDER FILE RECOVERY: replaced",
+                original_file_action,
+                "with read_file",
+                action["path"],
+            )
         try:
             for field in ("goal", "summary"):
                 if not isinstance(decision.get(field), str) or not decision[field].strip():
