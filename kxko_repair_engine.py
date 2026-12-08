@@ -495,6 +495,19 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     return "syntax checks, focused regression tests, and additive Supabase migration policy checks passed"
 
 
+def _run_git_apply(repo: Path, diff: str, *, check: bool) -> subprocess.CompletedProcess[str]:
+    """Apply an LLM diff while correcting hunk counts and added-line whitespace."""
+    args = ["git", "apply", "--recount", "--whitespace=fix"]
+    if check:
+        args.append("--check")
+    args.append("-")
+    return subprocess.run(
+        args, cwd=repo, input=diff,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+
+
 def apply_nvidia_repair(
     repo_root: Path,
     task_id: str,
@@ -538,24 +551,13 @@ def apply_nvidia_repair(
             300,
         )
 
-        # LLM-generated unified diffs often contain stale hunk line counts or
-        # trailing whitespace. Recount hunks and fix whitespace on added lines
-        # during BOTH validation and application. The strict path allowlist,
-        # isolated worktree, post-apply diff --check, tests and fast-forward push
-        # remain mandatory, so this only repairs formatting defects in the diff.
-        apply_options = ["git", "apply", "--recount", "--whitespace=fix"]
-        check = subprocess.run(
-            [*apply_options, "--check", "-"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
+        # LLM-generated diffs often have stale hunk counts or trailing
+        # whitespace. Normalize those formatting defects in both passes; all
+        # path, worktree, test and push checks remain mandatory.
+        check = _run_git_apply(repo, diff, check=True)
         if check.returncode:
             raise RepairRejected("NVIDIA patch failed git apply --check: " + check.stdout[-4000:])
-        applied = subprocess.run(
-            [*apply_options, "--"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
+        applied = _run_git_apply(repo, diff, check=False)
         if applied.returncode:
             raise RepairRejected("NVIDIA patch failed to apply: " + applied.stdout[-4000:])
 
