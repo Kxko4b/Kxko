@@ -248,6 +248,77 @@ def record_incident(item: dict[str, Any], fingerprint: str, status: str, diagnos
         )
 
 
+def summarize_tool_transcript(evidence: Any) -> str:
+    """Distinguish successful tool results from actual tool failures by call ID."""
+    if isinstance(evidence, str):
+        try:
+            messages = json.loads(evidence)
+        except (TypeError, ValueError):
+            return "Transcript audit unavailable: evidence was not valid message JSON."
+    else:
+        messages = evidence
+    if not isinstance(messages, list):
+        return "Transcript audit unavailable: evidence was not a message list."
+    results_by_id = {
+        str(message.get("tool_call_id")): message
+        for message in messages
+        if isinstance(message, dict) and message.get("role") == "tool"
+        and message.get("tool_call_id")
+    }
+    audited, signatures = [], {}
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict) or not call.get("id"):
+                continue
+            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            name = str(function.get("name") or "unknown_tool")[:80]
+            raw_args = function.get("arguments") or ""
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except (TypeError, ValueError):
+                args = raw_args
+            signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False, default=str))
+            signatures[signature] = signatures.get(signature, 0) + 1
+            result_message = results_by_id.get(str(call["id"]))
+            if result_message is None:
+                audited.append(f"{name}: NO MATCHED RESULT MESSAGE")
+                continue
+            content = result_message.get("content")
+            decoded = content
+            if isinstance(content, str):
+                try:
+                    decoded = json.loads(content)
+                except (TypeError, ValueError):
+                    pass
+            failed, detail = False, ""
+            if isinstance(decoded, dict):
+                status = str(decoded.get("status") or "").casefold()
+                failed = (decoded.get("success") is False or bool(decoded.get("error"))
+                          or status in {"error", "failed", "failure", "blocked"})
+                detail = str(decoded.get("error") or decoded.get("message")
+                             or decoded.get("summary") or "")[:180]
+            elif isinstance(decoded, str):
+                detail = decoded[:180]
+                failed = decoded.strip().casefold().startswith(
+                    ("error:", "failed:", "exception:")
+                )
+            outcome = ("FAILED" if failed else
+                       "SUCCEEDED_WITH_CONTENT" if isinstance(decoded, str) and decoded.strip()
+                       else "RETURNED_RESULT")
+            audited.append(f"{name}: {outcome}" + (f" ({detail})" if detail else ""))
+    repeated = [
+        f"{name} identical arguments repeated {count} times"
+        for (name, _args), count in signatures.items() if count > 1
+    ]
+    if not audited:
+        return "Transcript audit: no assistant tool calls were present."
+    return ("Transcript tool-result audit (matched by tool_call_id):\n- "
+            + "\n- ".join(audited[-12:])
+            + (("\nRepeated calls: " + "; ".join(repeated[:8])) if repeated else ""))
+
+
 def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
     secret = load_agent_secret()
     if not secret:
@@ -272,7 +343,9 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
         "Set it true when a source-code change is required. Do not claim to have changed anything. "
         "You may propose a minimal code repair as a separate patch request; do not claim changes were applied.\n\n"
         "INCIDENT:\n" + json.dumps(item, ensure_ascii=False) +
-        "\n\nREDACTED RECENT LOG CONTEXT:\n" + log_context[-12000:]
+        "\n\nDETERMINISTIC TRANSCRIPT AUDIT:\n" +
+        summarize_tool_transcript(item.get("evidence", "")) +
+        "\nThis audit is matched by tool_call_id. A successful read_file result containing source text is NOT a tool outage or blocked read. If the same successful call repeats, diagnose the agent's failure to use returned content as an action-selection/no-progress loop. Do not claim a tool was unavailable unless its matched result explicitly reports an error.\n\nREDACTED RECENT LOG CONTEXT:\n" + log_context[-12000:]
     )
     body = json.dumps({
         "task": "problem_escalation",
