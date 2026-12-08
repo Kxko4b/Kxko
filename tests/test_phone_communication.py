@@ -272,6 +272,15 @@ class PhoneCommunicationTests(unittest.TestCase):
         kxko.mark_phone_messages_processed([rows[0][0]])
         self.assertEqual(kxko.pending_phone_messages(), [])
 
+    def test_direct_calculation_does_not_steal_algebra_or_worksheet_questions(self):
+        self.assertEqual(kxko.direct_calculation_reply("What is 4 + 7?"), "11")
+        self.assertEqual(kxko.direct_calculation_reply("4 + 7 = ?"), "11")
+        self.assertIsNone(kxko.direct_calculation_reply("Solve x^2 - 5x + 6 = 0"))
+        self.assertIsNone(kxko.direct_calculation_reply("Can you explain why 4 + 7 works?"))
+        self.assertIsNone(kxko.direct_calculation_reply(
+            "Worksheet: exercise 1 asks 4 + 7, exercise 2 asks x^2 - 5x + 6 = 0"
+        ))
+
     def test_owner_message_gets_direct_answer_and_is_processed(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
