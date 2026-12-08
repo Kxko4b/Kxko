@@ -1229,7 +1229,7 @@ def apply_owner_abandonment(messages):
             with closing(sqlite3.connect(DB, timeout=5)) as runtime:
                 runtime.execute(
                     "UPDATE runtime_tasks SET status='abandoned', updated_at=? "
-                    "WHERE status IN ('active','running','paused') AND goal=?",
+                    "WHERE status IN ('active','running','paused') AND instr(lower(goal), lower(?)) > 0",
                     (time.time(), str(selected_label)),
                 )
                 runtime.commit()
