@@ -370,6 +370,47 @@ class ContinuousToolAgent:
                     del restored[:-self.no_progress_window]
         self._recent_call_signatures = restored
 
+    def _restore_read_only_observation_streak(self, messages: list[dict[str, Any]]) -> None:
+        """Restore the consecutive successful observation count after a task resume."""
+        read_only_names = {
+            "discover_capabilities", "observe_desktop", "share_desktop_screenshot",
+            "desktop.foreground_application", "list_applications",
+            "list_external_files", "read_file", "browser_search", "browser_open",
+        }
+        results = {
+            str(message.get("tool_call_id")): message
+            for message in messages
+            if isinstance(message, Mapping)
+            and message.get("role") == "tool"
+            and message.get("tool_call_id")
+        }
+        streak = 0
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                name = str(function.get("name") or "")
+                if name not in read_only_names:
+                    streak = 0
+                    continue
+                result_message = results.get(str(call.get("id") or ""))
+                if result_message is None:
+                    continue
+                raw = result_message.get("content")
+                try:
+                    parsed = json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError):
+                    parsed = raw
+                if isinstance(parsed, Mapping) and parsed.get("success") is False:
+                    continue
+                streak += 1
+        self._read_only_observation_streak = min(streak, 4)
+
     @staticmethod
     def _error_family_signature(name: str, arguments: Any, result: Any) -> str | None:
         """Identify the same tool failing the same way regardless of its arguments.
@@ -1485,6 +1526,7 @@ class ContinuousToolAgent:
             if isinstance(signature, str) and isinstance(count, int) and not isinstance(count, bool)
         }
         self._restore_recent_call_signatures(messages)
+        self._restore_read_only_observation_streak(messages)
         restored_signatures = [
             (str(item.get("signature")), bool(item.get("mutating")))
             for item in (resume_recent_call_signatures or [])
