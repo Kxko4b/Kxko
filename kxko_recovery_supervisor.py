@@ -376,7 +376,12 @@ def relevant_source_context(item: dict[str, Any], limit: int = 18000) -> str:
     except OSError as error:
         return "[Repository source discovery failed: " + type(error).__name__ + "]"
     for path in paths:
-        if not path.is_file() or path.suffix.casefold() not in allowed_suffixes:
+        if path.is_symlink() or not path.is_file() or path.suffix.casefold() not in allowed_suffixes:
+            continue
+        try:
+            if path.stat().st_size > 1_000_000:
+                continue
+        except OSError:
             continue
         try:
             relative = path.relative_to(ROOT)
