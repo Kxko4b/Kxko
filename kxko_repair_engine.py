@@ -363,7 +363,20 @@ def _extract_diff(payload: dict[str, Any]) -> str:
 
     diff = data.get("unified_diff") if isinstance(data, dict) else None
     if not isinstance(diff, str):
-        raise RepairRejected("Repair provider did not return JSON containing unified_diff.")
+        # Gateways occasionally return the patch directly instead of wrapping
+        # it in the requested JSON object. Accept only a complete raw diff or
+        # a single fenced diff; never scrape arbitrary prose for code.
+        candidate = raw
+        if candidate.startswith("```"):
+            fenced = candidate.splitlines()
+            if len(fenced) >= 3 and fenced[-1].strip() == "```":
+                candidate = "\n".join(fenced[1:-1]).strip()
+        if candidate.startswith(("diff --git ", "--- ")):
+            diff = candidate
+        else:
+            raise RepairRejected(
+                "Repair provider did not return unified_diff JSON or a complete raw unified diff."
+            )
 
     diff = diff.strip().lstrip("\ufeff")
     # Strip a single Markdown code fence around the diff, not arbitrary prose.
@@ -495,6 +508,19 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     return "syntax checks, focused regression tests, and additive Supabase migration policy checks passed"
 
 
+def _run_git_apply(repo: Path, diff: str, *, check: bool) -> subprocess.CompletedProcess[str]:
+    """Apply an LLM diff while correcting stale hunk counts and added-line whitespace."""
+    args = ["git", "apply", "--recount", "--whitespace=fix"]
+    if check:
+        args.append("--check")
+    args.append("-")
+    return subprocess.run(
+        args, cwd=repo, input=diff,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+
+
 def apply_nvidia_repair(
     repo_root: Path,
     task_id: str,
@@ -538,18 +564,10 @@ def apply_nvidia_repair(
             300,
         )
 
-        check = subprocess.run(
-            ["git", "apply", "--check", "-"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
+        check = _run_git_apply(repo, diff, check=True)
         if check.returncode:
             raise RepairRejected("NVIDIA patch failed git apply --check: " + check.stdout[-4000:])
-        applied = subprocess.run(
-            ["git", "apply", "--"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
-        )
+        applied = _run_git_apply(repo, diff, check=False)
         if applied.returncode:
             raise RepairRejected("NVIDIA patch failed to apply: " + applied.stdout[-4000:])
 
