@@ -289,7 +289,7 @@ class PhoneCommunicationTests(unittest.TestCase):
             "[Attached image: worksheet.jpg]\n"
             "Visual summary: A maths worksheet with a quadratic equation.\n"
             "Visible text and equations:\nSolve x^2 - 5x + 6 = 0\n"
-            "Likely tasks: Solve the quadratic equation\\nVision confidence: high"
+            "Likely tasks: Solve the quadratic equation\nVision confidence: high"
         )
         with patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
