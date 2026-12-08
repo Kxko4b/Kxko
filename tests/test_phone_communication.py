@@ -281,6 +281,31 @@ class PhoneCommunicationTests(unittest.TestCase):
             "Worksheet: exercise 1 asks 4 + 7, exercise 2 asks x^2 - 5x + 6 = 0"
         ))
 
+    def test_photo_worksheet_context_reaches_answer_model_without_arithmetic_shortcut(self):
+        message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
+        conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
+        body = (
+            "Please solve the equation in my photo.\\n\\n"
+            "[Attached image: worksheet.jpg]\\n"
+            "Visual summary: A maths worksheet with a quadratic equation.\\n"
+            "Visible text and equations:\\nSolve x^2 - 5x + 6 = 0\\n"
+            "Likely tasks: Solve the quadratic equation\\nVision confidence: high"
+        )
+        with patch.object(kxko, "get_goals", return_value=[]), \\
+             patch.object(kxko, "get_projects", return_value=[]), \\
+             patch.object(kxko, "get_memory", return_value=[]), \\
+             patch.object(kxko.AI, "generate_json", return_value={
+                 "goal": "Explain the worksheet",
+                 "summary": "Read the attached equation",
+                 "phone_reply": "The equation is x² - 5x + 6 = 0. Its factors are (x - 2)(x - 3).",
+             }) as generate:
+            kxko.answer_owner_messages([(message_id, conversation_id, "message", body)])
+
+        generate.assert_called_once()
+        self.assertIn("Visible text and equations:", generate.call_args.args[1]["owner_message"])
+        self.assertIn("Solve x^2 - 5x + 6 = 0", generate.call_args.args[1]["owner_message"])
+        self.assertEqual(kxko.pending_phone_messages(), [])
+
     def test_owner_message_gets_direct_answer_and_is_processed(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
         conversation_id = "402b4579-e87a-4470-8bb8-32466a7bccd4"
