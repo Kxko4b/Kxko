@@ -213,6 +213,12 @@ class ExecutionBudgetTests(unittest.TestCase):
 
 
 class FailureHandlingTests(unittest.TestCase):
+    def setUp(self):
+        kxko.STOP_EVENT.clear()
+
+    def tearDown(self):
+        kxko.STOP_EVENT.clear()
+
     def test_failed_action_is_persisted_and_not_executed_again(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
