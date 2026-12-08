@@ -510,6 +510,54 @@ def _validate_and_test(worktree: Path, paths: list[str]) -> str:
     return "syntax checks, focused regression tests, and additive Supabase migration policy checks passed"
 
 
+def _generate_apply_and_test_repair(
+    repo: Path, diagnosis: dict[str, Any], request_patch: Any, *, max_attempts: int = 3
+) -> tuple[str, list[str], str]:
+    """Retry the entire patch lifecycle, including isolated tests, from a clean base."""
+    base_commit = _run(["git", "rev-parse", "HEAD"], repo, 10).strip()
+    feedback = ""
+    for attempt in range(1, max_attempts + 1):
+        _run(["git", "reset", "--hard", base_commit], repo, 20)
+        _run(["git", "clean", "-fd"], repo, 20)
+        attempt_diagnosis = dict(diagnosis)
+        if feedback:
+            attempt_diagnosis["repair_feedback"] = feedback[:5000]
+            attempt_diagnosis["repair_attempt"] = attempt
+        try:
+            payload = request_patch(attempt_diagnosis)
+            diff = _extract_diff(payload)
+            paths = _changed_paths(diff)
+            _validate_patch_test_coverage(paths)
+            check = subprocess.run(
+                ["git", "apply", "--check", "-"], cwd=repo, input=diff,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if check.returncode:
+                raise RepairRejected("git apply --check rejected the generated diff: " + check.stdout[-3500:])
+            applied = subprocess.run(
+                ["git", "apply", "--"], cwd=repo, input=diff,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            if applied.returncode:
+                raise RepairRejected("git apply rejected the generated diff: " + applied.stdout[-3500:])
+            status = _run(["git", "status", "--short", "--untracked-files=all"], repo, 20)
+            actual = sorted(line[3:] for line in status.splitlines() if len(line) > 3)
+            if actual != paths:
+                raise RepairRejected(f"Patch changed unexpected paths. Expected {paths}; got {actual}")
+            _run(["git", "diff", "--check"], repo, 30)
+            verification = _validate_and_test(repo, paths)
+            _run(["git", "diff", "--check"], repo, 30)
+            return diff, paths, verification
+        except Exception as error:
+            feedback = type(error).__name__ + ": " + str(error)
+            if attempt >= max_attempts:
+                raise RepairRejected(
+                    f"NVIDIA patch generation/verification failed after {attempt} bounded attempts: {feedback}"
+                ) from error
+    raise RepairRejected("NVIDIA repair exhausted its bounded retry budget.")
+
 def apply_nvidia_repair(
     repo_root: Path,
     task_id: str,
@@ -546,51 +594,10 @@ def apply_nvidia_repair(
             300,
         )
 
-        # A malformed model diff or missing regression test is generation feedback,
-        # not a reason to abandon supervision. Retry a bounded number of times.
-        feedback = ""
-        diff = ""
-        paths: list[str] = []
-        for attempt in range(1, 4):
-            attempt_diagnosis = dict(diagnosis)
-            if feedback:
-                attempt_diagnosis["repair_feedback"] = feedback[:5000]
-                attempt_diagnosis["repair_attempt"] = attempt
-            try:
-                patch_payload = request_patch(attempt_diagnosis)
-                diff = _extract_diff(patch_payload)
-                paths = _changed_paths(diff)
-                _validate_patch_test_coverage(paths)
-                check = subprocess.run(
-                    ["git", "apply", "--check", "-"], cwd=repo, input=diff,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, encoding="utf-8", errors="replace", timeout=30,
-                )
-                if check.returncode:
-                    raise RepairRejected("git apply --check rejected the generated diff: " + check.stdout[-3500:])
-                break
-            except Exception as error:
-                feedback = type(error).__name__ + ": " + str(error)
-                if attempt >= 3:
-                    raise RepairRejected(
-                        f"NVIDIA patch generation failed after {attempt} bounded attempts: {feedback}"
-                    ) from error
-
-        applied = subprocess.run(
-            ["git", "apply", "--"], cwd=repo, input=diff,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=30,
+        diff, paths, verification = _generate_apply_and_test_repair(
+            repo, diagnosis, request_patch, max_attempts=3
         )
-        if applied.returncode:
-            raise RepairRejected("NVIDIA patch failed to apply: " + applied.stdout[-4000:])
-
         _configure_git_identity(repo)
-        status = _run(["git", "status", "--short", "--untracked-files=all"], repo, 20)
-        actual = sorted(line[3:] for line in status.splitlines() if len(line) > 3)
-        if actual != paths:
-            raise RepairRejected(f"Patch changed unexpected paths. Expected {paths}; got {actual}")
-        _run(["git", "diff", "--check"], repo, 30)
-        verification = _validate_and_test(repo, paths)
         _run(["git", "diff", "--check"], repo, 30)
         _run(["git", "add", "--", *paths], repo, 30)
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
