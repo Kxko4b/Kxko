@@ -244,6 +244,16 @@ class CycleWorkspace:
                             return result
                         except (OSError, UnicodeError):
                             pass
+                    else:
+                        result = {
+                            "success": False,
+                            "status": "conflict",
+                            "error": "The original file changed outside this cycle. The staged copy was preserved; do not overwrite either version.",
+                            "original_path": str(target),
+                            "staged_path": str(record.get("staged_path")),
+                        }
+                        self._record_observation(name, arguments, result)
+                        return result
             result = executor(name, arguments)
             if self._successful(result):
                 content = self._read_content(result)
