@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Dispatching;
 using Windows.UI.Notifications;
 using Windows.UI.Notifications.Management;
 
@@ -19,7 +20,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _timer = DispatcherQueue.CreateTimer();
+        _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(3);
         _timer.Tick += async (_, _) => await SyncDiscordNotificationsAsync();
     }
