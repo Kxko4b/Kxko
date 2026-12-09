@@ -301,7 +301,7 @@ class RecoverySupervisorTests(unittest.TestCase):
                     "created_at": 1000 + index,
                 })
             queue.write_text(
-                "".join(json.dumps(event) + "\\n" for event in events),
+                "".join(json.dumps(event) + "\n" for event in events),
                 encoding="utf-8",
             )
             with patch.object(supervisor, "STATE_DIR", Path(temp)):
