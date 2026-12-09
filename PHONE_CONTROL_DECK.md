@@ -48,8 +48,14 @@ The uninstaller deliberately keeps the local config and token.
 
 ## Discord notification companion (experimental)
 
-The source project is in `discord_notification_bridge/`. Build it on Windows with Visual Studio 2022 / Windows App SDK support or the matching .NET SDK and MSIX tooling. Install the resulting MSIX package, launch **Kxko Discord Notification Bridge**, and select **Allow access and start**. Windows displays its own permission prompt; if access is denied, change it in Windows Settings. Keep the companion running while you want notifications forwarded.
+The source project is in `discord_notification_bridge/`. The GitHub Actions workflow builds a signed MSIX package and publishes it with the matching public certificate as an artifact named **Kxko Discord Notification Bridge**. Download and extract that artifact, then run:
 
-The companion reads the pairing token from `%LOCALAPPDATA%\\KxkoControlDeck\\config.json` and posts to `127.0.0.1:8765`. The server accepts that ingestion endpoint only from loopback clients and only with the pairing token. The phone dashboard reads the authenticated Discord feed. Notifications are kept in memory by the server (up to 60 entries) and are cleared when the server restarts. Windows only exposes the notification preview content it has; truncated previews cannot be expanded by this integration.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\\install_discord_bridge.ps1 -PackagePath .\\KxkoDiscordNotificationBridge.msix -CertificatePath .\\KxkoDiscordNotificationBridge.cer
+```
 
-This is an experimental first implementation and requires Windows build/runtime validation before relying on it. The User Notification Listener capability is declared in the package manifest and may require platform/store capability approval depending on distribution route.
+The installer trusts the build's self-signed certificate for the current Windows user, installs the package, and schedules the companion to launch at sign-in. On first launch, select **Allow access and start** and approve Windows' own notification permission prompt. After that, the companion resumes automatically at sign-in while permission remains granted. If access is denied or later revoked, change it in Windows Settings.
+
+The companion reads the pairing token from `%LOCALAPPDATA%\\KxkoControlDeck\\config.json` and posts to `127.0.0.1:8765`. The server accepts that ingestion endpoint only from loopback clients and only with the pairing token. The phone dashboard reads the authenticated Discord feed and shows whether the companion has synced recently. Notifications are kept in memory by the server (up to 60 entries) and are cleared when the server restarts. Windows only exposes the notification preview content it has; truncated previews cannot be expanded by this integration.
+
+This is an experimental first implementation and still requires Windows runtime validation on the target PC. The package requests only the User Notification Listener capability, which Windows requires for notification access; the app asks the user explicitly and can be stopped at any time.
