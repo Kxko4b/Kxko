@@ -29,6 +29,8 @@ jobs:
         run: deno check supabase/functions/kxko-phone-bridge/index.ts
       - name: Test AI gateway context compaction
         run: python -m unittest discover -s tests -p 'test_ai_gateway_compaction.py' -v
+      - name: Test persistent cycle workspace
+        run: python -m unittest discover -s tests -p 'test_cycle_workspace.py' -v
       - name: Test Roblox action pipeline
         run: python -m unittest discover -s tests -p 'test_roblox_action_pipeline.py' -v
       - name: Test Roblox game priority and recovery
