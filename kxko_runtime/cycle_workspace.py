@@ -203,6 +203,8 @@ class CycleWorkspace:
                     "browser_open", "extract_research_brief", "summarize_research",
                     "inspect_blender_file"}:
             return False
+        if leaf in {"click", "type_text", "press_key"}:
+            return True
         return leaf.startswith((
             "write_", "create_", "delete_", "remove_", "move_", "rename_",
             "install_", "update_", "uninstall_", "apply_", "set_", "edit_",
