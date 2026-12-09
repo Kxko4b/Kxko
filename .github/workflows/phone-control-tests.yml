@@ -12,8 +12,11 @@ on:
     branches:
       - "feature/local-wifi-control-deck"
       - "feature/phone-control-repeat-five"
+      - "feature/discord-notification-bridge"
     paths:
       - "phone_control_server.py"
+      - "phone_control_media.py"
+      - "discord_notification_bridge/**"
       - "phone_control/**"
       - "tests/test_phone_control_server.py"
       - ".github/workflows/phone-control-tests.yml"

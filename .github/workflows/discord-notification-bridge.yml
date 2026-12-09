@@ -1,0 +1,66 @@
+name: Discord Notification Bridge
+
+on:
+  pull_request:
+    paths:
+      - "discord_notification_bridge/**"
+      - "phone_control_server.py"
+      - "phone_control/**"
+      - "tests/test_phone_control_server.py"
+      - "install_discord_bridge.ps1"
+      - ".github/workflows/discord-notification-bridge.yml"
+  push:
+    branches:
+      - "feature/discord-notification-bridge"
+    paths:
+      - "discord_notification_bridge/**"
+      - "phone_control_server.py"
+      - "phone_control/**"
+      - "tests/test_phone_control_server.py"
+      - "install_discord_bridge.ps1"
+      - ".github/workflows/discord-notification-bridge.yml"
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build and sign MSIX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Kxko" -FriendlyName "Kxko Discord Bridge CI" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(1)
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\artifacts" | Out-Null
+          Export-Certificate -Cert $cert -FilePath "$env:GITHUB_WORKSPACE\artifacts\KxkoDiscordNotificationBridge.cer" | Out-Null
+          dotnet restore "discord_notification_bridge/DiscordNotificationBridge.csproj"
+          dotnet publish "discord_notification_bridge/DiscordNotificationBridge.csproj" -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:AppxPackageSigningEnabled=true -p:PackageCertificateThumbprint=$($cert.Thumbprint)
+          $package = Get-ChildItem -Path "$env:GITHUB_WORKSPACE\discord_notification_bridge" -Recurse -Filter "*.msix" | Select-Object -First 1
+          if (-not $package) {
+            $package = Get-ChildItem -Path "$env:GITHUB_WORKSPACE" -Recurse -Filter "*.msix" | Where-Object { $_.FullName -notmatch "\\artifacts\\" } | Select-Object -First 1
+          }
+          if (-not $package) { throw "MSIX package was not produced by dotnet publish." }
+          Copy-Item $package.FullName "$env:GITHUB_WORKSPACE\artifacts\KxkoDiscordNotificationBridge.msix"
+      - name: Upload signed package and certificate
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kxko Discord Notification Bridge
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run phone control server tests
+        run: python -m unittest discover -s tests -p "test_phone_control_server.py" -v

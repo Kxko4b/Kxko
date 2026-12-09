@@ -16,7 +16,7 @@ ACTIVITY_FILE = STATE_DIR / "activity.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
-MAX_BODY = 8192
+MAX_BODY = 65536
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
 MEDIA_KEYS = {"media.play_pause": 0xB3, "media.previous": 0xB1, "media.next": 0xB0}
 def load_config():
@@ -98,6 +98,23 @@ class ActivityJournal:
             return list(reversed(self.items[-30:]))
 
 
+def sanitize_discord_notifications(incoming):
+    """Keep only bounded notification preview fields from the trusted local companion."""
+    if not isinstance(incoming, list) or len(incoming) > 40:
+        raise ValueError("Expected up to 40 notification items.")
+    clean = []
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", ""))[:240]
+        body = str(item.get("body", ""))[:1200]
+        created = str(item.get("created_at", ""))[:64]
+        key = str(item.get("id", ""))[:80]
+        if title or body:
+            clean.append({"id": key, "title": title, "body": body, "created_at": created})
+    return clean
+
+
 def send_media_key(vk):
     if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
     import ctypes
@@ -112,6 +129,9 @@ class ControlServer(ThreadingHTTPServer):
         self.pairing_token = token
         self.activity = ActivityJournal(ACTIVITY_FILE)
         self.repeat_five = RepeatFiveController()
+        self.discord_notifications = []
+        self.discord_last_sync = None
+        self.discord_lock = threading.Lock()
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -171,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat"):
+        if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
             if path == "/api/activity":
                 return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
@@ -179,12 +199,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "media": get_amazon_music_snapshot()})
             if path == "/api/repeat":
                 return self.reply(200, {"ok": True, "repeat": self.server.repeat_five.state()})
+            if path == "/api/discord/notifications":
+                with self.server.discord_lock:
+                    items = list(reversed(self.server.discord_notifications[-40:]))
+                return self.reply(200, {"ok": True, "items": items, "last_sync": self.server.discord_last_sync, "source": "Windows notification listener"})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
-        if urlparse(self.path).path != "/api/action": return self.reply(404, {"error": "Not found."})
+        request_path = urlparse(self.path).path
+        if request_path == "/api/discord/notifications":
+            if not __import__("ipaddress").ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                return self.reply(403, {"error": "The notification bridge must connect from this PC."})
+            try:
+                payload = self.read_body()
+                clean = sanitize_discord_notifications(payload.get("items", []))
+                with self.server.discord_lock:
+                    existing = {item.get("id"): item for item in self.server.discord_notifications}
+                    for item in clean:
+                        if item["id"]:
+                            existing[item["id"]] = item
+                        else:
+                            existing[secrets.token_hex(8)] = item
+                    self.server.discord_notifications = list(existing.values())[-60:]
+                    self.server.discord_last_sync = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                return self.reply(200, {"ok": True, "received": len(clean), "last_sync": self.server.discord_last_sync})
+            except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                return self.reply(400, {"error": str(error)[:160]})
+        if request_path != "/api/action": return self.reply(404, {"error": "Not found."})
         try:
             action = self.read_body().get("action")
             if action in ALLOWED_ACTIONS:

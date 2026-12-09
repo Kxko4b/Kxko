@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>MSIX</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250401001" />
+  </ItemGroup>
+  <Target Name="GeneratePackageAssets" BeforeTargets="PrepareForBuild">
+    <MakeDir Directories="Assets" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$store=[Convert]::FromBase64String((Get-Content 'Assets/storelogo.png.b64' -Raw)); $tile=[Convert]::FromBase64String((Get-Content 'Assets/logo.png.b64' -Raw)); $small=[Convert]::FromBase64String((Get-Content 'Assets/square44.png.b64' -Raw)); [IO.File]::WriteAllBytes('Assets/StoreLogo.png',$store); [IO.File]::WriteAllBytes('Assets/Square150x150Logo.png',$tile); [IO.File]::WriteAllBytes('Assets/Square44x44Logo.png',$small)&quot;" />
+  </Target>
+</Project>
