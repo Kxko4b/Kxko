@@ -10,6 +10,7 @@ async function api(path,options={}) {
 async function connect(candidate){
  token=candidate.trim();const data=await api("/api/status");localStorage.setItem(tokenKey,token);pairing.hidden=true;dashboard.hidden=false;pairError.textContent="";
  connection.textContent="Connected";connection.className="pill online";renderStatus(data.status||{});
+ await refresh();
  if(refreshTimer)window.clearInterval(refreshTimer);refreshTimer=window.setInterval(refresh,5000);
 }
 function renderStatus(status){
