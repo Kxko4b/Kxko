@@ -460,7 +460,7 @@ class CycleWorkspace:
             "- Keep all discoveries, decisions, generated files and test results in this folder.\n"
             "- The host copies staged repository files back only after completion is verified.\n"
             "- This folder persists across model/provider handoffs and task resumes.\n"
-            "- Keep working in this same active task session: do not stop after planning, research, or one tool call. Continue implementation, testing, and verification until complete or a genuine blocker, owner stop, or required approval prevents progress.\\n"
+            "- Keep working in this same active task session: do not stop after planning, research, or one tool call. Continue implementation, testing, and verification until complete or a genuine blocker, owner stop, or required approval prevents progress.\n"
         )
 
     def finalize(self) -> dict[str, Any]:
