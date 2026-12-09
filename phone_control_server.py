@@ -98,6 +98,23 @@ class ActivityJournal:
             return list(reversed(self.items[-30:]))
 
 
+def sanitize_discord_notifications(incoming):
+    """Keep only bounded notification preview fields from the trusted local companion."""
+    if not isinstance(incoming, list) or len(incoming) > 50:
+        raise ValueError("Expected up to 50 notification items.")
+    clean = []
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", ""))[:240]
+        body = str(item.get("body", ""))[:1200]
+        created = str(item.get("created_at", ""))[:64]
+        key = str(item.get("id", ""))[:80]
+        if title or body:
+            clean.append({"id": key, "title": title, "body": body, "created_at": created})
+    return clean
+
+
 def send_media_key(vk):
     if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
     import ctypes
@@ -196,18 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, {"error": "The notification bridge must connect from this PC."})
             try:
                 payload = self.read_body()
-                incoming = payload.get("items", [])
-                if not isinstance(incoming, list) or len(incoming) > 50:
-                    raise ValueError("Expected up to 50 notification items.")
-                clean = []
-                for item in incoming:
-                    if not isinstance(item, dict): continue
-                    title = str(item.get("title", ""))[:240]
-                    body = str(item.get("body", ""))[:1200]
-                    created = str(item.get("created_at", ""))[:64]
-                    key = str(item.get("id", ""))[:80]
-                    if title or body:
-                        clean.append({"id": key, "title": title, "body": body, "created_at": created})
+                clean = sanitize_discord_notifications(payload.get("items", []))
                 with self.server.discord_lock:
                     existing = {item.get("id"): item for item in self.server.discord_notifications}
                     for item in clean:
