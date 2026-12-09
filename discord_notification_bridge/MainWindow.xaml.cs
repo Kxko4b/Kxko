@@ -2,8 +2,8 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Windows.UI.Notifications;
 using Windows.UI.Notifications.Management;
 
@@ -12,17 +12,39 @@ namespace Kxko.DiscordNotificationBridge;
 public sealed partial class MainWindow : Window
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _timer;
     private UserNotificationListener? _listener;
     private string? _token;
     private bool _busy;
+    private bool _monitoring;
+    private bool _subscribed;
 
     public MainWindow()
     {
         InitializeComponent();
-        _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
+        _timer = _dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(3);
         _timer.Tick += async (_, _) => await SyncDiscordNotificationsAsync();
+
+        // Permission is persistent. Resume silently after sign-in only if the
+        // user previously granted access and the local deck is configured.
+        _listener = UserNotificationListener.Current;
+        if (_listener.GetAccessStatus() == UserNotificationListenerAccessStatus.Allowed)
+        {
+            _token = ReadPairingToken();
+            if (!string.IsNullOrWhiteSpace(_token))
+            {
+                StartMonitoring();
+                StatusText.Text = "Permission already granted. Reconnecting to the local Kxko server…";
+                _ = SyncDiscordNotificationsAsync();
+            }
+            else
+            {
+                StatusText.Text = "Windows permission is already granted. Install and pair the Kxko phone control server, then reopen this companion.";
+            }
+        }
     }
 
     private async void EnableButton_Click(object sender, RoutedEventArgs e)
@@ -30,14 +52,14 @@ public sealed partial class MainWindow : Window
         EnableButton.IsEnabled = false;
         try
         {
-            _token = await ReadPairingTokenAsync();
+            _token = ReadPairingToken();
             if (string.IsNullOrWhiteSpace(_token))
             {
                 StatusText.Text = "Pair the phone control deck first. The pairing token was not found in %LOCALAPPDATA%\\KxkoControlDeck\\config.json.";
                 return;
             }
 
-            _listener = UserNotificationListener.Current;
+            _listener ??= UserNotificationListener.Current;
             var access = await _listener.RequestAccessAsync();
             if (access != UserNotificationListenerAccessStatus.Allowed)
             {
@@ -47,9 +69,8 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            _timer.Start();
-            StopButton.IsEnabled = true;
-            StatusText.Text = "Windows permission granted. Watching for Discord notifications and forwarding only those to this PC's local Kxko server.";
+            StartMonitoring();
+            StatusText.Text = "Windows permission granted. Forwarding only Discord notifications to this PC's local Kxko server.";
             await SyncDiscordNotificationsAsync();
         }
         catch (Exception ex)
@@ -62,46 +83,75 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void StartMonitoring()
+    {
+        if (_listener is null || string.IsNullOrWhiteSpace(_token)) return;
+        _monitoring = true;
+        if (!_subscribed)
+        {
+            _listener.NotificationChanged += Listener_NotificationChanged;
+            _subscribed = true;
+        }
+        _timer.Start();
+        StopButton.IsEnabled = true;
+    }
+
     private void StopButton_Click(object sender, RoutedEventArgs e)
     {
+        _monitoring = false;
         _timer.Stop();
+        if (_listener is not null && _subscribed)
+        {
+            _listener.NotificationChanged -= Listener_NotificationChanged;
+            _subscribed = false;
+        }
         StopButton.IsEnabled = false;
         StatusText.Text = "Stopped. No notifications are being forwarded.";
     }
 
-    private static async Task<string?> ReadPairingTokenAsync()
+    private void Listener_NotificationChanged(UserNotificationListener sender, UserNotificationChangedEventArgs args)
+    {
+        if (!_monitoring) return;
+        _dispatcher.TryEnqueue(async () => await SyncDiscordNotificationsAsync());
+    }
+
+    private static string? ReadPairingToken()
     {
         var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "KxkoControlDeck", "config.json");
         if (!File.Exists(path)) return null;
-        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
         return document.RootElement.TryGetProperty("pairing_token", out var value) ? value.GetString() : null;
     }
 
     private async Task SyncDiscordNotificationsAsync()
     {
-        if (_busy || _listener is null || string.IsNullOrEmpty(_token)) return;
+        if (!_monitoring || _busy || _listener is null || string.IsNullOrEmpty(_token)) return;
         _busy = true;
         try
         {
             if (_listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed)
             {
-                _timer.Stop();
-                StopButton.IsEnabled = false;
+                StopButton_Click(this, new RoutedEventArgs());
                 StatusText.Text = "Windows notification permission is no longer available. Re-enable it in Windows Settings.";
                 return;
             }
 
             var notifications = await _listener.GetNotificationsAsync(NotificationKinds.Toast);
             var items = new List<object>();
-            foreach (var notification in notifications.OrderByDescending(n => n.CreationTime).Take(100))
-            {
-                var appName = notification.AppInfo?.DisplayInfo?.DisplayName ?? string.Empty;
-                var appId = notification.AppInfo?.AppUserModelId ?? string.Empty;
-                if (!appName.Contains("Discord", StringComparison.OrdinalIgnoreCase) &&
-                    !appId.Contains("Discord", StringComparison.OrdinalIgnoreCase))
-                    continue;
+            var discordNotifications = notifications
+                .Where(notification =>
+                {
+                    var appName = notification.AppInfo?.DisplayInfo?.DisplayName ?? string.Empty;
+                    var appId = notification.AppInfo?.AppUserModelId ?? string.Empty;
+                    return string.Equals(appName, "Discord", StringComparison.OrdinalIgnoreCase) ||
+                        appId.Contains("Discord", StringComparison.OrdinalIgnoreCase);
+                })
+                .OrderByDescending(notification => notification.CreationTime)
+                .Take(40);
 
+            foreach (var notification in discordNotifications)
+            {
                 var binding = notification.Notification?.Visual?.GetBinding(KnownNotificationBindings.ToastGeneric);
                 if (binding is null) continue;
                 var text = binding.GetTextElements().Select(element => element.Text ?? string.Empty)
