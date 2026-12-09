@@ -8,6 +8,10 @@ $PythonCommand = Get-Command python.exe -ErrorAction Stop
 $Python = $PythonCommand.Source
 $Pythonw = Join-Path (Split-Path $Python) "pythonw.exe"
 if (Test-Path $Pythonw) { $Python = $Pythonw }
+# Install the Windows media-session projection for track metadata and timeline data.
+Write-Host "Installing Windows media-session support..."
+& $PythonCommand.Source -m pip install --user winrt-Windows.Media.Control
+if ($LASTEXITCODE -ne 0) { Write-Warning "Could not install Windows media-session support. Kxko controls will still work, but track metadata and elapsed time will be unavailable until this package is installed." }
 $StateDir = Join-Path $env:LOCALAPPDATA "KxkoControlDeck"
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 $Config = Join-Path $StateDir "config.json"
