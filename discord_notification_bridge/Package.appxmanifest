@@ -2,7 +2,8 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
-  IgnorableNamespaces="uap">
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  IgnorableNamespaces="uap uap3">
   <Identity Name="Kxko.DiscordNotificationBridge" Publisher="CN=Kxko" Version="1.0.0.0" />
   <Properties>
     <DisplayName>Kxko Discord Notification Bridge</DisplayName>
@@ -21,6 +22,6 @@
     </Application>
   </Applications>
   <Capabilities>
-    <uap:Capability Name="userNotificationListener" />
+    <uap3:Capability Name="userNotificationListener" />
   </Capabilities>
 </Package>
