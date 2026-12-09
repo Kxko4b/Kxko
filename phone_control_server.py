@@ -1,6 +1,6 @@
 """Local Wi-Fi control server for the Kxko phone control deck."""
 from __future__ import annotations
-import argparse, hmac, json, logging, os, secrets, socket, sys, time
+import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -11,6 +11,8 @@ CONFIG_FILE = STATE_DIR / "config.json"
 LOG_FILE = STATE_DIR / "server.log"
 BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 STATUS_FILE = BASE / "desktop_status.json"
+ACTIVITY_FILE = STATE_DIR / "activity.json"
+MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 8192
@@ -50,6 +52,51 @@ def safe_status():
             "message": data.get("sync"),
         }
     except (OSError, ValueError): return {}
+class ActivityJournal:
+    """Small local timeline derived from safe supervisor status changes, not raw logs."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.items = []
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(value, list):
+                self.items = [item for item in value[-MAX_ACTIVITY:] if isinstance(item, dict)]
+        except (OSError, ValueError):
+            pass
+        self.last_signature = None
+
+    def observe(self, status):
+        if not status:
+            return False
+        signature = tuple(status.get(key) for key in ("agent", "mode", "last_action"))
+        with self.lock:
+            if signature == self.last_signature:
+                return False
+            self.last_signature = signature
+            summary = status.get("last_action") or (
+                "Kxko started" if status.get("agent") == "running" else
+                "Kxko stopped" if status.get("agent") == "stopped" else "Kxko status updated"
+            )
+            item = {
+                "time": status.get("updated_at") or datetime.datetime.now().astimezone().isoformat(),
+                "state": status.get("agent", "unknown"),
+                "mode": status.get("mode"),
+                "summary": str(summary)[:240],
+            }
+            self.items.append(item)
+            self.items = self.items[-MAX_ACTIVITY:]
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.items, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.path)
+            return True
+
+    def recent(self):
+        with self.lock:
+            return list(reversed(self.items[-30:]))
+
+
 def send_media_key(vk):
     if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
     import ctypes
@@ -62,6 +109,7 @@ class ControlServer(ThreadingHTTPServer):
     def __init__(self, address, handler, token):
         super().__init__(address, handler)
         self.pairing_token = token
+        self.activity = ActivityJournal(ACTIVITY_FILE)
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -121,8 +169,10 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path == "/api/status":
+        if path in ("/api/status", "/api/activity"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            if path == "/api/activity":
+                return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
@@ -159,6 +209,12 @@ def main():
     server = ControlServer((args.host, PORT), Handler, config["pairing_token"])
     logging.info("Kxko phone control server listening on port %s.", PORT)
     logging.info("Local addresses: %s", ", ".join(local_addresses()) or "not detected")
+    def observe_activity():
+        while True:
+            try: server.activity.observe(json.loads(STATUS_FILE.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError): pass
+            time.sleep(2)
+    threading.Thread(target=observe_activity, name="KxkoActivityJournal", daemon=True).start()
     try: server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt: logging.info("Phone control server shutting down.")
     finally: server.server_close()
