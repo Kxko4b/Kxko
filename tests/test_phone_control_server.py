@@ -59,6 +59,19 @@ class PhoneControlServerTests(unittest.TestCase):
             self.assertTrue(server.Handler.host_local(Request("localhost:8765", "127.0.0.1")))
             self.assertFalse(server.Handler.host_local(Request("localhost:8765", "192.168.1.44")))
 
+    def test_activity_journal_records_only_status_changes_and_bounds_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = server.ActivityJournal(Path(directory) / "activity.json")
+            status = {"agent": "running", "mode": "full", "last_action": "manager started", "updated_at": "2026-12-09T18:00:00+01:00"}
+            self.assertTrue(journal.observe(status))
+            self.assertFalse(journal.observe(status))
+            changed = dict(status, last_action="Roblox Studio · explorer — Completed")
+            self.assertTrue(journal.observe(changed))
+            items = journal.recent()
+            self.assertEqual(len(items), 2)
+            self.assertEqual(items[0]["summary"], changed["last_action"])
+            self.assertEqual(json.loads((Path(directory) / "activity.json").read_text(encoding="utf-8")), list(reversed(items)))
+
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
             set(server.ALLOWED_ACTIONS),
