@@ -1,0 +1,137 @@
+"""Local Wi-Fi control server for the Kxko phone control deck."""
+from __future__ import annotations
+import argparse, hmac, json, logging, os, secrets, socket, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+ROOT = Path(__file__).resolve().parent
+WEB_ROOT = ROOT / "phone_control"
+STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck"
+CONFIG_FILE = STATE_DIR / "config.json"
+LOG_FILE = STATE_DIR / "server.log"
+BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
+STATUS_FILE = BASE / "desktop_status.json"
+COMMAND_FILE = BASE / "desktop_command.json"
+PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
+MAX_BODY = 8192
+ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
+MEDIA_KEYS = {"media.play_pause": 0xB3, "media.previous": 0xB1, "media.next": 0xB0}
+def load_config():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("pairing_token"), str) and len(data["pairing_token"]) >= 32: return data
+    except (OSError, ValueError): pass
+    data = {"pairing_token": secrets.token_urlsafe(32), "created_at": int(time.time())}
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, CONFIG_FILE)
+    return data
+def local_addresses():
+    found = set()
+    try:
+        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = item[4][0]
+            if not address.startswith("127."): found.add(address)
+    except OSError: pass
+    return sorted(found)
+def safe_status():
+    try:
+        data = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict): return {}
+        allowed = ("agent_running", "agent_pid", "mode", "paused", "status", "last_action", "updated_at", "message")
+        return {key: data[key] for key in allowed if key in data}
+    except (OSError, ValueError): return {}
+def send_media_key(vk):
+    if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
+    import ctypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.keybd_event(vk, 0, 0, 0)
+    user32.keybd_event(vk, 0, 0x0002, 0)
+class ControlServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    def __init__(self, address, handler, token):
+        super().__init__(address, handler)
+        self.pairing_token = token
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
+    def reply(self, code, value, content_type="application/json; charset=utf-8"):
+        body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+    def host_local(self):
+        host = self.headers.get("Host", "").split(":", 1)[0].strip("[]").lower()
+        if host in ("localhost", "127.0.0.1"): return True
+        try:
+            import ipaddress
+            return ipaddress.ip_address(host).is_private
+        except ValueError: return False
+    def authorized(self):
+        value = self.headers.get("Authorization", "")
+        return value.startswith("Bearer ") and hmac.compare_digest(value[7:], self.server.pairing_token)
+    def read_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 1 or length > MAX_BODY: raise ValueError("Invalid request size.")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict): raise ValueError("Expected a JSON object.")
+        return data
+    def do_GET(self):
+        if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            try: return self.reply(200, (WEB_ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            except OSError: return self.reply(503, {"error": "Dashboard files are missing."})
+        if path in ("/app.js", "/styles.css"):
+            asset = WEB_ROOT / path.lstrip("/")
+            kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
+            try: return self.reply(200, asset.read_bytes(), kind)
+            except OSError: return self.reply(404, {"error": "Asset not found."})
+        if path == "/api/status":
+            if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            return self.reply(200, {"ok": True, "status": safe_status()})
+        return self.reply(404, {"error": "Not found."})
+    def do_POST(self):
+        if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
+        if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+        if urlparse(self.path).path != "/api/action": return self.reply(404, {"error": "Not found."})
+        try:
+            action = self.read_body().get("action")
+            if action in ALLOWED_ACTIONS:
+                COMMAND_FILE.parent.mkdir(parents=True, exist_ok=True)
+                tmp = COMMAND_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps(ALLOWED_ACTIONS[action]), encoding="utf-8")
+                os.replace(tmp, COMMAND_FILE)
+                return self.reply(200, {"ok": True, "message": "Kxko command queued."})
+            if action in MEDIA_KEYS:
+                send_media_key(MEDIA_KEYS[action])
+                return self.reply(200, {"ok": True, "message": "Windows media key sent."})
+            return self.reply(400, {"error": "Action is not allowed."})
+        except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+            return self.reply(400, {"error": str(error)[:160]})
+        except Exception as error:
+            logging.exception("Phone action failed.")
+            return self.reply(500, {"error": str(error)[:160]})
+    def do_OPTIONS(self): return self.reply(405, {"error": "Cross-origin requests are not supported."})
+def main():
+    parser = argparse.ArgumentParser(description="Kxko local Wi-Fi phone control server")
+    parser.add_argument("--print-pairing", action="store_true")
+    parser.add_argument("--host", default="0.0.0.0")
+    args = parser.parse_args()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s", handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8"), logging.StreamHandler(sys.stdout)])
+    config = load_config()
+    if args.print_pairing: print("Kxko phone pairing token:", config["pairing_token"])
+    server = ControlServer((args.host, PORT), Handler, config["pairing_token"])
+    logging.info("Kxko phone control server listening on port %s.", PORT)
+    logging.info("Local addresses: %s", ", ".join(local_addresses()) or "not detected")
+    try: server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt: logging.info("Phone control server shutting down.")
+    finally: server.server_close()
+if __name__ == "__main__": main()
