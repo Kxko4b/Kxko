@@ -43,6 +43,12 @@ class ToolPreflightValidationTests(unittest.TestCase):
         self.assertIn("verification step", guidance)
         self.assertIn("numbered duplicate versions", guidance)
 
+    def test_implementation_task_intent_is_detected(self):
+        self.assertTrue(ContinuousToolAgent._task_requests_concrete_work("Build the RailBuilder plugin"))
+        self.assertTrue(ContinuousToolAgent._task_requests_concrete_work("Fix the file editor"))
+
+    def test_research_only_task_is_not_forced_to_mutate(self):
+        self.assertFalse(ContinuousToolAgent._task_requests_concrete_work("Research how railway signalling works"))
     def test_wrapped_capability_uses_leaf_tool_guidance(self):
         name = ContinuousToolAgent._guidance_tool_name(
             "invoke_capability", {"name": "workspace.edit_file", "arguments": {}}
