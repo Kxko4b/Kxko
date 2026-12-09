@@ -1,6 +1,6 @@
 """Local Wi-Fi control server for the Kxko phone control deck."""
 from __future__ import annotations
-import argparse, hmac, json, logging, os, secrets, socket, sys, time
+import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,7 +10,7 @@ STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoContro
 CONFIG_FILE = STATE_DIR / "config.json"
 LOG_FILE = STATE_DIR / "server.log"
 BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
-STATUS_FILE = BASE / "desktop_status.json"
+STATUS_FILE = BASE / "desktop_status.json"\nACTIVITY_FILE = STATE_DIR / "activity.json"\nMAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 8192
@@ -50,6 +50,51 @@ def safe_status():
             "message": data.get("sync"),
         }
     except (OSError, ValueError): return {}
+class ActivityJournal:
+    """Small local timeline derived from safe supervisor status changes, not raw logs."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.items = []
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(value, list):
+                self.items = [item for item in value[-MAX_ACTIVITY:] if isinstance(item, dict)]
+        except (OSError, ValueError):
+            pass
+        self.last_signature = None
+
+    def observe(self, status):
+        if not status:
+            return False
+        signature = tuple(status.get(key) for key in ("agent", "mode", "last_action"))
+        with self.lock:
+            if signature == self.last_signature:
+                return False
+            self.last_signature = signature
+            summary = status.get("last_action") or (
+                "Kxko started" if status.get("agent") == "running" else
+                "Kxko stopped" if status.get("agent") == "stopped" else "Kxko status updated"
+            )
+            item = {
+                "time": status.get("updated_at") or datetime.datetime.now().astimezone().isoformat(),
+                "state": status.get("agent", "unknown"),
+                "mode": status.get("mode"),
+                "summary": str(summary)[:240],
+            }
+            self.items.append(item)
+            self.items = self.items[-MAX_ACTIVITY:]
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.items, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.path)
+            return True
+
+    def recent(self):
+        with self.lock:
+            return list(reversed(self.items[-30:]))
+
+
 def send_media_key(vk):
     if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
     import ctypes
@@ -61,7 +106,7 @@ class ControlServer(ThreadingHTTPServer):
     allow_reuse_address = True
     def __init__(self, address, handler, token):
         super().__init__(address, handler)
-        self.pairing_token = token
+        self.pairing_token = token\n        self.activity = ActivityJournal(ACTIVITY_FILE)
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -159,7 +204,7 @@ def main():
     server = ControlServer((args.host, PORT), Handler, config["pairing_token"])
     logging.info("Kxko phone control server listening on port %s.", PORT)
     logging.info("Local addresses: %s", ", ".join(local_addresses()) or "not detected")
-    try: server.serve_forever(poll_interval=0.5)
+    def observe_activity():\n        while True:\n            try: server.activity.observe(json.loads(STATUS_FILE.read_text(encoding="utf-8")))\n            except (OSError, ValueError, TypeError): pass\n            time.sleep(2)\n    threading.Thread(target=observe_activity, name="KxkoActivityJournal", daemon=True).start()\n    try: server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt: logging.info("Phone control server shutting down.")
     finally: server.server_close()
 if __name__ == "__main__": main()
