@@ -1,0 +1,92 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from kxko_runtime.cycle_workspace import CycleWorkspace
+
+
+class CycleWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name)
+        self.workspace = self.repo / "workspace"
+        self.workspace.mkdir()
+        self.plugin = self.repo / "roblox_studio" / "KxkoRailBuilder.plugin.lua"
+        self.plugin.parent.mkdir()
+        self.plugin.write_text("-- original plugin\n", encoding="utf-8")
+
+    def executor(self, name, arguments):
+        path = Path(arguments["path"])
+        if not path.is_absolute():
+            path = self.workspace / path
+        if name == "read_file":
+            return {"success": True, "content": path.read_text(encoding="utf-8")}
+        if name == "edit_file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(arguments["content"], encoding="utf-8")
+            return {"success": True, "path": str(path)}
+        if name == "write_file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                return {"success": False, "error": "already exists"}
+            path.write_text(arguments["content"], encoding="utf-8")
+            return {"success": True, "path": str(path)}
+        raise AssertionError(name)
+
+    def test_existing_repository_file_is_staged_then_copied_back(self):
+        cycle = CycleWorkspace("rail-builder-task", workspace_root=self.workspace, repo_root=self.repo)
+        read = cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        self.assertTrue(read["success"])
+        edited = cycle.execute(self.executor, "edit_file", {
+            "path": str(self.plugin), "content": "-- improved plugin\n",
+        })
+        self.assertTrue(edited["success"])
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- original plugin\n")
+        staged = next(iter(cycle._files.values()))["staged_path"]
+        self.assertTrue((self.workspace / staged).is_file())
+
+        result = cycle.finalize()
+        self.assertTrue(result["success"])
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- improved plugin\n")
+        self.assertTrue((cycle.backups_root / "roblox_studio" / self.plugin.name).is_file())
+        self.assertTrue(cycle.observations_path.is_file())
+
+    def test_resumed_model_reuses_same_cycle_folder_and_file_mapping(self):
+        first = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
+        first.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        second = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
+        self.assertEqual(second.root, first.root)
+        self.assertIn("repo:roblox_studio/KxkoRailBuilder.plugin.lua", second._files)
+
+    def test_original_changed_during_task_is_not_overwritten(self):
+        cycle = CycleWorkspace("conflict-task", workspace_root=self.workspace, repo_root=self.repo)
+        cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        cycle.execute(self.executor, "edit_file", {
+            "path": str(self.plugin), "content": "-- staged edit\n",
+        })
+        self.plugin.write_text("-- concurrent owner edit\n", encoding="utf-8")
+        result = cycle.finalize()
+        self.assertFalse(result["success"])
+        self.assertEqual(result["copied_back"], [])
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- concurrent owner edit\n")
+        self.assertTrue((self.workspace / next(iter(cycle._files.values()))["staged_path"]).is_file())
+
+    def test_new_file_is_staged_and_committed_only_at_finalize(self):
+        cycle = CycleWorkspace("new-file-task", workspace_root=self.workspace, repo_root=self.repo)
+        target = self.workspace / "generated" / "module.py"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(target), "content": "VALUE = 42\n",
+        })
+        self.assertTrue(result["success"])
+        self.assertFalse(target.exists())
+        committed = cycle.finalize()
+        self.assertTrue(committed["success"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 42\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
