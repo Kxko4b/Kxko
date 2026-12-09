@@ -16,4 +16,8 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250401001" />
     <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.26100.1" />
   </ItemGroup>
+  <Target Name="GeneratePackageAssets" BeforeTargets="PrepareForBuild">
+    <MakeDir Directories="Assets" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$bytes=[Convert]::FromBase64String((Get-Content 'Assets/logo.png.b64' -Raw)); [IO.File]::WriteAllBytes('Assets/StoreLogo.png',$bytes); [IO.File]::WriteAllBytes('Assets/Square150x150Logo.png',$bytes); [IO.File]::WriteAllBytes('Assets/Square44x44Logo.png',$bytes)&quot;" />
+  </Target>
 </Project>
