@@ -75,12 +75,32 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def host_local(self):
-        host = self.headers.get("Host", "").split(":", 1)[0].strip("[]").lower()
-        if host in ("localhost", "127.0.0.1"): return True
+        # Validate the actual TCP peer as well as Host. A private-looking Host
+        # header alone is not proof that the caller is on the trusted LAN.
+        import ipaddress
+        peer_text = self.client_address[0].split("%", 1)[0]
         try:
-            import ipaddress
-            return ipaddress.ip_address(host).is_private
-        except ValueError: return False
+            peer = ipaddress.ip_address(peer_text)
+        except ValueError:
+            return False
+        if not (peer.is_private or peer.is_loopback):
+            return False
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlparse("//" + host_header).hostname
+            if not host:
+                return False
+            host = host.lower()
+            if host == "localhost":
+                return peer.is_loopback
+            host_ip = ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            return False
+        if host_ip.is_loopback:
+            return peer.is_loopback
+        # Accept only an address actually assigned to this PC, not any
+        # arbitrary RFC1918 address supplied in a forged Host header.
+        return str(host_ip) in local_addresses()
     def authorized(self):
         value = self.headers.get("Authorization", "")
         return value.startswith("Bearer ") and hmac.compare_digest(value[7:], self.server.pairing_token)
