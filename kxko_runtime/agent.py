@@ -17,6 +17,8 @@ import re
 import time
 from typing import Any, Callable, Iterable, Mapping
 
+from .cycle_workspace import CycleWorkspace
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -94,6 +96,7 @@ class ContinuousToolAgent:
         self.transport = transport
         self.tool_specs = {tool.name: tool for tool in tools}
         self.execute_tool = execute_tool
+        self._cycle_workspace: CycleWorkspace | None = None
         self.escalate_problem = escalate_problem
         self.checkpoint = checkpoint
         self.should_stop = should_stop or (lambda: False)
@@ -674,9 +677,7 @@ class ContinuousToolAgent:
         status: str,
         reason: str | None = None,
     ) -> None:
-        if self.checkpoint is None:
-            return
-        self.checkpoint({
+        snapshot = {
             "task_id": task_id,
             "messages": messages,
             "model": model,
@@ -691,7 +692,11 @@ class ContinuousToolAgent:
             ],
             "in_flight_calls": [dict(item) for item in self._in_flight_calls.values()],
             "updated_at": time.time(),
-        })
+        }
+        if self._cycle_workspace is not None:
+            self._cycle_workspace.checkpoint(snapshot)
+        if self.checkpoint is not None:
+            self.checkpoint(snapshot)
 
     def _compact_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Keep the original instruction and complete recent tool turns within a size budget."""
@@ -1090,7 +1095,10 @@ class ContinuousToolAgent:
             try:
                 if self.before_tool_execute is not None:
                     self.before_tool_execute(call)
-                result = self.execute_tool(name, arguments)
+                if self._cycle_workspace is not None:
+                    result = self._cycle_workspace.execute(self.execute_tool, name, arguments)
+                else:
+                    result = self.execute_tool(name, arguments)
             except Exception as error:
                 result = {
                     "success": False,
@@ -1603,6 +1611,20 @@ class ContinuousToolAgent:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
         ])
+        repo_root = Path(__file__).resolve().parents[1]
+        cycle_task_id = str(task_id or ("task-" + str(time.time_ns())))
+        self._cycle_workspace = CycleWorkspace(
+            cycle_task_id,
+            workspace_root=repo_root / "workspace",
+            repo_root=repo_root,
+        )
+        if messages and messages[0].get("role") == "system":
+            system_content = str(messages[0].get("content") or "")
+            if "ACTIVE CYCLE WORKSPACE:" not in system_content:
+                messages[0] = {
+                    **messages[0],
+                    "content": system_content + self._cycle_workspace.prompt_context(),
+                }
         if not messages:
             raise ValueError("An agent session needs an initial conversation.")
         turns = max(0, int(resume_turns))
@@ -1948,6 +1970,29 @@ class ContinuousToolAgent:
                                          tool_calls=tool_calls_total, status="active",
                                          reason="completion_not_verified")
                         continue
+                if self._cycle_workspace is not None:
+                    try:
+                        commit_result = self._cycle_workspace.finalize()
+                    except Exception as error:
+                        commit_result = {
+                            "success": False,
+                            "error": type(error).__name__ + ": " + str(error),
+                        }
+                    if commit_result.get("success") is not True:
+                        reason = "cycle_workspace_commit_conflict"
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "The task work is otherwise verified, but staged files were NOT copied back. "
+                                "A cycle commit conflict or write error occurred: "
+                                + self._json_text(commit_result, self.result_char_limit)
+                                + ". Do not claim the source files were updated. Preserve the staged work "
+                                "and ask for owner guidance if the conflict cannot be safely resolved."
+                            ),
+                        })
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="paused", reason=reason)
+                        return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="completed")
                 return AgentResult("completed", last_content, model, turns, tool_calls_total, messages)
