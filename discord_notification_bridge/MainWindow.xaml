@@ -2,7 +2,7 @@
     x:Class="Kxko.DiscordNotificationBridge.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Kxko Discord Notification Bridge">
+>
     <Grid Padding="24" RowSpacing="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
