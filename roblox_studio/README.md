@@ -39,8 +39,8 @@ connection every five seconds until it becomes available.
 5. Keep Kxko and Studio running.
 
 Roblox Studio must allow HTTP requests for plugins. If the plugin cannot reach
-`http://127.0.0.1:8765/health`, check Studio's HTTP request security setting.
-Do not expose this port on the LAN or internet.
+`http://127.0.0.1:8766/health`, check Studio's HTTP request security setting.
+Do not expose this port on the LAN or internet. The phone-control dashboard uses port 8765; the Roblox bridge uses 8766.
 
 ## Operations
 
