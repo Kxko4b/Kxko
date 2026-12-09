@@ -46,6 +46,19 @@ class PhoneControlServerTests(unittest.TestCase):
             self.assertNotIn("secret", status)
             self.assertNotIn("environment", status)
 
+    def test_local_request_requires_private_peer_and_this_pc_host(self):
+        class Request:
+            def __init__(self, host, peer):
+                self.headers = {"Host": host}
+                self.client_address = (peer, 12345)
+
+        with patch.object(server, "local_addresses", return_value=["192.168.1.20"]):
+            self.assertTrue(server.Handler.host_local(Request("192.168.1.20:8765", "192.168.1.44")))
+            self.assertFalse(server.Handler.host_local(Request("192.168.1.99:8765", "192.168.1.44")))
+            self.assertFalse(server.Handler.host_local(Request("192.168.1.20:8765", "8.8.8.8")))
+            self.assertTrue(server.Handler.host_local(Request("localhost:8765", "127.0.0.1")))
+            self.assertFalse(server.Handler.host_local(Request("localhost:8765", "192.168.1.44")))
+
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
             set(server.ALLOWED_ACTIONS),
