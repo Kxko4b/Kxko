@@ -877,6 +877,8 @@ def process_incidents() -> None:
                 else "repair_candidate" if repair_gate(
                     analysis, approval_mode.get("active") is True, item
                 )[0]
+                else "no_code_change_required" if isinstance(analysis, dict)
+                and analysis.get("code_change_required") is False
                 else "owner_review_required",
                 item=item, model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
                 details={
@@ -989,7 +991,12 @@ def process_incidents() -> None:
                         details=diagnosis["repair"],
                     )
             else:
-                record_incident(item, fingerprint, "diagnosed_owner_review_required", diagnosis)
+                terminal_status = (
+                    "diagnosed_no_code_change_required"
+                    if isinstance(analysis, dict) and analysis.get("code_change_required") is False
+                    else "diagnosed_owner_review_required"
+                )
+                record_incident(item, fingerprint, terminal_status, diagnosis)
         except Exception as error:
             record_incident(item, fingerprint, "escalation_failed", {
                 "error": redact(type(error).__name__ + ": " + str(error))[:3000]
