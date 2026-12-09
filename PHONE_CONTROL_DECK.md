@@ -1,0 +1,48 @@
+# Kxko Phone Control Deck
+
+The phone dashboard is hosted by the Windows PC and is designed for devices on
+the same trusted home Wi-Fi network. It does not use Supabase, a Discord bot,
+or a cloud relay.
+
+## Install
+
+1. Update the Kxko checkout to the branch containing this feature.
+2. Open PowerShell in the Kxko folder.
+3. Run: powershell -ExecutionPolicy Bypass -File .\install_phone_control.ps1
+4. Copy the pairing token printed by the installer.
+5. On the phone, open http://<PC-local-IP>:8765 and enter the token.
+
+The installer registers a Task Scheduler task that starts the server at the
+current Windows user's logon, waits 20 seconds for networking, and retries
+after failures. It also attempts to add a Windows Firewall rule limited to
+the Private profile and local subnet.
+
+The server starts at sign-in rather than before sign-in because Windows media
+sessions and notification access belong to the interactive user session.
+
+## Current implementation
+
+- Local-only HTTP server with a random pairing token.
+- Fixed allowlist for Kxko start, pause/stop, and restart commands, using the
+  existing Kxko sync manager command file.
+- Standard Windows media keys for previous, play/pause, and next.
+- Status endpoint returns only a small allowlist of Kxko status fields.
+- No arbitrary shell, filesystem, or Supabase access is exposed.
+
+Amazon Music track metadata, elapsed time, playlist browsing, five-repeat
+automation, and Windows Discord notification reading are not implemented in
+this initial server foundation yet. They require separate Windows session/API
+integration and must be validated on the target PC before being advertised as
+working.
+
+## Security notes
+
+Use this only on a trusted Private Wi-Fi network. The pairing token is stored
+under %LOCALAPPDATA%\KxkoControlDeck\config.json and in the phone browser's
+local storage. The server rejects non-private Host addresses and does not
+enable cross-origin API access. Do not configure router port forwarding or
+expose port 8765 to the public internet.
+
+To remove auto-start and the firewall rule, run:
+powershell -ExecutionPolicy Bypass -File .\uninstall_phone_control.ps1
+The uninstaller deliberately keeps the local config and token.
