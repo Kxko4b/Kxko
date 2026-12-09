@@ -131,6 +131,8 @@ class ContinuousToolAgent:
         self.learning_memory_path.parent.mkdir(parents=True, exist_ok=True)
         # Stop observation-only loops before they consume the whole overnight run.
         self._read_only_observation_streak = 0
+        self._task_requires_concrete_action = False
+        self._no_progress_completion_nudges = 0
         # Track recent call signatures so a model cannot repeat the same successful
         # observation or mutation forever without making progress. Entries are
         # (signature, mutating) tuples; a new mutation drops older read-only entries.
@@ -162,6 +164,15 @@ class ContinuousToolAgent:
         self._loop_guard_until = 0.0
         self._loop_guard_stage = 0
 
+    @staticmethod
+    def _task_requests_concrete_work(task: str) -> bool:
+        """Recognize task wording that promises an implementation or other artifact."""
+        text = str(task or "").casefold()
+        action_verbs = (
+            "implement", "build", "create", "develop", "write", "edit",
+            "fix", "update", "modify", "generate", "construct", "make ",
+        )
+        return any(re.search(r"\\b" + re.escape(verb.strip()) + r"\\b", text) for verb in action_verbs)
     @staticmethod
     def _json_text(value: Any, limit: int) -> str:
         try:
@@ -1678,6 +1689,8 @@ class ContinuousToolAgent:
         resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
+        self._task_requires_concrete_action = self._task_requests_concrete_work(task)
+        self._no_progress_completion_nudges = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
@@ -1993,6 +2006,27 @@ class ContinuousToolAgent:
                     )
                     continue
 
+                if self._task_requires_concrete_action and self._read_only_observation_streak >= 4:
+                    if self._no_progress_completion_nudges < 1:
+                        self._no_progress_completion_nudges += 1
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "You are about to finish an implementation task after observations only. "
+                                "The requested artifact has not been changed or verified. Use the evidence "
+                                "already collected to perform one concrete implementation action, then test "
+                                "it. Do not repeat reads, listings, searches, or capability discovery. If no "
+                                "authorized action is possible, state the precise blocker instead of claiming completion."
+                            ),
+                        })
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="active",
+                                         reason="implementation_task_needs_concrete_progress")
+                        continue
+                    reason = "task_stalled_after_observation_only"
+                    self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                     tool_calls=tool_calls_total, status="paused", reason=reason)
+                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 if finish_reason == "length":
                     reason = "model_output_truncated"
                     messages.append({
