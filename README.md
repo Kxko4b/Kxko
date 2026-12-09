@@ -25,6 +25,7 @@ Secrets stay in environment variables or the secret manager, never in Git. Brows
 
 Run the managed sync service rather than launching multiple agent copies. It applies safe fast-forward updates and restarts the managed agent after source changes.
 
+A new commit on `main` is picked up by the running sync manager on its next polling cycle. If a safe fast-forward pull succeeds, the manager restarts the managed agent so it loads the updated checkout. A stopped sync manager cannot be woken by a repository commit.
 
 ## Continuous owner-task execution
 
