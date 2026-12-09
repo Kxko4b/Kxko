@@ -1067,7 +1067,6 @@ def main() -> int:
 
     if args.manage_agent:
         ensure_recovery_supervisor()
-    log_offsets: dict[str, int] = {}
     mode, paused = "full", bool(args.start_paused)
     last_action = "manager started paused" if paused else "manager started"
     sync_label = "waiting for first check"
@@ -1089,14 +1088,14 @@ def main() -> int:
             except Exception:
                 logging.exception("Secondary repository sync pass failed; will retry.")
             finally:
-                # Forward diagnostics even when GitHub fetch/sync fails.
-                # Flush handlers first so the latest manager output is readable.
+                # Console output stays in local log files. Do not mirror log
+                # chunks into the Supabase activity feed: this generated a
+                # high-volume stream of low-value powershell_console rows.
                 for handler in logging.getLogger().handlers:
                     try:
                         handler.flush()
                     except Exception:
                         pass
-                forward_console_logs(bridge, log_offsets)
             try:
                 if args.manage_agent:
                     ensure_recovery_supervisor()
