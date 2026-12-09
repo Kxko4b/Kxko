@@ -46,7 +46,7 @@ function renderActivity(items){
   row.append(top,summary);if(item.mode){const mode=document.createElement("span");mode.className="muted";mode.textContent=item.mode+" mode";row.append(mode);}list.append(row);
  }
 }
-async function refresh(){try{const [data,activity,media]=await Promise.all([api("/api/status"),api("/api/activity"),api("/api/media")]);renderStatus(data.status||{});renderActivity(activity.items||[]);renderMedia(media.media||{});connection.textContent="Connected";connection.className="pill online";}catch(error){connection.textContent="Reconnecting";connection.className="pill offline";}}
+async function refresh(){try{const [data,activity,media,repeat]=await Promise.all([api("/api/status"),api("/api/activity"),api("/api/media"),api("/api/repeat")]);renderStatus(data.status||{});renderActivity(activity.items||[]);renderMedia(media.media||{});const state=repeat.repeat||{};document.getElementById("repeat-status").textContent=state.message||"Repeat-five is idle.";connection.textContent="Connected";connection.className="pill online";}catch(error){connection.textContent="Reconnecting";connection.className="pill offline";}}
 document.getElementById("pair-form").addEventListener("submit",async event=>{event.preventDefault();pairError.textContent="";try{await connect(tokenInput.value);}catch(error){pairError.textContent=error.message;}});
 document.querySelectorAll("[data-action]").forEach(button=>button.addEventListener("click",async()=>{
  button.disabled=true;try{const data=await api("/api/action",{method:"POST",body:JSON.stringify({action:button.dataset.action})});notify(data.message||"Command sent.");window.setTimeout(refresh,700);}catch(error){notify(error.message);}finally{button.disabled=false;}
