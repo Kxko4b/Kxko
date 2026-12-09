@@ -338,6 +338,9 @@ class CycleWorkspace:
             if original != self.repo_root and self.repo_root not in original.parents:
                 continue
             if original.is_file():
+                if not record.get("original_existed"):
+                    conflicts.append({"path": str(original), "reason": "new_target_created_during_cycle"})
+                    continue
                 current_hash = self._sha256(original)
                 expected_hash = record.get("original_sha256")
                 if expected_hash and current_hash != expected_hash:
