@@ -19,6 +19,6 @@
   </ItemGroup>
   <Target Name="GeneratePackageAssets" BeforeTargets="PrepareForBuild">
     <MakeDir Directories="Assets" />
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$bytes=[Convert]::FromBase64String((Get-Content 'Assets/logo.png.b64' -Raw)); [IO.File]::WriteAllBytes('Assets/StoreLogo.png',$bytes); [IO.File]::WriteAllBytes('Assets/Square150x150Logo.png',$bytes); [IO.File]::WriteAllBytes('Assets/Square44x44Logo.png',$bytes)&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$store=[Convert]::FromBase64String((Get-Content 'Assets/storelogo.png.b64' -Raw)); $tile=[Convert]::FromBase64String((Get-Content 'Assets/logo.png.b64' -Raw)); $small=[Convert]::FromBase64String((Get-Content 'Assets/square44.png.b64' -Raw)); [IO.File]::WriteAllBytes('Assets/StoreLogo.png',$store); [IO.File]::WriteAllBytes('Assets/Square150x150Logo.png',$tile); [IO.File]::WriteAllBytes('Assets/Square44x44Logo.png',$small)&quot;" />
   </Target>
 </Project>
