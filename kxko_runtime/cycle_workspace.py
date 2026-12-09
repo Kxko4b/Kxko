@@ -103,16 +103,20 @@ class CycleWorkspace:
             self.workspace_root / expanded,
             self.repo_root / expanded,
         ]
+        resolved_candidates = []
         for candidate in candidates:
             try:
                 resolved = candidate.resolve()
                 if resolved == self.repo_root or self.repo_root in resolved.parents:
                     if self.root == resolved or self.root in resolved.parents:
                         continue
-                    return resolved
+                    resolved_candidates.append(resolved)
             except (OSError, RuntimeError, ValueError):
                 continue
-        return None
+        for resolved in resolved_candidates:
+            if resolved.is_file():
+                return resolved
+        return resolved_candidates[0] if resolved_candidates else None
 
     def _file_key(self, target: Path) -> str:
         try:
@@ -325,6 +329,7 @@ class CycleWorkspace:
         """Copy verified staged repository files back, refusing concurrent source changes."""
         copied = []
         conflicts = []
+        candidates = []
         for key, record in self._files.items():
             staged = self.workspace_root / str(record.get("staged_path") or "")
             original = Path(str(record.get("original_path") or "")).resolve()
@@ -338,12 +343,19 @@ class CycleWorkspace:
                 if expected_hash and current_hash != expected_hash:
                     conflicts.append({"path": str(original), "reason": "original_changed_during_cycle"})
                     continue
-                backup = self.backups_root / Path(str(key).split(":", 1)[-1])
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(original, backup)
             elif record.get("original_existed"):
                 conflicts.append({"path": str(original), "reason": "original_disappeared_during_cycle"})
                 continue
+            candidates.append((key, record, staged, original))
+        if conflicts:
+            self._save_manifest("commit_conflict")
+            return {"success": False, "copied_back": [], "conflicts": conflicts,
+                    "cycle_folder": str(self.root)}
+        for key, record, staged, original in candidates:
+            if original.is_file():
+                backup = self.backups_root / Path(str(key).split(":", 1)[-1])
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original, backup)
             original.parent.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(prefix=original.name + ".", suffix=".cycle-tmp", dir=str(original.parent))
             os.close(fd)
