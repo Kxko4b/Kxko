@@ -626,6 +626,8 @@ def classify_tool_incident_reason(event: dict[str, Any]) -> str:
         or "no progress guard" in evidence
         or "repeating it cannot advance" in evidence
         or "repeated identical tool call" in evidence
+        or "four consecutive observations" in evidence
+        or "consecutive observations/searches" in evidence
     ):
         return "repeated_tool_call_no_progress"
     if raw_reason in TRIGGER_REASONS:
