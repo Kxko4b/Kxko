@@ -1541,12 +1541,8 @@ def answer_owner_messages(messages):
 
 
 def queue_phone_notification(kind, title, body, dedupe_key):
-    notification_id = hashlib.sha256(str(dedupe_key).encode("utf-8")).hexdigest()
-    queue_phone_command(
-        "notification",
-        {"kind": kind, "title": title, "body": body, "dedupe_key": notification_id},
-        event_id="notification:" + notification_id,
-    )
+    """Notifications are disabled; do not enqueue remote work or retry rows."""
+    return None
 
 
 def record_phone_activity(action, result, outcome, source_event_id=None):
@@ -4204,19 +4200,20 @@ def request_owner_stop(message):
 
 
 def watch_phone_stop_commands(stop_watcher):
-    """Poll only for the exact owner stop phrase; ordinary chat remains queued."""
+    """Check only the owner stop phrase; never run the full inbox poll here."""
     while not stop_watcher.is_set() and not STOP_EVENT.is_set() and phone_enabled():
         try:
-            response = PHONE.poll()
+            response = PHONE.poll_stop_commands()
             stops = [m for m in response.get("messages", [])
                      if isinstance(m, dict) and str(m.get("body", "")).strip().casefold() == "not today"]
-            for message in stops[:30]:
+            for message in stops[:10]:
                 request_owner_stop(message)
             if stops:
                 PHONE.acknowledge_messages([m.get("id") for m in stops if isinstance(m.get("id"), str)])
         except (PhoneBridgeError, AttributeError, TypeError):
             pass
-        stop_watcher.wait(1.0)
+        # The lightweight stop-only check runs every 10 seconds, not every second.
+        stop_watcher.wait(10.0)
 
 
 def last_windows_input_tick():
