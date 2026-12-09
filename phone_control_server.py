@@ -4,7 +4,7 @@ import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
-from phone_control_media import get_amazon_music_snapshot
+from phone_control_media import get_amazon_music_snapshot, RepeatFiveController
 ROOT = Path(__file__).resolve().parent
 WEB_ROOT = ROOT / "phone_control"
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck"
@@ -110,7 +110,7 @@ class ControlServer(ThreadingHTTPServer):
     def __init__(self, address, handler, token):
         super().__init__(address, handler)
         self.pairing_token = token
-        self.activity = ActivityJournal(ACTIVITY_FILE)
+        self.activity = ActivityJournal(ACTIVITY_FILE)\n        self.repeat_five = RepeatFiveController()
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -170,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path in ("/api/status", "/api/activity", "/api/media"):
+        if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
             if path == "/api/activity":
                 return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
