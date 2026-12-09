@@ -97,6 +97,16 @@ class PhoneControlServerTests(unittest.TestCase):
         })()
         self.assertIsNone(media.select_amazon_session(manager))
 
+    def test_repeat_five_controller_starts_idle_and_can_cancel(self):
+        controller = media.RepeatFiveController()
+        initial = controller.state()
+        self.assertFalse(initial["active"])
+        self.assertEqual(initial["target_plays"], 5)
+        result = controller.cancel()
+        self.assertTrue(result["ok"])
+        self.assertFalse(controller.state()["active"])
+        self.assertEqual(controller.state()["message"], "Repeat-five cancelled.")
+
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
             set(server.ALLOWED_ACTIONS),
