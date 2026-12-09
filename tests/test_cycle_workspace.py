@@ -88,6 +88,43 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(staged.read_text(encoding="utf-8"), "-- staged owner work\\n")
 
+    def test_read_only_research_is_cached_across_model_resume(self):
+        first_cycle = CycleWorkspace("research-cache-task", workspace_root=self.workspace, repo_root=self.repo)
+        calls = {"count": 0}
+
+        def executor(name, arguments):
+            calls["count"] += 1
+            return {"success": True, "matches": ["already found"]}
+
+        args = {
+            "name": "workspace.search_text",
+            "arguments": {"query": "rail builder plugin"},
+        }
+        first = first_cycle.execute(executor, "invoke_capability", args)
+        resumed_cycle = CycleWorkspace("research-cache-task", workspace_root=self.workspace, repo_root=self.repo)
+        second = resumed_cycle.execute(executor, "invoke_capability", args)
+        self.assertTrue(first["success"])
+        self.assertTrue(second["cached_observation"])
+        self.assertEqual(calls["count"], 1)
+
+    def test_successful_mutation_invalidates_read_only_cache(self):
+        cycle = CycleWorkspace("research-invalidation-task", workspace_root=self.workspace, repo_root=self.repo)
+        calls = {"count": 0}
+
+        def executor(name, arguments):
+            calls["count"] += 1
+            return {"success": True, "matches": [calls["count"]]}
+
+        args = {
+            "name": "workspace.search_text",
+            "arguments": {"query": "rail builder plugin"},
+        }
+        cycle.execute(executor, "invoke_capability", args)
+        cycle.execute(executor, "run_shell", {"shell": "python", "command": "print('changed')"})
+        refreshed = cycle.execute(executor, "invoke_capability", args)
+        self.assertNotIn("cached_observation", refreshed)
+        self.assertEqual(calls["count"], 3)
+
     def test_resumed_model_reuses_same_cycle_folder_and_file_mapping(self):
         first = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
         first.execute(self.executor, "read_file", {"path": str(self.plugin)})
