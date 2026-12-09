@@ -14,7 +14,7 @@
             <TextBlock Text="Kxko · Discord notifications" FontSize="24" FontWeight="SemiBold"/>
             <TextBlock Text="This companion forwards Discord notifications from Windows to your paired phone dashboard over localhost only." TextWrapping="Wrap"/>
         </StackPanel>
-        <Border Grid.Row="1" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Row="1" Padding="14" CornerRadius="8">
             <StackPanel Spacing="8">
                 <TextBlock Text="Privacy" FontWeight="SemiBold"/>
                 <TextBlock Text="Windows will ask for notification access. Only notifications identified by Windows as Discord are forwarded. No Discord login, bot, self-bot, cloud service, or notification-database access is used. Windows may provide shortened preview text." TextWrapping="Wrap"/>
