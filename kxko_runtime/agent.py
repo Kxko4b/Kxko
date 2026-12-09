@@ -172,7 +172,8 @@ class ContinuousToolAgent:
             "implement", "build", "create", "develop", "write", "edit",
             "fix", "update", "modify", "generate", "construct", "make ",
         )
-        return any(re.search(r"\\b" + re.escape(verb.strip()) + r"\\b", text) for verb in action_verbs)
+        return any(re.search(r"\b" + re.escape(verb.strip()) + r"\b", text) for verb in action_verbs)
+
     @staticmethod
     def _json_text(value: Any, limit: int) -> str:
         try:
