@@ -34,7 +34,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
         self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
-            (True, "strict_high_confidence_no_approval_gate"),
+            (False, "no_code_change_requested"),
         )
 
     def test_repeated_identical_tool_failure_is_preventively_repaired(self):
@@ -50,7 +50,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
         self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
-            (True, "strict_high_confidence_no_approval_gate"),
+            (False, "no_code_change_requested"),
         )
 
     def test_other_no_code_diagnoses_remain_handoff_only(self):
@@ -71,7 +71,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "confidence": "medium",
             "confidence_score": 20,
             "requires_owner_approval": True,
-            "code_change_required": False,
+            "code_change_required": True,
         }
         item = {"reason": "read_only_no_progress_loop"}
         self.assertEqual(
@@ -84,7 +84,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "confidence": "high",
             "confidence_score": 90,
             "requires_owner_approval": False,
-            "code_change_required": False,
+            "code_change_required": True,
             "safe_repair_plan": ["Choose a different action"],
             "verification_plan": ["Verify a fresh action is selected"],
         }
@@ -92,6 +92,18 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
         self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
+            (False, "no_code_change_requested"),
+        )
+
+    def test_explicit_code_change_still_passes_strict_repair_gate(self):
+        analysis = {
+            "confidence": "high",
+            "confidence_score": 90,
+            "requires_owner_approval": False,
+            "code_change_required": True,
+        }
+        self.assertEqual(
+            repair_gate(analysis, False, {"reason": "read_only_no_progress_loop"}),
             (True, "strict_high_confidence_no_approval_gate"),
         )
 
