@@ -79,3 +79,141 @@ def get_amazon_music_snapshot():
             "available": False,
             "message": "Amazon Music media details are temporarily unavailable. Make sure the Windows app is open and try again.",
         }
+
+
+class RepeatFiveController:
+    """Repeat one Amazon track five times using the session seek API.
+
+    The controller seeks back to the beginning only after observing the same
+    track reach its end. It stops if the session or track changes.
+    """
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._state = {
+            "active": False, "current_play": 0, "target_plays": 5,
+            "track": None, "message": "Not running",
+        }
+        self._thread = None
+        self._stop = threading.Event()
+
+    def state(self):
+        with self._lock:
+            return dict(self._state)
+
+    def _set(self, **values):
+        with self._lock:
+            self._state.update(values)
+
+    def start(self):
+        if self.state()["active"]:
+            return {"ok": False, "message": "A five-play repeat is already running."}
+        try:
+            prepared = asyncio.run(asyncio.wait_for(self._prepare(), timeout=6))
+        except ImportError:
+            return {"ok": False, "message": "Windows media integration is not installed."}
+        except Exception:
+            return {"ok": False, "message": "Could not access the Amazon Music session."}
+        if not prepared.get("ok"):
+            return {"ok": False, "message": prepared.get("message", "Amazon Music is not ready.")}
+        self._stop.clear()
+        self._set(
+            active=True, current_play=1, target_plays=5,
+            track=prepared["track"], message="Playing 1 of 5",
+        )
+        import threading
+        self._thread = threading.Thread(target=self._run, name="AmazonMusicRepeatFive", daemon=True)
+        self._thread.start()
+        return {"ok": True, "message": "Restarted the current track. Playing 1 of 5."}
+
+    async def _prepare(self):
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as SessionManager
+        manager = await SessionManager.request_async()
+        session = select_amazon_session(manager)
+        if session is None:
+            return {"ok": False, "message": "No Amazon Music playback session detected."}
+        props = await session.try_get_media_properties_async()
+        timeline = session.get_timeline_properties()
+        start = timeline.start_time.total_seconds()
+        duration = timeline.end_time.total_seconds() - start
+        if duration <= 0:
+            return {"ok": False, "message": "Amazon Music has not provided a usable track duration."}
+        if not props.title:
+            return {"ok": False, "message": "Amazon Music has not provided the current track title."}
+        seeked = await session.try_change_playback_position_async(
+            int(timeline.start_time.total_seconds() * 10_000_000)
+        )
+        if not seeked:
+            return {"ok": False, "message": "Amazon Music did not allow seeking this track."}
+        playback = session.get_playback_info()
+        status_name = str(getattr(playback.playback_status, "name", playback.playback_status)).casefold()
+        if "playing" not in status_name:
+            await session.try_play_async()
+        return {
+            "ok": True,
+            "track": {
+                "title": str(props.title or ""),
+                "artist": str(props.artist or props.album_artist or ""),
+                "album": str(props.album_title or ""),
+                "duration_seconds": duration,
+            },
+        }
+
+    async def _tick(self):
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as SessionManager
+        manager = await SessionManager.request_async()
+        session = select_amazon_session(manager)
+        if session is None:
+            return {"stop": "Amazon Music session disappeared."}
+        props = await session.try_get_media_properties_async()
+        signature = (
+            str(props.title or ""),
+            str(props.artist or props.album_artist or ""),
+            str(props.album_title or ""),
+        )
+        state = self.state()
+        expected = state["track"]
+        if signature != (expected["title"], expected["artist"], expected["album"]):
+            return {"stop": "Track changed; repeat-five stopped to avoid repeating the wrong song."}
+        playback = session.get_playback_info()
+        status_name = str(getattr(playback.playback_status, "name", playback.playback_status)).casefold()
+        if "playing" not in status_name:
+            return {}
+        timeline = session.get_timeline_properties()
+        start = timeline.start_time.total_seconds()
+        duration = timeline.end_time.total_seconds() - start
+        position = timeline.position.total_seconds() - start
+        if duration <= 0 or position < duration - 1.0:
+            return {}
+        completed = state["current_play"]
+        if completed >= 5:
+            return {"finished": True}
+        seeked = await session.try_change_playback_position_async(
+            int(timeline.start_time.total_seconds() * 10_000_000)
+        )
+        if not seeked:
+            return {"stop": "Amazon Music refused the seek request; repeat-five stopped."}
+        return {"next_play": completed + 1}
+
+    def _run(self):
+        while not self._stop.wait(0.5):
+            try:
+                result = asyncio.run(asyncio.wait_for(self._tick(), timeout=5))
+            except Exception:
+                self._set(active=False, message="Media session unavailable; repeat-five stopped.")
+                return
+            if result.get("stop"):
+                self._set(active=False, message=result["stop"])
+                return
+            if result.get("finished"):
+                self._set(active=False, current_play=5, message="Finished: 5 plays completed.")
+                return
+            if result.get("next_play"):
+                play = result["next_play"]
+                self._set(current_play=play, message=f"Playing {play} of 5")
+        self._set(active=False, message="Repeat-five cancelled.")
+
+    def cancel(self):
+        self._stop.set()
+        self._set(active=False, message="Repeat-five cancelled.")
+        return {"ok": True, "message": "Repeat-five cancelled."}
