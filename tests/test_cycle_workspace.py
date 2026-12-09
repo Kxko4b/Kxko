@@ -43,7 +43,7 @@ class CycleWorkspaceTests(unittest.TestCase):
         result = cycle.finalize()
         self.assertTrue(result["success"])
         self.assertEqual(result["copied_back"], [])
-        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- original plugin\\n")
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- original plugin\n")
 
     def test_existing_repository_file_is_staged_then_copied_back(self):
         cycle = CycleWorkspace("rail-builder-task", workspace_root=self.workspace, repo_root=self.repo)
