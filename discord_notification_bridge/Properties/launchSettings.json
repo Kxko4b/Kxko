@@ -1,0 +1,7 @@
+{
+  "profiles": {
+    "Kxko Discord Notification Bridge": {
+      "commandName": "MsixPackage"
+    }
+  }
+}
