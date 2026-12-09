@@ -119,5 +119,65 @@ class AgentLoopPolicyTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
 
 
+    def test_wrapped_workspace_search_counts_as_read_only_and_blocks_after_four(self):
+        calls = []
+        agent = self._agent(
+            lambda messages, tools, model: _final(),
+            lambda name, arguments: calls.append((name, arguments)) or {"success": True},
+            ["invoke_capability"],
+        )
+        for index in range(4):
+            call = {
+                "id": f"search-{index}",
+                "name": "invoke_capability",
+                "arguments": {
+                    "name": "workspace.search_text",
+                    "arguments": {"query": f"term-{index}", "extensions": [".lua"]},
+                },
+            }
+            _, result = agent._execute_one(call)
+            self.assertTrue(result["success"])
+        blocked_call = {
+            "id": "search-blocked",
+            "name": "invoke_capability",
+            "arguments": {
+                "name": "workspace.search_text",
+                "arguments": {"query": "another-term", "extensions": [".lua"]},
+            },
+        }
+        _, blocked = agent._execute_one(blocked_call)
+        self.assertEqual(blocked["error_type"], "read_only_no_progress_loop")
+        self.assertEqual(len(calls), 4)
+
+    def test_restored_wrapped_capability_observations_preserve_streak(self):
+        messages = []
+        for index in range(5):
+            call_id = f"nested-{index}"
+            messages.append({
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": call_id,
+                    "function": {
+                        "name": "invoke_capability",
+                        "arguments": json.dumps({
+                            "name": "workspace.search_text",
+                            "arguments": {"query": f"query-{index}"},
+                        }),
+                    },
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps({"success": True, "scanned_files": 0, "matches": []}),
+            })
+        agent = self._agent(
+            lambda messages, tools, model: _final(),
+            lambda name, arguments: {"success": True},
+            ["invoke_capability"],
+        )
+        agent._restore_read_only_observation_streak(messages)
+        self.assertEqual(agent._read_only_observation_streak, 4)
+
 if __name__ == "__main__":
     unittest.main()
