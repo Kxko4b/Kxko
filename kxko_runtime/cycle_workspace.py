@@ -7,6 +7,7 @@ model can continue without repeating completed research or reads.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -62,10 +63,18 @@ class CycleWorkspace:
         self.manifest_path = self.root / "manifest.json"
         self.observations_path = self.root / "observations.jsonl"
         self.state_path = self.root / "state.json"
+        self.cache_path = self.root / "read_cache.json"
         self.root.mkdir(parents=True, exist_ok=True)
         self.files_root.mkdir(parents=True, exist_ok=True)
         self._files: dict[str, dict[str, Any]] = {}
+        self._read_cache: dict[str, dict[str, Any]] = {}
         self._load_manifest()
+        try:
+            cache_payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if isinstance(cache_payload, dict):
+                self._read_cache = cache_payload
+        except (OSError, ValueError, TypeError):
+            self._read_cache = {}
 
     def _load_manifest(self) -> None:
         try:
@@ -161,6 +170,78 @@ class CycleWorkspace:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    @staticmethod
+    def _tool_identity(name: str, arguments: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+        if name == "invoke_capability":
+            capability = str(arguments.get("name") or "").casefold()
+            nested = arguments.get("arguments")
+            return capability, nested if isinstance(nested, Mapping) else {}
+        return name.casefold(), arguments
+
+    @classmethod
+    def _read_cache_key(cls, name: str, arguments: Mapping[str, Any]) -> str | None:
+        identity, payload = cls._tool_identity(name, arguments)
+        leaf = identity.rsplit(".", 1)[-1]
+        cacheable = {
+            "browser_search", "browser_open", "search_text", "directory_tree",
+            "file_metadata", "file_hash", "extract_research_brief",
+            "summarize_research", "inspect_blender_file", "list_files",
+            "list_external_files",
+        }
+        if leaf not in cacheable:
+            return None
+        raw = json.dumps({"tool": identity, "arguments": payload},
+                         sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _is_mutating_tool(name: str, arguments: Mapping[str, Any]) -> bool:
+        identity, _payload = CycleWorkspace._tool_identity(name, arguments)
+        leaf = identity.rsplit(".", 1)[-1]
+        if leaf in {"read_file", "list_files", "list_external_files", "search_text",
+                    "directory_tree", "file_metadata", "file_hash", "browser_search",
+                    "browser_open", "extract_research_brief", "summarize_research",
+                    "inspect_blender_file"}:
+            return False
+        return leaf.startswith((
+            "write_", "create_", "delete_", "remove_", "move_", "rename_",
+            "install_", "update_", "uninstall_", "apply_", "set_", "edit_",
+            "add_", "upload_", "run_", "execute_",
+        ))
+
+    def _save_read_cache(self) -> None:
+        # Keep the most recent 120 observations; cache entries expire after 15 minutes.
+        now = time.time()
+        self._read_cache = {
+            key: value for key, value in self._read_cache.items()
+            if isinstance(value, Mapping) and now - float(value.get("timestamp", 0)) <= 900
+        }
+        if len(self._read_cache) > 120:
+            ordered = sorted(self._read_cache.items(),
+                             key=lambda item: float(item[1].get("timestamp", 0)))
+            self._read_cache = dict(ordered[-120:])
+        self._write_json(self.cache_path, self._read_cache)
+
+    def _cached_result(self, key: str) -> Any | None:
+        entry = self._read_cache.get(key)
+        if not isinstance(entry, Mapping) or time.time() - float(entry.get("timestamp", 0)) > 900:
+            self._read_cache.pop(key, None)
+            return None
+        result = copy.deepcopy(entry.get("result"))
+        if isinstance(result, Mapping):
+            result = dict(result)
+            result["cached_observation"] = True
+            result["source"] = "cycle_workspace"
+            result["note"] = "This successful observation is already recorded in this task cycle; no new tool call was made."
+        return result
+
+    def _invalidate_read_cache(self) -> None:
+        self._read_cache.clear()
+        try:
+            self._save_read_cache()
+        except OSError:
+            pass
+
     def _record_observation(self, name: str, arguments: Mapping[str, Any], result: Any) -> None:
         row = {
             "timestamp": time.time(),
@@ -212,8 +293,26 @@ class CycleWorkspace:
         else:
             file_name, file_args, wrapped = name, dict(arguments), False
         leaf = file_name.rsplit(".", 1)[-1]
+        cache_key = self._read_cache_key(name, arguments)
+        if cache_key:
+            cached = self._cached_result(cache_key)
+            if cached is not None:
+                self._record_observation(name, arguments, cached)
+                return cached
+
         if leaf not in {"read_file", "write_file", "edit_file"}:
             result = executor(name, arguments)
+            if self._successful(result) and cache_key:
+                self._read_cache[cache_key] = {
+                    "timestamp": time.time(),
+                    "result": _safe_value(result),
+                }
+                try:
+                    self._save_read_cache()
+                except OSError:
+                    pass
+            elif self._successful(result) and self._is_mutating_tool(name, arguments):
+                self._invalidate_read_cache()
             self._record_observation(name, arguments, result)
             return result
 
@@ -313,6 +412,7 @@ class CycleWorkspace:
                 record["staged_sha256"] = self._sha256(staged)
                 self._files[key] = record
                 self._save_manifest()
+            self._invalidate_read_cache()
         self._record_observation(name, arguments, result)
         return result
 
