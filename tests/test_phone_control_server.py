@@ -118,7 +118,7 @@ class PhoneControlServerTests(unittest.TestCase):
         self.assertNotIn("extra", clean[0])
         self.assertLessEqual(len(server.sanitize_discord_notifications([{"body": "x" * 5000}])[0]["body"]), 1200)
         with self.assertRaises(ValueError):
-            server.sanitize_discord_notifications([{}] * 51)
+            server.sanitize_discord_notifications([{}] * 41)
 
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
