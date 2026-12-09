@@ -17,3 +17,5 @@ button.secondary{background:#26334c;color:var(--text)}.media-controls{display:gr
 .now-playing{padding:14px 0 8px}.track-title{font-size:1.08rem!important;font-weight:700;color:var(--text)!important;margin:0 0 2px}.track-artist{font-size:.9rem!important;margin:0 0 2px}.now-playing .muted{margin:2px 0 10px}.progress-track{height:6px;border-radius:20px;background:#303c55;overflow:hidden;margin-top:12px}.progress-fill{height:100%;width:0%;border-radius:20px;background:var(--accent);transition:width .25s linear}.timeline-labels{display:flex;justify-content:space-between;color:var(--muted);font-size:.72rem;margin-top:5px}
 
 .repeat-controls{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:12px}.repeat-controls button{font-size:.84rem;padding:11px 8px}
+
+.discord-item{overflow-wrap:anywhere}.discord-item strong{font-size:.9rem}.discord-item p{white-space:pre-wrap}
