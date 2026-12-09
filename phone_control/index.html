@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111827"><title>Kxko Control Deck</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body><main class="shell">
+<header class="top"><div><p class="eyebrow">LOCAL CONTROL DECK</p><h1>Kxko</h1></div><span id="connection" class="pill offline">Offline</span></header>
+<section id="pairing" class="panel">
+<h2>Connect this phone</h2><p>Enter the pairing token shown by the Kxko setup script on your PC.</p>
+<form id="pair-form"><label for="token">Pairing token</label><input id="token" type="password" autocomplete="off" spellcheck="false" required><button type="submit">Connect</button></form>
+<p id="pair-error" class="error" role="status"></p></section>
+<div id="dashboard" hidden>
+<section class="panel"><div class="section-heading"><h2>Kxko</h2><span id="agent-state" class="muted">Checking…</span></div>
+<div class="button-grid"><button data-action="kxko.start">Start</button><button class="secondary" data-action="kxko.pause">Pause</button><button class="secondary" data-action="kxko.restart">Restart</button></div>
+<p id="agent-detail" class="muted">Waiting for status…</p></section>
+<section class="panel"><div class="section-heading"><h2>Amazon Music</h2><span class="muted">Windows media controls</span></div>
+<div class="media-controls"><button class="secondary" data-action="media.previous" aria-label="Previous track">⏮</button><button data-action="media.play_pause" aria-label="Play or pause">▶ / ⏸</button><button class="secondary" data-action="media.next" aria-label="Next track">⏭</button></div>
+<p class="muted">These send standard media keys to the active Windows media session. Track details and playlist browsing are not enabled in this first server build.</p></section>
+<p class="footnote">This page communicates only with your PC over your home Wi-Fi.</p><button id="disconnect" class="link-button">Disconnect this phone</button></div>
+<div id="toast" role="status" aria-live="polite"></div></main><script src="/app.js" defer></script></body></html>
