@@ -320,6 +320,24 @@ class RecoverySupervisorTests(unittest.TestCase):
             "text": json.dumps({"unified_diff": "diff --git a/a.py b/a.py\\n--- a/a.py\\n+++ b/a.py\\n@@ -1 +1 @@\\n-old\\n+new"}),
         }))
 
+    def test_observation_only_guard_output_is_classified_as_no_progress_loop(self):
+        event = {
+            "reason": "tool_failure",
+            "tool": "invoke_capability",
+            "operation": "workspace.search_text",
+            "result": {
+                "success": False,
+                "error": (
+                    "Stopped this read-only action: the task has made four consecutive "
+                    "observations/searches without taking a concrete action."
+                ),
+            },
+        }
+        self.assertEqual(
+            supervisor.classify_tool_incident_reason(event),
+            "repeated_tool_call_no_progress",
+        )
+
     def test_missing_roblox_instance_is_not_classified_as_plugin_read_block(self):
         event = {
             "reason": "tool_failure",
