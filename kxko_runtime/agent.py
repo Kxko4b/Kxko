@@ -279,13 +279,65 @@ class ContinuousToolAgent:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _is_mutating_call(name: str, operation: str | None = None) -> bool:
+    def _capability_name(arguments: Any) -> str:
+        """Return the nested capability selected by invoke_capability."""
+        if not isinstance(arguments, Mapping):
+            return ""
+        return str(
+            arguments.get("name")
+            or arguments.get("capability")
+            or arguments.get("capability_name")
+            or ""
+        ).strip()
+
+    @classmethod
+    def _is_read_only_action(
+        cls, name: str, arguments: Any = None, operation: str | None = None
+    ) -> bool:
+        """Classify wrapped capability calls by the action they actually execute."""
+        if name == "discover_capabilities":
+            return True
+        if name == "roblox_studio":
+            return str(operation or "").casefold() in {"status", "explorer", "read_script"}
+        if name in {
+            "observe_desktop", "share_desktop_screenshot",
+            "desktop.foreground_application", "list_applications",
+            "list_external_files", "read_file", "browser_search", "browser_open",
+        }:
+            return True
+        if name != "invoke_capability":
+            return False
+        capability = cls._capability_name(arguments).casefold()
+        leaf = capability.rsplit(".", 1)[-1]
+        return capability in {
+            "workspace.search_text", "workspace.directory_tree",
+            "workspace.file_metadata", "workspace.file_hash",
+            "browser.extract_research_brief", "browser.summarize_research",
+            "desktop.foreground_application", "list_external_files",
+            "read_file", "inspect_blender_file",
+        } or leaf in {
+            "search_text", "directory_tree", "file_metadata", "file_hash",
+            "extract_research_brief", "summarize_research",
+        }
+
+    @staticmethod
+    def _is_mutating_call(
+        name: str, operation: str | None = None, arguments: Any = None
+    ) -> bool:
         """Return whether a successful call can change external state."""
         if name == "roblox_studio":
             return str(operation or "").casefold() in {
                 "create_instance", "scenery_batch", "update_instance",
                 "delete_instance", "write_script", "playtest",
             }
+        if name == "invoke_capability":
+            capability = ContinuousToolAgent._capability_name(arguments).casefold()
+            leaf = capability.rsplit(".", 1)[-1]
+            if capability == "roblox_studio":
+                nested = arguments.get("arguments", {}) if isinstance(arguments, Mapping) else {}
+                nested_operation = nested.get("operation") if isinstance(nested, Mapping) else None
+                return ContinuousToolAgent._is_mutating_call("roblox_studio", nested_operation)
+            name = leaf or capability
         if name in {"run_shell", "write_file"}:
             return True
         prefixes = (
@@ -395,7 +447,7 @@ class ContinuousToolAgent:
                 if name == "roblox_studio":
                     canonical = self._canonical_roblox_arguments(arguments)
                     operation = str(canonical.get("operation") or "") or None
-                mutating = self._is_mutating_call(name, operation)
+                mutating = self._is_mutating_call(name, operation, arguments)
                 restored.append((
                     self._call_progress_signature(name, arguments, operation),
                     mutating,
@@ -408,11 +460,6 @@ class ContinuousToolAgent:
 
     def _restore_read_only_observation_streak(self, messages: list[dict[str, Any]]) -> None:
         """Restore consecutive successful observations after a task resume."""
-        read_only_names = {
-            "discover_capabilities", "observe_desktop", "share_desktop_screenshot",
-            "desktop.foreground_application", "list_applications",
-            "list_external_files", "read_file", "browser_search", "browser_open",
-        }
         results = {
             str(message.get("tool_call_id")): message
             for message in messages
@@ -431,7 +478,20 @@ class ContinuousToolAgent:
                 if not isinstance(function, Mapping):
                     continue
                 name = str(function.get("name") or "")
-                if name not in read_only_names:
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        call_arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        call_arguments = {}
+                else:
+                    call_arguments = raw_arguments
+                operation = (
+                    call_arguments.get("operation")
+                    if name == "roblox_studio" and isinstance(call_arguments, Mapping)
+                    else None
+                )
+                if not self._is_read_only_action(name, call_arguments, operation):
                     streak = 0
                     continue
                 result_message = results.get(str(call.get("id") or ""))
@@ -900,15 +960,7 @@ class ContinuousToolAgent:
             canonical_arguments = self._canonical_roblox_arguments(arguments, operation)
             operation = canonical_arguments.get("operation") or operation
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
-        read_only_action = (
-            name == "discover_capabilities"
-            or observation
-            or name in {
-                "observe_desktop", "share_desktop_screenshot",
-                "desktop.foreground_application", "list_applications",
-                "list_external_files", "read_file", "browser_search", "browser_open",
-            }
-        )
+        read_only_action = self._is_read_only_action(name, arguments, operation)
         no_progress_blocked = read_only_action and self._read_only_observation_streak >= 4
         if not read_only_action:
             self._read_only_observation_streak = 0
