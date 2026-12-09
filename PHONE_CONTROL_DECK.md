@@ -26,7 +26,7 @@ sessions and notification access belong to the interactive user session.
 - Fixed allowlist for Kxko start, pause/stop, and restart commands, using the
   existing Kxko sync manager command file.
 - Standard Windows media keys for previous, play/pause, and next.
-- Status endpoint returns only a small allowlist of Kxko status fields.
+- Status endpoint returns only a small allowlist of Kxko status fields.\n- Activity panel builds a small local timeline from changes to the supervisor status file; it does not display raw logs or use Supabase.
 - No arbitrary shell, filesystem, or Supabase access is exposed.
 
 Amazon Music track metadata, elapsed time, playlist browsing, five-repeat
