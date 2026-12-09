@@ -169,8 +169,10 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path == "/api/status":
+        if path in ("/api/status", "/api/activity"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            if path == "/api/activity":
+                return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
