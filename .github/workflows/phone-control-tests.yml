@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - "phone_control_server.py"
+      - "phone_control_media.py"
       - "phone_control/**"
       - "tests/test_phone_control_server.py"
       - ".github/workflows/phone-control-tests.yml"
   push:
     branches:
       - "feature/local-wifi-control-deck"
+      - "feature/phone-control-repeat-five"
     paths:
       - "phone_control_server.py"
       - "phone_control/**"
