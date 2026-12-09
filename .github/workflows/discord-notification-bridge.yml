@@ -34,11 +34,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=Kxko" -KeyUsage DigitalSignature -FriendlyName "Kxko Discord Bridge CI" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(1)
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Kxko" -FriendlyName "Kxko Discord Bridge CI" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(1)
           New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\artifacts" | Out-Null
           Export-Certificate -Cert $cert -FilePath "$env:GITHUB_WORKSPACE\artifacts\KxkoDiscordNotificationBridge.cer" | Out-Null
           dotnet restore "discord_notification_bridge/DiscordNotificationBridge.csproj"
-          dotnet publish "discord_notification_bridge/DiscordNotificationBridge.csproj" -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=true -p:PackageCertificateThumbprint=$($cert.Thumbprint)
+          dotnet publish "discord_notification_bridge/DiscordNotificationBridge.csproj" -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:AppxPackageSigningEnabled=true -p:PackageCertificateThumbprint=$($cert.Thumbprint)
           $package = Get-ChildItem -Path "$env:GITHUB_WORKSPACE\discord_notification_bridge" -Recurse -Filter "*.msix" | Select-Object -First 1
           if (-not $package) {
             $package = Get-ChildItem -Path "$env:GITHUB_WORKSPACE" -Recurse -Filter "*.msix" | Where-Object { $_.FullName -notmatch "\\artifacts\\" } | Select-Object -First 1
