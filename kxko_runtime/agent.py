@@ -350,6 +350,46 @@ class ContinuousToolAgent:
         )
         return name.startswith(prefixes)
 
+    @staticmethod
+    def _preflight_tool_arguments(name: str, arguments: Any) -> dict[str, Any] | None:
+        """Reject malformed file/shell calls before they reach a real executor."""
+        if not isinstance(arguments, Mapping):
+            return {"success": False, "status": "invalid_arguments",
+                    "error_type": "tool_arguments_not_object",
+                    "error": "Tool arguments must be a JSON object."}
+
+        tool_name = name
+        payload: Mapping[str, Any] = arguments
+        if name == "invoke_capability":
+            capability = ContinuousToolAgent._capability_name(arguments).casefold()
+            tool_name = capability.rsplit(".", 1)[-1]
+            nested = arguments.get("arguments")
+            if tool_name in {"read_file", "write_file", "edit_file"}:
+                if not isinstance(nested, Mapping):
+                    return {"success": False, "status": "invalid_arguments",
+                            "error_type": "file_tool_arguments_not_object",
+                            "error": "invoke_capability for a file action requires an arguments object."}
+                payload = nested
+
+        if tool_name in {"read_file", "write_file", "edit_file"}:
+            path = payload.get("path")
+            if not isinstance(path, str) or not path.strip():
+                return {"success": False, "status": "invalid_arguments",
+                        "error_type": "file_path_required",
+                        "error": tool_name + " requires a non-empty string path."}
+            if tool_name in {"write_file", "edit_file"}:
+                if "content" not in payload or not isinstance(payload.get("content"), str):
+                    return {"success": False, "status": "invalid_arguments",
+                            "error_type": "file_content_must_be_string",
+                            "error": tool_name + " requires content as a string. No file operation was executed."}
+
+        if tool_name == "run_shell":
+            shell = payload.get("shell")
+            if not isinstance(shell, str) or shell.casefold() not in {"powershell", "cmd", "python"}:
+                return {"success": False, "status": "invalid_arguments",
+                        "error_type": "unsupported_shell",
+                        "error": "run_shell shell must be exactly powershell, cmd, or python. No command was executed."}
+        return None
     def _repeated_call_block(self, name: str, occurrences: int) -> dict[str, Any]:
         return {
             "success": False,
@@ -382,6 +422,23 @@ class ContinuousToolAgent:
                 "directly in your next step; do not read the same path again. For an "
                 "existing file use edit_file with both path and complete updated content. "
                 "write_file is only for creating a genuinely new file."
+            )
+        if name in {"edit_file", "write_file"} and not failed:
+            return (
+                "The file change succeeded in the active cycle workspace. Do not rewrite "
+                "the same file again merely to restate the change. Continue to a meaningful "
+                "verification step now: run the relevant syntax/test command, inspect the "
+                "result, and fix only a concrete failure. Keep the existing cycle file as "
+                "the source of truth; do not create numbered duplicate versions."
+            )
+        if isinstance(result, Mapping) and result.get("error_type") in {
+            "read_only_no_progress_loop", "repeated_tool_loop_diversion",
+        }:
+            return (
+                "The observation loop has been stopped. Do not issue another read, list, "
+                "search, status, or capability-discovery call. Use the evidence already in "
+                "the conversation to make one relevant implementation change or run a "
+                "meaningful test. If neither is possible, report the exact blocker."
             )
         if name == "write_file" and failed:
             if "missing fields" in detail.casefold() or "malformed write_file" in detail.casefold():
@@ -956,13 +1013,14 @@ class ContinuousToolAgent:
         return None
 
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
-        diversion = self._loop_guard_result(call["name"])
+        name = call["name"]
+        arguments = call.get("arguments")
+        preflight_error = self._preflight_tool_arguments(name, arguments)
+        diversion = self._loop_guard_result(name)
         if diversion is not None:
             return call, diversion
-        spec = self.tool_specs.get(call["name"])
+        spec = self.tool_specs.get(name)
         cache_key = None
-        name = call["name"]
-        arguments = call["arguments"]
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
         if name == "roblox_studio":
             canonical_arguments = self._canonical_roblox_arguments(arguments, operation)
@@ -1074,7 +1132,9 @@ class ContinuousToolAgent:
                               "note": "Duplicate diary write suppressed; continue with a new action."}
                 return call, cached
 
-        if repeat_blocked:
+        if preflight_error is not None:
+            result = preflight_error
+        elif repeat_blocked:
             result = self._repeated_call_block(name, repeat_occurrences)
         elif no_progress_blocked:
             result = {
