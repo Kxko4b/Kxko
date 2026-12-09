@@ -10,7 +10,9 @@ STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoContro
 CONFIG_FILE = STATE_DIR / "config.json"
 LOG_FILE = STATE_DIR / "server.log"
 BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
-STATUS_FILE = BASE / "desktop_status.json"\nACTIVITY_FILE = STATE_DIR / "activity.json"\nMAX_ACTIVITY = 60
+STATUS_FILE = BASE / "desktop_status.json"
+ACTIVITY_FILE = STATE_DIR / "activity.json"
+MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 8192
@@ -106,7 +108,8 @@ class ControlServer(ThreadingHTTPServer):
     allow_reuse_address = True
     def __init__(self, address, handler, token):
         super().__init__(address, handler)
-        self.pairing_token = token\n        self.activity = ActivityJournal(ACTIVITY_FILE)
+        self.pairing_token = token
+        self.activity = ActivityJournal(ACTIVITY_FILE)
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -204,7 +207,13 @@ def main():
     server = ControlServer((args.host, PORT), Handler, config["pairing_token"])
     logging.info("Kxko phone control server listening on port %s.", PORT)
     logging.info("Local addresses: %s", ", ".join(local_addresses()) or "not detected")
-    def observe_activity():\n        while True:\n            try: server.activity.observe(json.loads(STATUS_FILE.read_text(encoding="utf-8")))\n            except (OSError, ValueError, TypeError): pass\n            time.sleep(2)\n    threading.Thread(target=observe_activity, name="KxkoActivityJournal", daemon=True).start()\n    try: server.serve_forever(poll_interval=0.5)
+    def observe_activity():
+        while True:
+            try: server.activity.observe(json.loads(STATUS_FILE.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError): pass
+            time.sleep(2)
+    threading.Thread(target=observe_activity, name="KxkoActivityJournal", daemon=True).start()
+    try: server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt: logging.info("Phone control server shutting down.")
     finally: server.server_close()
 if __name__ == "__main__": main()
