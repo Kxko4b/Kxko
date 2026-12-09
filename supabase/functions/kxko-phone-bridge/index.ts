@@ -57,30 +57,6 @@ async function rest(method: string, table: string, query: string, body?: unknown
   return txt ? JSON.parse(txt) : null;
 }
 
-async function pushKxkoNotification(title: string, body: string) {
-  // Reuse the project's existing server-only FCM sender. The service-role key
-  // never leaves this Edge Function and is not exposed to the Android client.
-  const baseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-  if (!baseUrl || !KEY) return;
-  try {
-    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/functions/v1/send-test-notification", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + KEY,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ title, body, type: "kxko" }),
-    });
-    if (!response.ok) {
-      console.error("Kxko push delivery failed: HTTP " + response.status + " " + (await response.text()).slice(0, 200));
-    }
-  } catch (error) {
-    // Persisted chat/notification rows remain available in the V2 panel even
-    // if Firebase is temporarily unreachable.
-    console.error("Kxko push delivery error", error);
-  }
-}
-
 async function signChatAttachment(value: any) {
   const attachment = value && typeof value === "object" ? value : {};
   const path = text(attachment.path, 700);
@@ -187,6 +163,15 @@ async function poll() {
   };
 }
 
+async function pollStopCommands() {
+  // Dedicated low-cost endpoint for the stop watcher. It does not fetch
+  // permission history, the full inbox, or automatic-approval state.
+  const messages = await rest("GET", "kxko_messages",
+    "?select=id,conversation_id,body&owner_id=eq." + OWNER_ID +
+    "&sender=eq.user&status=eq.sent&body=ilike.not%20today&order=created_at.asc&limit=10");
+  return { messages: messages ?? [] };
+}
+
 async function ackMessages(ids: unknown[]) {
   const valid = ids.filter(isUuid);
   if (!valid.length) return {};
@@ -245,15 +230,6 @@ async function activity(b: any) {
   return { updated: Boolean(existing?.length), source_event_id: sourceId };
 }
 
-async function thought(b: any) {
-  await rest("POST", "kxko_thoughts", "", {
-    owner_id: OWNER_ID, category: text(b.category, 60) || "reflection",
-    body: text(b.body, 4000),
-    source_kind: b.source_kind === "generated" ? "generated_summary" : "recorded",
-  }, "return=minimal");
-  return {};
-}
-
 async function message(b: any) {
   if (!isUuid(b.conversation_id)) return { error: "invalid conversation_id" };
   const type = MESSAGE_TYPES.includes(b.message_type) ? b.message_type : "message";
@@ -268,20 +244,6 @@ async function message(b: any) {
   if (isUuid(b.id)) { row.id = b.id; row.client_id = b.id; }
   await rest("POST", "kxko_messages?on_conflict=id", "", row,
     "resolution=ignore-duplicates,return=minimal");
-  if (replyBody.trim()) {
-    await pushKxkoNotification(type === "question" ? "Kxko has a question" : "Kxko replied", replyBody.slice(0, 500));
-  }
-  return {};
-}
-
-async function notification(b: any) {
-  const title = text(b.title, 200) || "Kxko alert";
-  const body = text(b.body, 1000);
-  await rest("POST", "kxko_notifications", "", {
-    owner_id: OWNER_ID, kind: text(b.kind, 60) || "info",
-    title, body,
-  }, "return=minimal");
-  await pushKxkoNotification(title, body);
   return {};
 }
 
@@ -451,10 +413,6 @@ async function permissionRequest(b: any) {
     return { created: true, auto_approved: true, authorization_mode: automaticReason.mode };
   }
 
-  await pushKxkoNotification(
-    "Kxko needs your permission",
-    (summary + (reason ? "\\n" + reason : "")).slice(0, 500)
-  );
   return { created: true };
 }
 
@@ -567,6 +525,7 @@ Deno.serve(async (req) => {
   try {
     switch (b?.command) {
       case "poll": return json(await poll());
+      case "poll_stop_commands": return json(await pollStopCommands());
       case "ack_messages": return json(await ackMessages(Array.isArray(b.ids) ? b.ids : []));
       case "ack_permissions": {
         const ids = Array.isArray(b.ids) ? b.ids.filter(isUuid) : [];
@@ -578,9 +537,9 @@ Deno.serve(async (req) => {
       case "permission_status":
         return json(await permissionStatus(b));
       case "activity": return json(await activity(b));
-      case "thought": return json(await thought(b));
+      case "thought": return json({ disabled: true });
       case "message": return json(await message(b));
-      case "notification": return json(await notification(b));
+      case "notification": return json({ disabled: true });
       case "permission_request": return json(await permissionRequest(b));
       default: return json({ error: "unknown command" }, 400);
     }
