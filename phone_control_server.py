@@ -155,7 +155,8 @@ class ActivityJournal:
             except (ValueError, TypeError, OverflowError):
                 return 0.0
 
-        return sorted(unique.values(), key=timestamp, reverse=True)[:30]
+        ordered = sorted(enumerate(unique.values()), key=lambda pair: (timestamp(pair[1]), pair[0]), reverse=True)
+        return [item for _, item in ordered[:30]]
 
 
 def sanitize_discord_notifications(incoming):
