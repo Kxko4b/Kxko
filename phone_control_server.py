@@ -19,7 +19,7 @@ MEDIA_KEYS = {"media.play_pause": 0xB3, "media.previous": 0xB1, "media.next": 0x
 def load_config():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict) and isinstance(data.get("pairing_token"), str) and len(data["pairing_token"]) >= 32: return data
     except (OSError, ValueError): pass
     data = {"pairing_token": secrets.token_urlsafe(32), "created_at": int(time.time())}
@@ -39,8 +39,16 @@ def safe_status():
     try:
         data = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
         if not isinstance(data, dict): return {}
-        allowed = ("agent_running", "agent_pid", "mode", "paused", "status", "last_action", "updated_at", "message")
-        return {key: data[key] for key in allowed if key in data}
+        agent_state = data.get("agent")
+        return {
+            "agent_running": agent_state == "running",
+            "agent_pid": data.get("pid"),
+            "mode": data.get("mode"),
+            "paused": agent_state == "stopped",
+            "last_action": data.get("last_action"),
+            "updated_at": data.get("updated_at"),
+            "message": data.get("sync"),
+        }
     except (OSError, ValueError): return {}
 def send_media_key(vk):
     if os.name != "nt": raise RuntimeError("Media-key control is supported on Windows only.")
