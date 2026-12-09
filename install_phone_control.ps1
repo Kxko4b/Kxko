@@ -1,7 +1,12 @@
 [CmdletBinding()]
-param([string]$KxkoHome = $PSScriptRoot,[int]$Port = 8765)
+param([string]$KxkoHome,[int]$Port = 8765)
 $ErrorActionPreference = "Stop"
-$KxkoHome = (Resolve-Path $KxkoHome).Path
+# PowerShell can evaluate a parameter default before the script-root automatic
+# variable is populated. Resolve the script location explicitly instead.
+if ([string]::IsNullOrWhiteSpace($KxkoHome)) { $KxkoHome = $PSScriptRoot }
+if ([string]::IsNullOrWhiteSpace($KxkoHome)) { $KxkoHome = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if ([string]::IsNullOrWhiteSpace($KxkoHome)) { $KxkoHome = (Get-Location).Path }
+$KxkoHome = (Resolve-Path -LiteralPath $KxkoHome).Path
 $Server = Join-Path $KxkoHome "phone_control_server.py"
 if (-not (Test-Path $Server)) { throw "phone_control_server.py was not found in $KxkoHome" }
 $PythonCommand = Get-Command python.exe -ErrorAction Stop
