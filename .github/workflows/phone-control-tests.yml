@@ -1,0 +1,30 @@
+name: Phone Control Deck Tests
+
+on:
+  pull_request:
+    paths:
+      - "phone_control_server.py"
+      - "phone_control/**"
+      - "tests/test_phone_control_server.py"
+      - ".github/workflows/phone-control-tests.yml"
+  push:
+    branches:
+      - "feature/local-wifi-control-deck"
+    paths:
+      - "phone_control_server.py"
+      - "phone_control/**"
+      - "tests/test_phone_control_server.py"
+      - ".github/workflows/phone-control-tests.yml"
+
+jobs:
+  phone-control-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run phone control server unit tests
+        run: python -m unittest discover -s tests -p "test_phone_control_server.py" -v
