@@ -31,7 +31,7 @@ sessions and notification access belong to the interactive user session.
 - Status endpoint returns only a small allowlist of Kxko status fields.\n- Activity panel builds a small local timeline from changes to the supervisor status file; it does not display raw logs or use Supabase.
 - No arbitrary shell, filesystem, or Supabase access is exposed.
 
-Amazon Music track metadata and elapsed time are now implemented but still need validation on the target Windows PC and Amazon Music app. Playlist browsing, five-repeat automation, and Windows Discord notification reading are not implemented yet.
+Amazon Music metadata and elapsed time are implemented. Repeat-five is implemented using the Windows media-session seek API, but both features still need validation on the target Windows PC and Amazon Music app. Playlist browsing is not exposed by the Windows media-session API; it requires Amazon Music's separate Web API, which is currently beta and access-controlled. Windows Discord notification reading is also not implemented yet.
 
 ## Security notes
 
