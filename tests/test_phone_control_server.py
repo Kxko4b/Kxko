@@ -1,0 +1,61 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import phone_control_server as server
+
+
+class PhoneControlServerTests(unittest.TestCase):
+    def test_pairing_token_is_generated_and_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            config_file = state_dir / "config.json"
+            with patch.object(server, "STATE_DIR", state_dir), patch.object(server, "CONFIG_FILE", config_file):
+                first = server.load_config()
+                second = server.load_config()
+            self.assertGreaterEqual(len(first["pairing_token"]), 32)
+            self.assertEqual(first["pairing_token"], second["pairing_token"])
+            self.assertTrue(config_file.exists())
+
+    def test_invalid_config_is_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            config_file = state_dir / "config.json"
+            config_file.write_text('{"pairing_token":"short"}', encoding="utf-8")
+            with patch.object(server, "STATE_DIR", state_dir), patch.object(server, "CONFIG_FILE", config_file):
+                config = server.load_config()
+            self.assertGreaterEqual(len(config["pairing_token"]), 32)
+
+    def test_safe_status_exposes_only_allowlisted_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status_file = Path(directory) / "desktop_status.json"
+            status_file.write_text(json.dumps({
+                "agent": "running",
+                "pid": 123,
+                "mode": "full",
+                "sync": "ready",
+                "secret": "must-not-leak",
+                "environment": {"TOKEN": "must-not-leak"},
+            }), encoding="utf-8")
+            with patch.object(server, "STATUS_FILE", status_file):
+                status = server.safe_status()
+            self.assertTrue(status["agent_running"])
+            self.assertEqual(status["agent_pid"], 123)
+            self.assertNotIn("secret", status)
+            self.assertNotIn("environment", status)
+
+    def test_only_declared_actions_are_available(self):
+        self.assertEqual(
+            set(server.ALLOWED_ACTIONS),
+            {"kxko.start", "kxko.pause", "kxko.restart"},
+        )
+        self.assertEqual(
+            set(server.MEDIA_KEYS),
+            {"media.play_pause", "media.previous", "media.next"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
