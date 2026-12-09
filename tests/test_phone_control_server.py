@@ -84,7 +84,7 @@ class PhoneControlServerTests(unittest.TestCase):
                 "id": "tool-1", "time": "2026-12-09T18:02:00+01:00",
                 "state": "tool", "outcome": "completed",
                 "summary": "Wrote a file — Completed",
-            }) + "\\n", encoding="utf-8")
+            }) + "\n", encoding="utf-8")
             incident_db = root / "recovery_incidents.sqlite3"
             with sqlite3.connect(incident_db) as con:
                 con.execute(
