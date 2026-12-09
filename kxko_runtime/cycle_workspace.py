@@ -385,6 +385,8 @@ class CycleWorkspace:
                     conflicts.append({"path": str(original), "reason": "original_changed_during_cycle"})
                     continue
             elif record.get("original_existed"):
+                if staged_hash == expected_hash:
+                    continue
                 conflicts.append({"path": str(original), "reason": "original_disappeared_during_cycle"})
                 continue
             candidates.append((key, record, staged, original))
