@@ -4,6 +4,7 @@ import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from phone_control_media import get_amazon_music_snapshot
 ROOT = Path(__file__).resolve().parent
 WEB_ROOT = ROOT / "phone_control"
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck"
@@ -169,10 +170,12 @@ class Handler(BaseHTTPRequestHandler):
             kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path in ("/api/status", "/api/activity"):
+        if path in ("/api/status", "/api/activity", "/api/media"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
             if path == "/api/activity":
                 return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
+            if path == "/api/media":
+                return self.reply(200, {"ok": True, "media": get_amazon_music_snapshot()})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):

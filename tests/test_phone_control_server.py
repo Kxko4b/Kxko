@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import phone_control_server as server
+import phone_control_media as media
 
 
 class PhoneControlServerTests(unittest.TestCase):
@@ -71,6 +72,30 @@ class PhoneControlServerTests(unittest.TestCase):
             self.assertEqual(len(items), 2)
             self.assertEqual(items[0]["summary"], changed["last_action"])
             self.assertEqual(json.loads((Path(directory) / "activity.json").read_text(encoding="utf-8")), list(reversed(items)))
+
+    def test_media_session_selection_only_accepts_amazon(self):
+        class Session:
+            def __init__(self, app_id):
+                self.source_app_user_model_id = app_id
+
+        amazon = Session("AmazonMusic.exe")
+        browser = Session("Microsoft.MicrosoftEdge_8wekyb3d8bbwe")
+        manager = type("Manager", (), {
+            "get_sessions": lambda self: [browser, amazon],
+            "get_current_session": lambda self: browser,
+        })()
+        self.assertIs(media.select_amazon_session(manager), amazon)
+
+    def test_media_session_selection_returns_none_for_other_apps(self):
+        class Session:
+            source_app_user_model_id = "Spotify.exe"
+
+        session = Session()
+        manager = type("Manager", (), {
+            "get_sessions": lambda self: [session],
+            "get_current_session": lambda self: session,
+        })()
+        self.assertIsNone(media.select_amazon_session(manager))
 
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
