@@ -1,6 +1,8 @@
 import json
 import tempfile
+import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -119,6 +121,48 @@ class PhoneControlServerTests(unittest.TestCase):
         self.assertLessEqual(len(server.sanitize_discord_notifications([{"body": "x" * 5000}])[0]["body"]), 1200)
         with self.assertRaises(ValueError):
             server.sanitize_discord_notifications([{}] * 41)
+
+    def test_discord_feed_requires_pairing_token_and_accepts_loopback_companion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(server, "ACTIVITY_FILE", Path(directory) / "activity.json"):
+                httpd = server.ControlServer(("127.0.0.1", 0), server.Handler, "pairing-token-" + "x" * 32)
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                url = f"http://127.0.0.1:{httpd.server_port}/api/discord/notifications"
+                try:
+                    payload = json.dumps({"items": [{
+                        "id": "discord-1",
+                        "title": "New message",
+                        "body": "Hello from Discord",
+                        "created_at": "2026-12-09T18:00:00Z",
+                        "unexpected": "must not be stored",
+                    }]}).encode("utf-8")
+                    request = urllib.request.Request(
+                        url, data=payload, method="POST",
+                        headers={"Authorization": "Bearer " + httpd.pairing_token,
+                                 "Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(request, timeout=3) as response:
+                        accepted = json.loads(response.read().decode("utf-8"))
+                    self.assertTrue(accepted["ok"])
+                    self.assertEqual(accepted["received"], 1)
+
+                    get_request = urllib.request.Request(
+                        url, headers={"Authorization": "Bearer " + httpd.pairing_token}
+                    )
+                    with urllib.request.urlopen(get_request, timeout=3) as response:
+                        feed = json.loads(response.read().decode("utf-8"))
+                    self.assertEqual(feed["items"][0]["body"], "Hello from Discord")
+                    self.assertNotIn("unexpected", feed["items"][0])
+                    self.assertTrue(feed["last_sync"])
+
+                    denied = urllib.request.Request(url)
+                    with self.assertRaises(Exception):
+                        urllib.request.urlopen(denied, timeout=3)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+                    thread.join(timeout=3)
 
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
