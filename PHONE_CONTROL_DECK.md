@@ -31,7 +31,7 @@ sessions and notification access belong to the interactive user session.
 - Status endpoint returns only a small allowlist of Kxko status fields.\n- Activity panel builds a small local timeline from changes to the supervisor status file; it does not display raw logs or use Supabase.
 - No arbitrary shell, filesystem, or Supabase access is exposed.
 
-Amazon Music metadata and elapsed time are implemented. Repeat-five is implemented using the Windows media-session seek API, but both features still need validation on the target Windows PC and Amazon Music app. Playlist browsing is not exposed by the Windows media-session API; it requires Amazon Music's separate Web API, which is currently beta and access-controlled. Windows Discord notification reading is also not implemented yet.
+Amazon Music metadata and elapsed time are implemented. Repeat-five is implemented using the Windows media-session seek API, but both features still need validation on the target Windows PC and Amazon Music app. Playlist browsing is not exposed by the Windows media-session API; it requires Amazon Music's separate Web API, which is currently beta and access-controlled. A separate packaged Windows companion now uses the documented User Notification Listener API. It requests Windows permission explicitly, filters notifications by Discord app identity, and sends only the available title/body/time fields to the local server over loopback. It does not use a Discord bot, self-bot, Discord API, cloud relay, or Windows notification database. The companion must be built and installed separately; it is not installed by the Python server installer.
 
 ## Security notes
 
@@ -45,3 +45,11 @@ expose port 8765 to the public internet.
 To remove auto-start and the firewall rule, run:
 powershell -ExecutionPolicy Bypass -File .\uninstall_phone_control.ps1
 The uninstaller deliberately keeps the local config and token.
+
+## Discord notification companion (experimental)
+
+The source project is in `discord_notification_bridge/`. Build it on Windows with Visual Studio 2022 / Windows App SDK support or the matching .NET SDK and MSIX tooling. Install the resulting MSIX package, launch **Kxko Discord Notification Bridge**, and select **Allow access and start**. Windows displays its own permission prompt; if access is denied, change it in Windows Settings. Keep the companion running while you want notifications forwarded.
+
+The companion reads the pairing token from `%LOCALAPPDATA%\\KxkoControlDeck\\config.json` and posts to `127.0.0.1:8765`. The server accepts that ingestion endpoint only from loopback clients and only with the pairing token. The phone dashboard reads the authenticated Discord feed. Notifications are kept in memory by the server (up to 60 entries) and are cleared when the server restarts. Windows only exposes the notification preview content it has; truncated previews cannot be expanded by this integration.
+
+This is an experimental first implementation and requires Windows build/runtime validation before relying on it. The User Notification Listener capability is declared in the package manifest and may require platform/store capability approval depending on distribution route.
