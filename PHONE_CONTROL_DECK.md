@@ -39,8 +39,9 @@ working.
 
 Use this only on a trusted Private Wi-Fi network. The pairing token is stored
 under %LOCALAPPDATA%\KxkoControlDeck\config.json and in the phone browser's
-local storage. The server rejects non-private Host addresses and does not
-enable cross-origin API access. Do not configure router port forwarding or
+local storage. The server checks both the connecting device's private/loopback IP and that
+the Host address is actually assigned to this PC (or loopback for local access).
+It does not enable cross-origin API access. Do not configure router port forwarding or
 expose port 8765 to the public internet.
 
 To remove auto-start and the firewall rule, run:
