@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping
 
 from .cycle_workspace import CycleWorkspace
+from .activity import record_tool_activity
 
 
 @dataclass(frozen=True)
@@ -1193,6 +1194,11 @@ class ContinuousToolAgent:
             failed = bool(self.is_tool_failure(result))
         except Exception:
             failed = self._is_failure(result)
+        try:
+            record_tool_activity(name, arguments, result, failed=failed)
+        except Exception:
+            # Activity is best-effort and must never interfere with tool execution.
+            pass
         if not failed:
             if mutating_action:
                 # A successful state change makes earlier observations stale, but

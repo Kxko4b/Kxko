@@ -13,6 +13,8 @@ LOG_FILE = STATE_DIR / "server.log"
 BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 STATUS_FILE = BASE / "desktop_status.json"
 ACTIVITY_FILE = STATE_DIR / "activity.json"
+TOOL_ACTIVITY_FILE = BASE / "activity_events.jsonl"
+SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
@@ -94,8 +96,67 @@ class ActivityJournal:
             return True
 
     def recent(self):
+        # Merge real tool outcomes with the small agent-state timeline and
+        # NVIDIA supervisor incident journal. Never ingest raw console output.
+        merged = []
         with self.lock:
-            return list(reversed(self.items[-30:]))
+            merged.extend(self.items[-30:])
+
+        try:
+            lines = TOOL_ACTIVITY_FILE.read_text(encoding="utf-8").splitlines()[-1000:]
+            for line in lines:
+                try:
+                    item = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(item, dict) and item.get("summary") and item.get("time"):
+                    merged.append(item)
+        except OSError:
+            pass
+
+        if SUPERVISOR_DB.exists():
+            try:
+                import sqlite3
+                uri = SUPERVISOR_DB.resolve().as_uri() + "?mode=ro"
+                with sqlite3.connect(uri, uri=True, timeout=1) as con:
+                    rows = con.execute(
+                        "SELECT task_id, reason, status, updated_at FROM incidents "
+                        "ORDER BY updated_at DESC LIMIT 30"
+                    ).fetchall()
+                for task_id, reason, status, updated_at in rows:
+                    stamp = datetime.datetime.fromtimestamp(
+                        float(updated_at), datetime.timezone.utc
+                    ).astimezone().isoformat()
+                    merged.append({
+                        "id": "supervisor:" + str(task_id) + ":" + str(updated_at),
+                        "time": stamp,
+                        "state": "supervisor",
+                        "outcome": str(status),
+                        "summary": "NVIDIA supervisor · "
+                            + str(status).replace("_", " ")
+                            + " · " + str(reason).replace("_", " "),
+                    })
+            except (OSError, ValueError, TypeError, sqlite3.Error):
+                pass
+
+        unique = {}
+        for item in merged:
+            key = str(item.get("id") or (
+                item.get("time"), item.get("state"), item.get("summary")
+            ))
+            unique[key] = item
+
+        def timestamp(item):
+            try:
+                value = datetime.datetime.fromisoformat(
+                    str(item.get("time", "")).replace("Z", "+00:00")
+                )
+                return value.timestamp()
+            except (ValueError, TypeError, OverflowError):
+                return 0.0
+
+        ordered = sorted(enumerate(unique.values()), key=lambda pair: (timestamp(pair[1]), pair[0]), reverse=True)
+        return [item for _, item in ordered[:30]]
 
 
 def sanitize_discord_notifications(incoming):

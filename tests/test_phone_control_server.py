@@ -75,6 +75,61 @@ class PhoneControlServerTests(unittest.TestCase):
             self.assertEqual(items[0]["summary"], changed["last_action"])
             self.assertEqual(json.loads((Path(directory) / "activity.json").read_text(encoding="utf-8")), list(reversed(items)))
 
+    def test_activity_journal_merges_tool_and_supervisor_events_without_console_logs(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            events_file = root / "activity_events.jsonl"
+            events_file.write_text(json.dumps({
+                "id": "tool-1", "time": "2026-12-09T18:02:00+01:00",
+                "state": "tool", "outcome": "completed",
+                "summary": "Wrote a file — Completed",
+            }) + "\n", encoding="utf-8")
+            incident_db = root / "recovery_incidents.sqlite3"
+            with sqlite3.connect(incident_db) as con:
+                con.execute(
+                    "CREATE TABLE incidents (task_id TEXT, reason TEXT, status TEXT, updated_at REAL)"
+                )
+                con.execute(
+                    "INSERT INTO incidents VALUES (?, ?, ?, ?)",
+                    ("task-1", "repeated_tool_failure", "diagnosis_completed", 1796835720.0),
+                )
+            journal = server.ActivityJournal(root / "activity.json")
+            with patch.object(server, "TOOL_ACTIVITY_FILE", events_file), patch.object(
+                server, "SUPERVISOR_DB", incident_db
+            ):
+                journal.observe({
+                    "agent": "running", "mode": "full", "last_action": "manager started",
+                    "updated_at": "2026-12-09T18:01:00+01:00",
+                })
+                items = journal.recent()
+            summaries = [item["summary"] for item in items]
+            self.assertIn("Wrote a file — Completed", summaries)
+            self.assertTrue(any("NVIDIA supervisor" in value for value in summaries))
+            self.assertTrue(any("manager started" in value for value in summaries))
+            self.assertFalse(any("powershell_console" in value for value in summaries))
+
+    def test_tool_activity_journal_does_not_store_arguments_or_raw_results(self):
+        import kxko_runtime.activity as activity
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            journal_file = root / "activity_events.jsonl"
+            with patch.object(activity, "_STATE_DIR", root), patch.object(
+                activity, "_ACTIVITY_FILE", journal_file
+            ):
+                activity.record_tool_activity(
+                    "run_shell",
+                    {"shell": "powershell", "command": "echo PRIVATE_COMMAND"},
+                    {"success": False, "error_type": "tool_exception", "output": "PRIVATE_OUTPUT"},
+                    failed=True,
+                )
+            event = json.loads(journal_file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(event["state"], "tool")
+            self.assertEqual(event["outcome"], "failed")
+            self.assertIn("Ran a shell command", event["summary"])
+            self.assertNotIn("PRIVATE_COMMAND", journal_file.read_text(encoding="utf-8"))
+            self.assertNotIn("PRIVATE_OUTPUT", journal_file.read_text(encoding="utf-8"))
+
     def test_media_session_selection_only_accepts_amazon(self):
         class Session:
             def __init__(self, app_id):
