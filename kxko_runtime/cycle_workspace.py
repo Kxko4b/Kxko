@@ -168,8 +168,13 @@ class CycleWorkspace:
             "result": _safe_value(result),
         }
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.observations_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        try:
+            with self.observations_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        except OSError:
+            # Observation persistence must never turn a successful real action
+            # into a reported tool failure. The checkpoint writer retries state.
+            return
 
     @staticmethod
     def _successful(result: Any) -> bool:
@@ -220,6 +225,25 @@ class CycleWorkspace:
         key = self._file_key(target)
         record = self._files.get(key)
         if leaf == "read_file":
+            if record:
+                staged = self.workspace_root / str(record.get("staged_path") or "")
+                if staged.is_file():
+                    current_hash = self._sha256(target) if target.is_file() else None
+                    expected_hash = record.get("original_sha256")
+                    if current_hash == expected_hash:
+                        try:
+                            cached_content = staged.read_text(encoding="utf-8")
+                            result = {
+                                "success": True,
+                                "content": cached_content,
+                                "cached_observation": True,
+                                "source": "cycle_workspace",
+                                "note": "Returned the existing cycle copy; no source-file read was repeated.",
+                            }
+                            self._record_observation(name, arguments, result)
+                            return result
+                        except (OSError, UnicodeError):
+                            pass
             result = executor(name, arguments)
             if self._successful(result):
                 content = self._read_content(result)
@@ -234,7 +258,7 @@ class CycleWorkspace:
                     self._files[key] = {
                         "original_path": str(target),
                         "staged_path": staged_rel,
-                        "original_existed": True,
+                        "original_existed": target.is_file(),
                         "original_sha256": self._sha256(target) if target.is_file() else None,
                         "staged_sha256": self._sha256(staged),
                     }
