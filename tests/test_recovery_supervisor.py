@@ -284,6 +284,42 @@ class RecoverySupervisorTests(unittest.TestCase):
         self.assertEqual(incident["message"], "Read file failed")
         self.assertIn("File does not exist", incident["evidence"])
 
+    def test_repeated_loop_notifications_for_one_task_are_deduplicated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            queue = Path(temp) / "nvidia_incident_queue.jsonl"
+            events = []
+            for index in range(12):
+                events.append({
+                    "event_id": f"event-{index}",
+                    "task_id": "same-task",
+                    "tool": "invoke_capability",
+                    "operation": "workspace.search_text",
+                    "arguments": {"query": f"term-{index}"},
+                    "result": {"success": False, "error": "read-only no-progress guard"},
+                    "error": "read-only no-progress guard",
+                    "reason": "read_only_no_progress_loop",
+                    "created_at": 1000 + index,
+                })
+            queue.write_text(
+                "".join(json.dumps(event) + "\\n" for event in events),
+                encoding="utf-8",
+            )
+            with patch.object(supervisor, "STATE_DIR", Path(temp)):
+                incidents = supervisor.read_tool_incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["event_id"], "event-11")
+        self.assertEqual(incidents[0]["task_id"], "same-task")
+
+    def test_empty_patch_response_is_not_mistaken_for_a_diff(self):
+        self.assertFalse(supervisor.patch_payload_has_diff({
+            "provider": "nvidia",
+            "text": json.dumps({"unified_diff": ""}),
+        }))
+        self.assertTrue(supervisor.patch_payload_has_diff({
+            "provider": "nvidia",
+            "text": json.dumps({"unified_diff": "diff --git a/a.py b/a.py\\n--- a/a.py\\n+++ b/a.py\\n@@ -1 +1 @@\\n-old\\n+new"}),
+        }))
+
     def test_missing_roblox_instance_is_not_classified_as_plugin_read_block(self):
         event = {
             "reason": "tool_failure",
