@@ -107,6 +107,19 @@ class PhoneControlServerTests(unittest.TestCase):
         self.assertFalse(controller.state()["active"])
         self.assertEqual(controller.state()["message"], "Repeat-five cancelled.")
 
+    def test_discord_notifications_are_bounded_and_sanitized(self):
+        clean = server.sanitize_discord_notifications([
+            {"id": "42", "title": "Discord ping", "body": "Hello", "created_at": "2026-12-09T18:00:00Z", "extra": "secret"},
+            {"title": "", "body": ""},
+            "not-an-object",
+        ])
+        self.assertEqual(len(clean), 1)
+        self.assertEqual(clean[0]["title"], "Discord ping")
+        self.assertNotIn("extra", clean[0])
+        self.assertLessEqual(len(server.sanitize_discord_notifications([{"body": "x" * 5000}])[0]["body"]), 1200)
+        with self.assertRaises(ValueError):
+            server.sanitize_discord_notifications([{}] * 51)
+
     def test_only_declared_actions_are_available(self):
         self.assertEqual(
             set(server.ALLOWED_ACTIONS),
