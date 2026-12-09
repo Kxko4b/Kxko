@@ -510,6 +510,31 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
     return payload
 
 
+class NoPatchProposed(RuntimeError):
+    """The repair provider explicitly returned no source diff."""
+
+
+def patch_payload_has_diff(payload: Any) -> bool:
+    """Distinguish an intentional empty diff from a malformed repair response."""
+    if not isinstance(payload, dict):
+        return False
+    raw = payload.get("text", "")
+    if not isinstance(raw, str):
+        return False
+    raw = raw.strip().lstrip("\\ufeff")
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("unified_diff"), str):
+        return bool(parsed["unified_diff"].strip())
+    candidate = raw
+    if candidate.startswith("```"):
+        lines = candidate.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            candidate = "\\n".join(lines[1:-1]).strip()
+    return candidate.startswith(("diff --git ", "--- ")) and len(candidate.splitlines()) >= 4
+
 def report_supabase_event(
     event_type: str,
     status: str,
@@ -880,9 +905,17 @@ def process_incidents() -> None:
 
                     diagnosis["owner_approval_active"] = approval_mode.get("active") is True
                     diagnosis["authorization_mode"] = approval_mode.get("mode", "normal")
+                    def request_nonempty_patch(current: dict[str, Any]) -> dict[str, Any]:
+                        payload = ask_nvidia_patch(item, current, logs)
+                        if not patch_payload_has_diff(payload):
+                            raise NoPatchProposed(
+                                "NVIDIA explicitly returned an empty unified_diff; no source patch was proposed."
+                            )
+                        return payload
+
                     repair = apply_nvidia_repair(
                         ROOT, item["task_id"], diagnosis,
-                        lambda current: ask_nvidia_patch(item, current, logs),
+                        request_nonempty_patch,
                         owner_approval_active=approval_mode.get("active") is True,
                     )
                     diagnosis["repair"] = repair
@@ -925,6 +958,21 @@ def process_incidents() -> None:
                             "deployed": bool(repair.get("deployed")),
                             "deployment": deployment_summary,
                         },
+                    )
+                except NoPatchProposed as no_patch:
+                    diagnosis["repair"] = {
+                        "status": "no_patch_proposed",
+                        "error": redact(str(no_patch))[:1000],
+                    }
+                    record_incident(item, fingerprint, "diagnosed_no_patch_proposed", diagnosis)
+                    LOG.warning(
+                        "NVIDIA diagnosis did not produce a source patch; no repair was applied | task=%s",
+                        item["task_id"],
+                    )
+                    report_supabase_event(
+                        "repair_skipped", "no_patch_proposed", item=item,
+                        model=diagnosis.get("model"), cycle_id=diagnosis.get("cycle_id"),
+                        details=diagnosis["repair"],
                     )
                 except Exception as repair_error:
                     diagnosis["repair"] = {
