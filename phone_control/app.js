@@ -11,7 +11,7 @@ async function connect(candidate){
  token=candidate.trim();const data=await api("/api/status");localStorage.setItem(tokenKey,token);pairing.hidden=true;dashboard.hidden=false;pairError.textContent="";
  connection.textContent="Connected";connection.className="pill online";renderStatus(data.status||{});
  await refresh();
- if(refreshTimer)window.clearInterval(refreshTimer);refreshTimer=window.setInterval(refresh,3000);if(mediaTimer)window.clearInterval(mediaTimer);mediaTimer=window.setInterval(paintTimeline,1000);
+ if(refreshTimer)window.clearInterval(refreshTimer);refreshTimer=window.setInterval(refresh,1000);if(mediaTimer)window.clearInterval(mediaTimer);mediaTimer=window.setInterval(paintTimeline,1000);
 }
 function renderStatus(status){
  const running=status.agent_running;document.getElementById("agent-state").textContent=running===true?"Running":running===false?"Stopped":"Status unavailable";
