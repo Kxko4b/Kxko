@@ -521,7 +521,7 @@ def patch_payload_has_diff(payload: Any) -> bool:
     raw = payload.get("text", "")
     if not isinstance(raw, str):
         return False
-    raw = raw.strip().lstrip("\\ufeff")
+    raw = raw.strip().lstrip("\ufeff")
     try:
         parsed = json.loads(raw)
     except (TypeError, ValueError):
@@ -532,7 +532,7 @@ def patch_payload_has_diff(payload: Any) -> bool:
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         if len(lines) >= 3 and lines[-1].strip() == "```":
-            candidate = "\\n".join(lines[1:-1]).strip()
+            candidate = "\n".join(lines[1:-1]).strip()
     return candidate.startswith(("diff --git ", "--- ")) and len(candidate.splitlines()) >= 4
 
 def report_supabase_event(
@@ -670,7 +670,7 @@ def read_tool_incidents() -> list[dict[str, Any]]:
             dedupe_key = (task_id, reason)
         else:
             error_text = str(event.get("error") or event.get("result") or "")[:500].casefold()
-            error_text = re.sub(r"\\d+", "#", re.sub(r"\\s+", " ", error_text)).strip()
+            error_text = re.sub(r"\d+", "#", re.sub(r"\s+", " ", error_text)).strip()
             dedupe_key = (task_id, reason, tool, operation, error_text)
         candidate = {
             "event_id": str(event["event_id"])[:200],
