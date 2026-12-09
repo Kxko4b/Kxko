@@ -31,6 +31,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_ai_gateway_compaction.py' -v
       - name: Test persistent cycle workspace
         run: python -m unittest discover -s tests -p 'test_cycle_workspace.py' -v
+      - name: Test agent tool preflight and progress guidance
+        run: python -m unittest discover -s tests -p 'test_agent_tool_preflight.py' -v
       - name: Test Roblox action pipeline
         run: python -m unittest discover -s tests -p 'test_roblox_action_pipeline.py' -v
       - name: Test Roblox game priority and recovery
