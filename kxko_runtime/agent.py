@@ -364,11 +364,11 @@ class ContinuousToolAgent:
             capability = ContinuousToolAgent._capability_name(arguments).casefold()
             tool_name = capability.rsplit(".", 1)[-1]
             nested = arguments.get("arguments")
-            if tool_name in {"read_file", "write_file", "edit_file"}:
+            if tool_name in {"read_file", "write_file", "edit_file", "run_shell"}:
                 if not isinstance(nested, Mapping):
                     return {"success": False, "status": "invalid_arguments",
-                            "error_type": "file_tool_arguments_not_object",
-                            "error": "invoke_capability for a file action requires an arguments object."}
+                            "error_type": "wrapped_tool_arguments_not_object",
+                            "error": "invoke_capability for this action requires an arguments object."}
                 payload = nested
 
         if tool_name in {"read_file", "write_file", "edit_file"}:
