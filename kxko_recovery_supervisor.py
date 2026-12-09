@@ -613,13 +613,13 @@ def classify_tool_incident_reason(event: dict[str, Any]) -> str:
 
 
 def read_tool_incidents() -> list[dict[str, Any]]:
-    """Read recent failed-tool notifications emitted by the primary agent."""
+    """Read and collapse repeated notifications so one stuck task cannot flood recovery."""
     path = STATE_DIR / "nvidia_incident_queue.jsonl"
     try:
         raw = path.read_bytes()[-2_000_000:].decode("utf-8", errors="replace")
     except OSError:
         return []
-    incidents = []
+    deduplicated: dict[tuple[str, ...], dict[str, Any]] = {}
     for line in raw.splitlines()[-500:]:
         if len(line) > 16000:
             continue
@@ -637,13 +637,23 @@ def read_tool_incidents() -> list[dict[str, Any]]:
             created_at = float(event.get("created_at") or time.time())
         except (TypeError, ValueError):
             created_at = time.time()
-        incidents.append({
+        task_id = str(event.get("task_id") or "tool-event-" + str(event["event_id"]))[:200]
+        reason = classify_tool_incident_reason(event)[:300]
+        tool = str(event.get("tool") or "")[:120]
+        operation = str(event.get("operation") or "")[:180]
+        if reason in TRIGGER_REASONS:
+            dedupe_key = (task_id, reason)
+        else:
+            error_text = str(event.get("error") or event.get("result") or "")[:500].casefold()
+            error_text = re.sub(r"\\d+", "#", re.sub(r"\\s+", " ", error_text)).strip()
+            dedupe_key = (task_id, reason, tool, operation, error_text)
+        candidate = {
             "event_id": str(event["event_id"])[:200],
-            "task_id": str(event.get("task_id") or "tool-event-" + str(event["event_id"]))[:200],
+            "task_id": task_id,
             "goal": str(event.get("goal") or "Autonomous Kxko tool execution")[:1500],
-            "reason": classify_tool_incident_reason(event)[:300],
-            "tool": str(event.get("tool") or "")[:120],
-            "operation": str(event.get("operation") or "")[:180],
+            "reason": reason,
+            "tool": tool,
+            "operation": operation,
             "arguments": str(event.get("arguments") or "")[:1600],
             "result": str(event.get("result") or "")[:3000],
             "error": str(event.get("error") or "")[:2000],
@@ -652,26 +662,19 @@ def read_tool_incidents() -> list[dict[str, Any]]:
             "turns": 0, "tool_calls": 1,
             "evidence": redact(json.dumps(evidence, ensure_ascii=False, default=str))[:9000],
             "source": "tool_notification",
-        })
-    return incidents
-
+        }
+        previous = deduplicated.get(dedupe_key)
+        if previous is None or created_at >= float(previous.get("updated_at") or 0):
+            deduplicated[dedupe_key] = candidate
+    return sorted(deduplicated.values(), key=lambda item: float(item.get("updated_at") or 0), reverse=True)
 
 def repair_gate(
     analysis: Any, owner_approval_active: bool, item: dict[str, Any] | None = None
 ) -> tuple[bool, str]:
-    """Allow tested preventive repairs for repeated agent-control loops under the same approval gate."""
-    preventive_loop_repair = bool(
-        item and item.get("reason") in {
-            "read_only_no_progress_loop",
-            "repeated_tool_call_no_progress",
-            "repeated_identical_tool_failure",
-            "repeated_identical_invalid_tool_call",
-            "repeated_invalid_tool_call",
-        }
-    )
+    """Only request a patch when the diagnosis explicitly says source code must change."""
     if not isinstance(analysis, dict):
         return False, "invalid_diagnosis"
-    if analysis.get("code_change_required") is not True and not preventive_loop_repair:
+    if analysis.get("code_change_required") is not True:
         return False, "no_code_change_requested"
     if owner_approval_active:
         score = analysis.get("confidence_score")
