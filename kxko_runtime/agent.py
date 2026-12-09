@@ -407,6 +407,14 @@ class ContinuousToolAgent:
         }
 
     @staticmethod
+    def _guidance_tool_name(name: str, arguments: Any) -> str:
+        """Resolve invoke_capability wrappers to their actionable leaf tool."""
+        if name == "invoke_capability" and isinstance(arguments, Mapping):
+            capability = ContinuousToolAgent._capability_name(arguments)
+            if capability:
+                return capability.rsplit(".", 1)[-1]
+        return name
+    @staticmethod
     def _tool_result_guidance(name: str, result: Any) -> str | None:
         """Give the next model turn concrete instructions derived from tool outcomes."""
         failed = ContinuousToolAgent._is_failure(result)
@@ -2157,7 +2165,7 @@ class ContinuousToolAgent:
                         "name": call["name"],
                         "content": self._json_text(result, self.result_char_limit),
                     })
-                    guidance = self._tool_result_guidance(call["name"], result)
+                    guidance = self._tool_result_guidance(self._guidance_tool_name(call["name"], call.get("arguments")), result)
                     if guidance:
                         tool_guidance.append(call["name"] + ": " + guidance)
                 self._in_flight_calls.clear()
@@ -2259,7 +2267,7 @@ class ContinuousToolAgent:
                         "name": executed_call["name"],
                         "content": self._json_text(result, self.result_char_limit),
                     })
-                    guidance = self._tool_result_guidance(executed_call["name"], result)
+                    guidance = self._tool_result_guidance(self._guidance_tool_name(executed_call["name"], executed_call.get("arguments")), result)
                     if guidance:
                         tool_guidance.append(executed_call["name"] + ": " + guidance)
                     self._in_flight_calls.clear()
