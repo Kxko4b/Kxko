@@ -13189,7 +13189,7 @@ def main():
     elif not install_result.get("success"):
         print("ROBLOX STUDIO PLUGIN: automatic installation needs attention; see status above.")
     ROBLOX_BRIDGE.start()
-    print("ROBLOX STUDIO BRIDGE: listening only on 127.0.0.1:8765")
+    print("ROBLOX STUDIO BRIDGE: listening only on 127.0.0.1:8766")
     print("ROBLOX STUDIO PLUGIN TOKEN FILE:", ROBLOX_BRIDGE.token_path)
 
     if args.cycles < 0:

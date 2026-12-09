@@ -310,7 +310,7 @@ def _json_bytes(value):
 
 
 class RobloxStudioBridge:
-    def __init__(self, token_path: Path, host="127.0.0.1", port=8765):
+    def __init__(self, token_path: Path, host="127.0.0.1", port=8766):
         if host != "127.0.0.1":
             raise ValueError("Roblox bridge must bind to loopback only.")
         self.host = host

@@ -73,7 +73,7 @@ local help = Instance.new("TextLabel")
 help.Size = UDim2.new(1, -24, 0, 70)
 help.Position = UDim2.fromOffset(12, 136)
 help.BackgroundTransparency = 1
-help.Text = "Keep Roblox Studio open. The plugin communicates only with the local Kxko bridge at 127.0.0.1:8765. Kxko can create and edit game objects and scripts in the active place."
+help.Text = "Keep Roblox Studio open. The plugin communicates only with the local Kxko bridge at 127.0.0.1:8766. Kxko can create and edit game objects and scripts in the active place."
 help.TextColor3 = Color3.fromRGB(170, 175, 185)
 help.Font = Enum.Font.Gotham
 help.TextSize = 11
@@ -82,7 +82,7 @@ help.TextXAlignment = Enum.TextXAlignment.Left
 help.TextYAlignment = Enum.TextYAlignment.Top
 help.Parent = root
 
-local BASE_URL = "http://127.0.0.1:8765"
+local BASE_URL = "http://127.0.0.1:8766"
 local PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
 local EXPECTED_PLACE_ID = 109680537693500
 local connected = false
