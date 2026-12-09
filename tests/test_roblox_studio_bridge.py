@@ -22,6 +22,10 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.bridge.close()
         self.temp.cleanup()
 
+    def test_default_bridge_port_is_separate_from_phone_control_server(self):
+        bridge = RobloxStudioBridge(Path(self.temp.name) / "default-token.txt")
+        self.assertEqual(bridge.port, 8766)
+
     def test_token_is_generated_and_persisted(self):
         self.assertGreaterEqual(len(self.bridge.token), 40)
         self.assertEqual(self.bridge.token_path.read_text(encoding="utf-8"), self.bridge.token)
