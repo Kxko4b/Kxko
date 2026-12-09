@@ -16,7 +16,7 @@ ACTIVITY_FILE = STATE_DIR / "activity.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
-MAX_BODY = 8192
+MAX_BODY = 65536
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
 MEDIA_KEYS = {"media.play_pause": 0xB3, "media.previous": 0xB1, "media.next": 0xB0}
 def load_config():
@@ -100,8 +100,8 @@ class ActivityJournal:
 
 def sanitize_discord_notifications(incoming):
     """Keep only bounded notification preview fields from the trusted local companion."""
-    if not isinstance(incoming, list) or len(incoming) > 50:
-        raise ValueError("Expected up to 50 notification items.")
+    if not isinstance(incoming, list) or len(incoming) > 40:
+        raise ValueError("Expected up to 40 notification items.")
     clean = []
     for item in incoming:
         if not isinstance(item, dict):
@@ -130,6 +130,7 @@ class ControlServer(ThreadingHTTPServer):
         self.activity = ActivityJournal(ACTIVITY_FILE)
         self.repeat_five = RepeatFiveController()
         self.discord_notifications = []
+        self.discord_last_sync = None
         self.discord_lock = threading.Lock()
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -201,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/discord/notifications":
                 with self.server.discord_lock:
                     items = list(reversed(self.server.discord_notifications[-40:]))
-                return self.reply(200, {"ok": True, "items": items, "source": "Windows notification listener"})
+                return self.reply(200, {"ok": True, "items": items, "last_sync": self.server.discord_last_sync, "source": "Windows notification listener"})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
@@ -222,7 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             existing[secrets.token_hex(8)] = item
                     self.server.discord_notifications = list(existing.values())[-60:]
-                return self.reply(200, {"ok": True, "received": len(clean)})
+                    self.server.discord_last_sync = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                return self.reply(200, {"ok": True, "received": len(clean), "last_sync": self.server.discord_last_sync})
             except (ValueError, UnicodeError, json.JSONDecodeError) as error:
                 return self.reply(400, {"error": str(error)[:160]})
         if request_path != "/api/action": return self.reply(404, {"error": "Not found."})
