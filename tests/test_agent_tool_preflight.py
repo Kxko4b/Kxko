@@ -43,6 +43,12 @@ class ToolPreflightValidationTests(unittest.TestCase):
         self.assertIn("verification step", guidance)
         self.assertIn("numbered duplicate versions", guidance)
 
+    def test_wrapped_capability_uses_leaf_tool_guidance(self):
+        name = ContinuousToolAgent._guidance_tool_name(
+            "invoke_capability", {"name": "workspace.edit_file", "arguments": {}}
+        )
+        self.assertEqual(name, "edit_file")
+
 
 if __name__ == "__main__":
     unittest.main()
