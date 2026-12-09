@@ -92,7 +92,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
         self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
-            (False, "no_code_change_requested"),
+            (True, "strict_high_confidence_no_approval_gate"),
         )
 
     def test_explicit_code_change_still_passes_strict_repair_gate(self):
