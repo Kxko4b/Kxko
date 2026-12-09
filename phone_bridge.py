@@ -66,6 +66,10 @@ class PhoneBridge:
         value = self.request("poll")
         return value or {"messages": [], "permissions": []}
 
+    def poll_stop_commands(self):
+        value = self.request("poll_stop_commands")
+        return value or {"messages": []}
+
     def acknowledge_messages(self, ids):
         if ids:
             self.request("ack_messages", ids=list(ids)[:30])
@@ -84,10 +88,8 @@ class PhoneBridge:
         )
 
     def add_thought(self, source_event_id, category, body, source_kind="generated"):
-        return self.request(
-            "thought", source_event_id=str(source_event_id), category=category,
-            body=body, source_kind=source_kind,
-        )
+        """Thought storage is intentionally disabled."""
+        return {"disabled": True}
 
     def send_message(self, message_id, conversation_id, body, message_type="message"):
         return self.request(
@@ -96,10 +98,8 @@ class PhoneBridge:
         )
 
     def notify(self, dedupe_key, kind, title, body):
-        return self.request(
-            "notification", dedupe_key=dedupe_key, kind=kind,
-            title=title, body=body,
-        )
+        """Push and stored notifications are intentionally disabled."""
+        return {"disabled": True}
 
     def request_permission(self, dedupe_key, action, action_hash, summary, reason):
         return self.request(
