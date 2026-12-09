@@ -212,6 +212,51 @@ class RecoverySupervisorTests(unittest.TestCase):
         self.assertIn("[REDACTED]", result)
 
 
+    def test_transcript_audit_recognizes_successful_file_read(self):
+        evidence = [
+            {"role": "assistant", "tool_calls": [{
+                "id": "read-1", "function": {
+                    "name": "read_file",
+                    "arguments": json.dumps({"path": "plugin.lua"}),
+                },
+            }]},
+            {"role": "tool", "tool_call_id": "read-1", "name": "read_file",
+             "content": json.dumps("-- plugin source\\nlocal value = 1")},
+        ]
+        audit = supervisor.summarize_tool_transcript(evidence)
+        self.assertIn("read_file: SUCCEEDED_WITH_CONTENT", audit)
+        self.assertNotIn("FAILED", audit)
+
+    def test_transcript_audit_reports_matched_tool_error(self):
+        evidence = [
+            {"role": "assistant", "tool_calls": [{
+                "id": "read-2", "function": {
+                    "name": "read_file",
+                    "arguments": json.dumps({"path": "missing.lua"}),
+                },
+            }]},
+            {"role": "tool", "tool_call_id": "read-2", "name": "read_file",
+             "content": json.dumps({"error": "File does not exist.", "success": False})},
+        ]
+        audit = supervisor.summarize_tool_transcript(evidence)
+        self.assertIn("read_file: FAILED", audit)
+        self.assertIn("File does not exist.", audit)
+
+    def test_transcript_audit_flags_repeated_identical_successful_calls(self):
+        call = {"type": "function", "id": "read-3", "function": {
+            "name": "read_file",
+            "arguments": json.dumps({"path": "plugin.lua"}),
+        }}
+        evidence = [
+            {"role": "assistant", "tool_calls": [call, {**call, "id": "read-4"}]},
+            {"role": "tool", "tool_call_id": "read-3", "name": "read_file",
+             "content": json.dumps("-- source")},
+            {"role": "tool", "tool_call_id": "read-4", "name": "read_file",
+             "content": json.dumps("-- source")},
+        ]
+        audit = supervisor.summarize_tool_transcript(evidence)
+        self.assertIn("identical arguments repeated 2 times", audit)
+
     def test_tool_incident_preserves_exact_error_and_message(self):
         with tempfile.TemporaryDirectory() as temp:
             queue = Path(temp) / "nvidia_incident_queue.jsonl"
