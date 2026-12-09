@@ -1,0 +1,48 @@
+import unittest
+
+from kxko_runtime.agent import ContinuousToolAgent
+
+
+class ToolPreflightValidationTests(unittest.TestCase):
+    def test_edit_file_rejects_missing_or_non_string_content(self):
+        self.assertEqual(
+            ContinuousToolAgent._preflight_tool_arguments("edit_file", {"path": "a.lua"})["error_type"],
+            "file_content_must_be_string",
+        )
+        self.assertEqual(
+            ContinuousToolAgent._preflight_tool_arguments(
+                "edit_file", {"path": "a.lua", "content": None}
+            )["error_type"],
+            "file_content_must_be_string",
+        )
+
+    def test_valid_file_edit_is_allowed(self):
+        self.assertIsNone(
+            ContinuousToolAgent._preflight_tool_arguments(
+                "edit_file", {"path": "a.lua", "content": "print('ok')"}
+            )
+        )
+
+    def test_wrapped_file_edit_validates_nested_arguments(self):
+        result = ContinuousToolAgent._preflight_tool_arguments(
+            "invoke_capability",
+            {"name": "workspace.edit_file", "arguments": {"path": "a.lua", "content": 7}},
+        )
+        self.assertEqual(result["error_type"], "file_content_must_be_string")
+
+    def test_run_shell_rejects_ui_label_instead_of_canonical_shell(self):
+        result = ContinuousToolAgent._preflight_tool_arguments(
+            "run_shell", {"shell": "PowerShell Console", "command": "Write-Output test"}
+        )
+        self.assertEqual(result["error_type"], "unsupported_shell")
+
+    def test_successful_file_edit_guides_model_to_verification(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "edit_file", {"success": True, "path": "cycles/task/files/a.lua"}
+        )
+        self.assertIn("verification step", guidance)
+        self.assertIn("numbered duplicate versions", guidance)
+
+
+if __name__ == "__main__":
+    unittest.main()
