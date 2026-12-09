@@ -964,7 +964,7 @@ class ContinuousToolAgent:
         no_progress_blocked = read_only_action and self._read_only_observation_streak >= 4
         if not read_only_action:
             self._read_only_observation_streak = 0
-        mutating_action = self._is_mutating_call(name, operation)
+        mutating_action = self._is_mutating_call(name, operation, arguments)
         progress_signature = self._call_progress_signature(name, arguments, operation)
         repeat_occurrences = self._register_call_signature(
             progress_signature, mutating=mutating_action,
