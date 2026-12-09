@@ -694,7 +694,10 @@ class ContinuousToolAgent:
             "updated_at": time.time(),
         }
         if self._cycle_workspace is not None:
-            self._cycle_workspace.checkpoint(snapshot)
+            try:
+                self._cycle_workspace.checkpoint(snapshot)
+            except OSError as error:
+                print("KXKO CYCLE CHECKPOINT WARNING:", type(error).__name__, str(error)[:300])
         if self.checkpoint is not None:
             self.checkpoint(snapshot)
 
