@@ -337,6 +337,13 @@ class RecoverySupervisorTests(unittest.TestCase):
             supervisor.classify_tool_incident_reason(event),
             "repeated_tool_call_no_progress",
         )
+        event["result"] = {
+            "error": "LOOP GUARD: both tools are unavailable during this diversion."
+        }
+        self.assertEqual(
+            supervisor.classify_tool_incident_reason(event),
+            "repeated_tool_call_no_progress",
+        )
 
     def test_missing_roblox_instance_is_not_classified_as_plugin_read_block(self):
         event = {
