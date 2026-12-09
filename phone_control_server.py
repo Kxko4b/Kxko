@@ -110,7 +110,8 @@ class ControlServer(ThreadingHTTPServer):
     def __init__(self, address, handler, token):
         super().__init__(address, handler)
         self.pairing_token = token
-        self.activity = ActivityJournal(ACTIVITY_FILE)\n        self.repeat_five = RepeatFiveController()
+        self.activity = ActivityJournal(ACTIVITY_FILE)
+        self.repeat_five = RepeatFiveController()
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
@@ -176,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
             if path == "/api/media":
                 return self.reply(200, {"ok": True, "media": get_amazon_music_snapshot()})
+            if path == "/api/repeat":
+                return self.reply(200, {"ok": True, "repeat": self.server.repeat_five.state()})
             return self.reply(200, {"ok": True, "status": safe_status()})
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
@@ -190,6 +193,11 @@ class Handler(BaseHTTPRequestHandler):
                 tmp.write_text(json.dumps(ALLOWED_ACTIONS[action]), encoding="utf-8")
                 os.replace(tmp, COMMAND_FILE)
                 return self.reply(200, {"ok": True, "message": "Kxko command queued."})
+            if action == "media.repeat_five":
+                result = self.server.repeat_five.start()
+                return self.reply(200 if result["ok"] else 409, result)
+            if action == "media.repeat_cancel":
+                return self.reply(200, self.server.repeat_five.cancel())
             if action in MEDIA_KEYS:
                 send_media_key(MEDIA_KEYS[action])
                 return self.reply(200, {"ok": True, "message": "Windows media key sent."})
