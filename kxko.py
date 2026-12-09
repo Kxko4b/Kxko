@@ -882,10 +882,21 @@ def _download_and_analyse_kxko_chat_image(attachment, message_id):
     return image_path, report
 
 
+PHONE_MESSAGE_POLL_INTERVAL_SECONDS = 5.0
+_LAST_PHONE_MESSAGE_POLL_AT = 0.0
+
+
 def receive_phone_messages(*, include_permissions=True):
-    """Persist inbound text and locally analysed image messages before acknowledging them."""
+    """Persist inbound messages, with a bounded poll rate between model turns."""
+    global _LAST_PHONE_MESSAGE_POLL_AT
     if not phone_enabled() or CONFIG.get("communication", {}).get("poll_messages", True) is not True:
         return []
+    now_monotonic = time.monotonic()
+    if include_permissions is False and now_monotonic - _LAST_PHONE_MESSAGE_POLL_AT < PHONE_MESSAGE_POLL_INTERVAL_SECONDS:
+        return []
+    # The full inbox/permission poll is expensive; do not repeat it for every
+    # individual model turn. Owner messages are still checked at least every 5s.
+    _LAST_PHONE_MESSAGE_POLL_AT = now_monotonic
     try:
         response = PHONE.poll()
     except PhoneBridgeError as error:
