@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 
 
@@ -18,6 +19,42 @@ def select_amazon_session(manager):
         item for item in sessions if item is not current
     ]
     return next((item for item in ordered if _is_amazon_session(item)), None)
+
+
+async def _read_artwork(properties):
+    """Read the session thumbnail as a small data URI; artwork is optional."""
+    thumbnail = getattr(properties, "thumbnail", None)
+    if thumbnail is None:
+        return None
+    stream = None
+    reader = None
+    try:
+        from winrt.windows.storage.streams import DataReader
+        stream = await thumbnail.open_read_async()
+        size = int(stream.size)
+        if size <= 0 or size > 2 * 1024 * 1024:
+            return None
+        reader = DataReader(stream.get_input_stream_at(0))
+        await reader.load_async(size)
+        payload = bytearray(size)
+        reader.read_bytes(payload)
+        content_type = str(getattr(stream, "content_type", "") or "image/jpeg")
+        if not content_type.startswith("image/"):
+            content_type = "image/jpeg"
+        return "data:" + content_type + ";base64," + base64.b64encode(payload).decode("ascii")
+    except Exception:
+        return None
+    finally:
+        try:
+            if reader is not None:
+                reader.close()
+        except Exception:
+            pass
+        try:
+            if stream is not None:
+                stream.close()
+        except Exception:
+            pass
 
 
 async def _read_snapshot():
@@ -44,13 +81,19 @@ async def _read_snapshot():
     status = playback.playback_status
     status_name = getattr(status, "name", str(status)).casefold()
     updated = timeline.last_updated_time
-    if updated is not None and getattr(status, "value", None) == PlaybackStatus.PLAYING.value:
+    updated_iso = None
+    # WinRT may return its zero/default FILETIME (1601-01-01). Ignore it.
+    if updated is not None:
         try:
-            age = (datetime.now(timezone.utc) - updated).total_seconds()
-            position += max(0.0, min(age, 10.0))
-        except (TypeError, ValueError):
-            pass
+            if updated.year >= 2000:
+                updated_iso = updated.isoformat()
+                if status == PlaybackStatus.PLAYING:
+                    age = (datetime.now(timezone.utc) - updated).total_seconds()
+                    position += max(0.0, min(age, 5.0))
+        except (TypeError, ValueError, OverflowError):
+            updated_iso = None
 
+    artwork = await _read_artwork(properties)
     return {
         "available": True,
         "app": "Amazon Music",
@@ -61,9 +104,9 @@ async def _read_snapshot():
         "is_playing": status == PlaybackStatus.PLAYING,
         "position_seconds": min(position, duration) if duration else position,
         "duration_seconds": duration,
-        "updated_at": updated.isoformat() if updated else None,
+        "updated_at": updated_iso,
+        "artwork_data_uri": artwork,
     }
-
 
 def get_amazon_music_snapshot():
     """Return a safe, compact snapshot; gracefully degrade if WinRT is unavailable."""

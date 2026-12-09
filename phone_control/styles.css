@@ -24,3 +24,14 @@ button{border:0;border-radius:10px;background:var(--accent);color:#101629;font:7
 #toast{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));padding:10px 12px;border-radius:10px;background:#27344d;color:white;text-align:center;opacity:0;pointer-events:none;transition:opacity .2s;font-size:.8rem}#toast.show{opacity:1}[hidden]{display:none!important}
 @media (orientation:landscape) and (min-width:600px){.top{flex-basis:34px}.deck{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}.panel{padding:9px}.button-grid button{min-height:38px}.music-card{gap:6px}}
 @media (max-height:620px) and (orientation:portrait){.top{flex-basis:34px}.panel{padding:7px;gap:5px}.deck{gap:6px}.button-grid button{min-height:36px}.media-controls button{min-height:34px}.repeat-controls button{min-height:31px}}
+
+button svg,.icon-button svg{width:19px;height:19px;display:block;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+.button-grid button,.repeat-controls button{display:flex;align-items:center;justify-content:center;gap:4px}
+.button-grid button svg{width:17px;height:17px}
+.media-controls button{display:flex;align-items:center;justify-content:center}
+.icon-button{display:flex;align-items:center;justify-content:center}
+.track-row{display:flex;align-items:center;gap:9px;min-width:0}
+.media-artwork{width:58px;height:58px;object-fit:cover;border-radius:8px;flex:0 0 58px;background:#26334c}
+.track-meta{min-width:0;display:flex;flex-direction:column;gap:3px}
+.track-meta p{min-width:0}
+@media (max-height:620px) and (orientation:portrait){.media-artwork{width:46px;height:46px;flex-basis:46px}}
