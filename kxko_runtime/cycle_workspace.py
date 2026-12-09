@@ -108,7 +108,8 @@ class CycleWorkspace:
             try:
                 resolved = candidate.resolve()
                 if resolved == self.repo_root or self.repo_root in resolved.parents:
-                    if self.root == resolved or self.root in resolved.parents:
+                    cycles_root = self.workspace_root / "cycles"
+                    if cycles_root == resolved or cycles_root in resolved.parents:
                         continue
                     resolved_candidates.append(resolved)
             except (OSError, RuntimeError, ValueError):
