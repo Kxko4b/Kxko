@@ -186,9 +186,16 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             try: return self.reply(200, (WEB_ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
             except OSError: return self.reply(503, {"error": "Dashboard files are missing."})
-        if path in ("/app.js", "/styles.css"):
+        if path in ("/app.js", "/styles.css", "/manifest.webmanifest", "/icon.svg"):
             asset = WEB_ROOT / path.lstrip("/")
-            kind = "text/javascript; charset=utf-8" if path.endswith(".js") else "text/css; charset=utf-8"
+            if path.endswith(".js"):
+                kind = "text/javascript; charset=utf-8"
+            elif path.endswith(".css"):
+                kind = "text/css; charset=utf-8"
+            elif path.endswith(".webmanifest"):
+                kind = "application/manifest+json; charset=utf-8"
+            else:
+                kind = "image/svg+xml; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
         if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications"):
