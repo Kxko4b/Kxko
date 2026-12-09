@@ -371,12 +371,16 @@ class CycleWorkspace:
                 continue
             if original != self.repo_root and self.repo_root not in original.parents:
                 continue
+            staged_hash = self._sha256(staged)
+            expected_hash = record.get("original_sha256")
             if original.is_file():
+                current_hash = self._sha256(original)
+                if record.get("original_existed") and staged_hash == expected_hash:
+                    # A read-only observation must never rewrite the source file.
+                    continue
                 if not record.get("original_existed"):
                     conflicts.append({"path": str(original), "reason": "new_target_created_during_cycle"})
                     continue
-                current_hash = self._sha256(original)
-                expected_hash = record.get("original_sha256")
                 if expected_hash and current_hash != expected_hash:
                     conflicts.append({"path": str(original), "reason": "original_changed_during_cycle"})
                     continue
