@@ -55,6 +55,31 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertTrue((cycle.backups_root / "roblox_studio" / self.plugin.name).is_file())
         self.assertTrue(cycle.observations_path.is_file())
 
+    def test_repeat_read_returns_cycle_copy_without_repeating_source_read(self):
+        cycle = CycleWorkspace("read-cache-task", workspace_root=self.workspace, repo_root=self.repo)
+        calls = {"count": 0}
+
+        def counting_executor(name, arguments):
+            calls["count"] += 1
+            return self.executor(name, arguments)
+
+        first = cycle.execute(counting_executor, "read_file", {"path": str(self.plugin)})
+        second = cycle.execute(counting_executor, "read_file", {"path": str(self.plugin)})
+        self.assertTrue(first["success"])
+        self.assertTrue(second["success"])
+        self.assertTrue(second.get("cached_observation"))
+        self.assertEqual(calls["count"], 1)
+
+    def test_source_change_does_not_replace_staged_copy(self):
+        cycle = CycleWorkspace("read-conflict-task", workspace_root=self.workspace, repo_root=self.repo)
+        cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        staged = self.workspace / next(iter(cycle._files.values()))["staged_path"]
+        staged.write_text("-- staged owner work\\n", encoding="utf-8")
+        self.plugin.write_text("-- external change\\n", encoding="utf-8")
+        result = cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        self.assertFalse(result["success"])
+        self.assertEqual(staged.read_text(encoding="utf-8"), "-- staged owner work\\n")
+
     def test_resumed_model_reuses_same_cycle_folder_and_file_mapping(self):
         first = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
         first.execute(self.executor, "read_file", {"path": str(self.plugin)})
