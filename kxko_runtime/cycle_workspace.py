@@ -1,0 +1,361 @@
+"""Durable per-task working folders for the continuous agent.
+
+Each task gets a persistent folder under workspace/cycles/<task-id>. File edits
+are staged there and copied back into the repository only after host completion
+verification succeeds. The folder also records observations so a replacement
+model can continue without repeating completed research or reads.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+from typing import Any, Mapping
+
+
+_SENSITIVE_KEYS = {
+    "token", "access_token", "refresh_token", "password", "secret",
+    "api_key", "authorization", "cookie", "credential",
+}
+
+
+def _safe_value(value: Any, depth: int = 0) -> Any:
+    if depth > 8:
+        return "[depth limited]"
+    if isinstance(value, Mapping):
+        return {
+            str(key): ("[redacted]" if str(key).casefold() in _SENSITIVE_KEYS
+                       else _safe_value(item, depth + 1))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_safe_value(item, depth + 1) for item in value[-100:]]
+    if isinstance(value, str):
+        value = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[redacted]", value)
+        value = re.sub(r"(?i)(api[_-]?key|token|password|secret)(\s*[:=]\s*)[^\s,;]+",
+                       r"\1\2[redacted]", value)
+        return value[:12000]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:2000]
+
+
+class CycleWorkspace:
+    """Persistent scratch space shared by every model handling one task."""
+
+    def __init__(self, task_id: str, *, workspace_root: str | Path, repo_root: str | Path):
+        raw_id = str(task_id or "unassigned")
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw_id).strip("-.")[:72]
+        if not safe_id:
+            safe_id = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:20]
+        self.workspace_root = Path(workspace_root).resolve()
+        self.repo_root = Path(repo_root).resolve()
+        self.cycle_id = safe_id
+        self.root = self.workspace_root / "cycles" / safe_id
+        self.files_root = self.root / "files"
+        self.backups_root = self.root / "backups"
+        self.manifest_path = self.root / "manifest.json"
+        self.observations_path = self.root / "observations.jsonl"
+        self.state_path = self.root / "state.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.files_root.mkdir(parents=True, exist_ok=True)
+        self._files: dict[str, dict[str, Any]] = {}
+        self._load_manifest()
+
+    def _load_manifest(self) -> None:
+        try:
+            payload = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+            rows = payload.get("files", {})
+            if isinstance(rows, dict):
+                self._files = {
+                    str(key): dict(value) for key, value in rows.items()
+                    if isinstance(value, Mapping)
+                }
+        except (OSError, ValueError, TypeError):
+            self._files = {}
+
+    def _write_json(self, path: Path, payload: Mapping[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                             encoding="utf-8")
+        os.replace(temporary, path)
+
+    def _save_manifest(self, status: str | None = None) -> None:
+        self._write_json(self.manifest_path, {
+            "cycle_id": self.cycle_id,
+            "task_id": self.cycle_id,
+            "updated_at": time.time(),
+            "status": status or "active",
+            "files": self._files,
+        })
+
+    def _resolve_target(self, raw_path: Any) -> Path | None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        expanded = Path(os.path.expandvars(raw_path.strip())).expanduser()
+        candidates = [expanded] if expanded.is_absolute() else [
+            self.workspace_root / expanded,
+            self.repo_root / expanded,
+        ]
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+                if resolved == self.repo_root or self.repo_root in resolved.parents:
+                    if self.root == resolved or self.root in resolved.parents:
+                        continue
+                    return resolved
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return None
+
+    def _file_key(self, target: Path) -> str:
+        try:
+            return "repo:" + target.relative_to(self.repo_root).as_posix()
+        except ValueError:
+            return "workspace:" + target.relative_to(self.workspace_root).as_posix()
+
+    def _staged_relative(self, target: Path) -> str:
+        try:
+            relative = Path("repo") / target.relative_to(self.repo_root)
+        except ValueError:
+            relative = Path("workspace") / target.relative_to(self.workspace_root)
+        return (Path("cycles") / self.cycle_id / "files" / relative).as_posix()
+
+    def _stage_existing(self, target: Path) -> dict[str, Any] | None:
+        if not target.is_file():
+            return None
+        key = self._file_key(target)
+        existing = self._files.get(key)
+        staged_rel = str(existing.get("staged_path")) if existing else self._staged_relative(target)
+        staged = self.workspace_root / staged_rel
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        if not staged.is_file():
+            shutil.copy2(target, staged)
+        record = {
+            "original_path": str(target),
+            "staged_path": staged_rel,
+            "original_existed": True,
+            "original_sha256": self._sha256(target),
+            "staged_sha256": self._sha256(staged),
+        }
+        self._files[key] = record
+        self._save_manifest()
+        return record
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _record_observation(self, name: str, arguments: Mapping[str, Any], result: Any) -> None:
+        row = {
+            "timestamp": time.time(),
+            "tool": name,
+            "arguments": _safe_value(arguments),
+            "result": _safe_value(result),
+        }
+        self.root.mkdir(parents=True, exist_ok=True)
+        with self.observations_path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+    @staticmethod
+    def _successful(result: Any) -> bool:
+        if isinstance(result, Mapping):
+            return result.get("success") is not False and result.get("ok") is not False and not result.get("error")
+        return not (isinstance(result, str) and result.lstrip().casefold().startswith(("error:", "failed:")))
+
+    @staticmethod
+    def _read_content(result: Any) -> str | bytes | None:
+        if isinstance(result, Mapping):
+            for key in ("content", "text", "file_content"):
+                value = result.get(key)
+                if isinstance(value, (str, bytes)):
+                    return value
+        if isinstance(result, str) and not result.lstrip().startswith(("{", "[")):
+            return result
+        return None
+
+    def _nested_file_action(self, name: str, arguments: Mapping[str, Any]):
+        """Unwrap invoke_capability without changing the registered tool contract."""
+        if name != "invoke_capability" or not isinstance(arguments, Mapping):
+            return None
+        capability = str(arguments.get("name") or "")
+        nested = arguments.get("arguments")
+        if capability.rsplit(".", 1)[-1] in {"read_file", "write_file", "edit_file"} and isinstance(nested, Mapping):
+            return capability, dict(nested), True
+        return None
+
+    def execute(self, executor, name: str, arguments: dict[str, Any]):
+        """Execute a file action against the cycle copy, preserving its original target."""
+        nested = self._nested_file_action(name, arguments)
+        if nested:
+            file_name, file_args, wrapped = nested
+        else:
+            file_name, file_args, wrapped = name, dict(arguments), False
+        leaf = file_name.rsplit(".", 1)[-1]
+        if leaf not in {"read_file", "write_file", "edit_file"}:
+            result = executor(name, arguments)
+            self._record_observation(name, arguments, result)
+            return result
+
+        target = self._resolve_target(file_args.get("path"))
+        if target is None:
+            result = executor(name, arguments)
+            self._record_observation(name, arguments, result)
+            return result
+
+        key = self._file_key(target)
+        record = self._files.get(key)
+        if leaf == "read_file":
+            result = executor(name, arguments)
+            if self._successful(result):
+                content = self._read_content(result)
+                if content is not None:
+                    staged_rel = str(record.get("staged_path")) if record else self._staged_relative(target)
+                    staged = self.workspace_root / staged_rel
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    if isinstance(content, bytes):
+                        staged.write_bytes(content)
+                    else:
+                        staged.write_text(content, encoding="utf-8")
+                    self._files[key] = {
+                        "original_path": str(target),
+                        "staged_path": staged_rel,
+                        "original_existed": True,
+                        "original_sha256": self._sha256(target) if target.is_file() else None,
+                        "staged_sha256": self._sha256(staged),
+                    }
+                    self._save_manifest()
+            self._record_observation(name, arguments, result)
+            return result
+
+        if leaf == "edit_file" and record is None:
+            record = self._stage_existing(target)
+            if record is None:
+                result = {"success": False, "error": "Cycle staging cannot edit a file that has not been read or staged."}
+                self._record_observation(name, arguments, result)
+                return result
+        elif leaf == "write_file" and record is None:
+            record = {
+                "original_path": str(target),
+                "staged_path": self._staged_relative(target),
+                "original_existed": target.is_file(),
+                "original_sha256": self._sha256(target) if target.is_file() else None,
+                "staged_sha256": None,
+            }
+            if record["original_existed"]:
+                result = {"success": False, "error": "The original target already exists; read it first and use edit_file."}
+                self._record_observation(name, arguments, result)
+                return result
+            self._files[key] = record
+            self._save_manifest()
+
+        staged_rel = str(record["staged_path"])
+        staged_args = dict(file_args)
+        staged_args["path"] = staged_rel
+        if wrapped:
+            rewritten = dict(arguments)
+            rewritten["arguments"] = staged_args
+            result = executor(name, rewritten)
+        else:
+            result = executor(name, staged_args)
+        if self._successful(result):
+            staged = self.workspace_root / staged_rel
+            if staged.is_file():
+                record["staged_sha256"] = self._sha256(staged)
+                self._files[key] = record
+                self._save_manifest()
+        self._record_observation(name, arguments, result)
+        return result
+
+    def checkpoint(self, snapshot: Mapping[str, Any]) -> None:
+        messages = snapshot.get("messages") or []
+        summary = []
+        for message in messages[-40:]:
+            if not isinstance(message, Mapping):
+                continue
+            if message.get("role") == "tool":
+                summary.append({
+                    "role": "tool",
+                    "name": message.get("name"),
+                    "content": _safe_value(str(message.get("content") or "")[:5000]),
+                })
+            elif message.get("role") == "assistant" and message.get("content"):
+                summary.append({"role": "assistant", "content": _safe_value(str(message["content"])[:2000])})
+        self._write_json(self.state_path, {
+            "cycle_id": self.cycle_id,
+            "status": snapshot.get("status", "active"),
+            "reason": snapshot.get("reason"),
+            "model": snapshot.get("model"),
+            "turns": snapshot.get("turns", 0),
+            "tool_calls": snapshot.get("tool_calls", 0),
+            "updated_at": time.time(),
+            "recent_work": summary,
+            "files": list(self._files.values()),
+            "instructions": (
+                "Continue this task from the recorded observations and staged files. "
+                "Do not repeat successful reads, research, or operations already documented. "
+                "Inspect the staged copy before editing; original files are updated only "
+                "after host-side completion verification."
+            ),
+        })
+        self._save_manifest(str(snapshot.get("status") or "active"))
+
+    def prompt_context(self) -> str:
+        return (
+            "\n\nACTIVE CYCLE WORKSPACE:\n"
+            f"- Folder: cycles/{self.cycle_id}/\n"
+            "- Read state.json and observations.jsonl before repeating previous work.\n"
+            "- Existing project files are staged under files/; edit those staged copies.\n"
+            "- Keep all discoveries, decisions, generated files and test results in this folder.\n"
+            "- The host copies staged repository files back only after completion is verified.\n"
+            "- This folder persists across model/provider handoffs and task resumes.\n"
+        )
+
+    def finalize(self) -> dict[str, Any]:
+        """Copy verified staged repository files back, refusing concurrent source changes."""
+        copied = []
+        conflicts = []
+        for key, record in self._files.items():
+            staged = self.workspace_root / str(record.get("staged_path") or "")
+            original = Path(str(record.get("original_path") or "")).resolve()
+            if not staged.is_file():
+                continue
+            if original != self.repo_root and self.repo_root not in original.parents:
+                continue
+            if original.is_file():
+                current_hash = self._sha256(original)
+                expected_hash = record.get("original_sha256")
+                if expected_hash and current_hash != expected_hash:
+                    conflicts.append({"path": str(original), "reason": "original_changed_during_cycle"})
+                    continue
+                backup = self.backups_root / Path(str(key).split(":", 1)[-1])
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original, backup)
+            elif record.get("original_existed"):
+                conflicts.append({"path": str(original), "reason": "original_disappeared_during_cycle"})
+                continue
+            original.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp_name = tempfile.mkstemp(prefix=original.name + ".", suffix=".cycle-tmp", dir=str(original.parent))
+            os.close(fd)
+            try:
+                shutil.copy2(staged, temp_name)
+                os.replace(temp_name, original)
+            finally:
+                try:
+                    Path(temp_name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            copied.append(str(original))
+        self._save_manifest("completed" if not conflicts else "completed_with_conflicts")
+        return {"success": not conflicts, "copied_back": copied, "conflicts": conflicts,
+                "cycle_folder": str(self.root)}
