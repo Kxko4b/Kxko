@@ -264,7 +264,15 @@ class CycleWorkspace:
     def _successful(result: Any) -> bool:
         if isinstance(result, Mapping):
             return result.get("success") is not False and result.get("ok") is not False and not result.get("error")
-        return not (isinstance(result, str) and result.lstrip().casefold().startswith(("error:", "failed:")))
+        if isinstance(result, str):
+            text = result.lstrip().casefold()
+            return text.startswith((
+                "error:", "failed:", "action failed:", "action rejected:",
+                "rejected:", "exception:", "refused:", "permission denied:",
+                "access denied:", "file does not exist.",
+                "file exceeds editing limit.",
+            ))
+        return False
 
     @staticmethod
     def _read_content(result: Any) -> str | bytes | None:
