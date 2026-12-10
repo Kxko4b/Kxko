@@ -37,6 +37,20 @@ class CycleWorkspaceTests(unittest.TestCase):
             return {"success": True, "path": str(path)}
         raise AssertionError(name)
 
+    def test_plain_file_error_messages_are_not_treated_as_success(self):
+        for message in (
+            "File does not exist.",
+            "File exceeds editing limit.",
+            "Refused: workspace path is not allowed.",
+            "Error: unable to write file.",
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(CycleWorkspace._successful(message))
+
+    def test_plain_file_success_messages_remain_successful(self):
+        self.assertTrue(CycleWorkspace._successful("Successfully updated module.py"))
+        self.assertTrue(CycleWorkspace._successful("Successfully wrote module.py"))
+
     def test_read_only_file_is_not_copied_back(self):
         cycle = CycleWorkspace("read-only-task", workspace_root=self.workspace, repo_root=self.repo)
         cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
