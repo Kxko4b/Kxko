@@ -200,7 +200,9 @@ class ContinuousToolAgent:
             text = result.lstrip().casefold()
             return text.startswith((
                 "action failed:", "action rejected:", "rejected:",
-                "error:", "exception:", "failed:",
+                "error:", "exception:", "failed:", "refused:",
+                "permission denied:", "access denied:",
+                "file does not exist.", "file exceeds editing limit.",
             ))
         return False
 
