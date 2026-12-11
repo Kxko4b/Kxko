@@ -16,6 +16,9 @@ class ActionValidationTests(unittest.TestCase):
         examples = {
             "write_file": {"path": "note.txt", "content": "text"},
             "edit_file": {"path": "note.txt", "content": "updated"},
+            "patch_file": {"path": "note.txt", "old_text": "old", "new_text": "new", "replace_all": False},
+            "read_file_range": {"path": "note.txt", "start_line": 1, "end_line": 2},
+            "search_files": {"path": ".", "query": "needle", "file_pattern": "*.py", "max_results": 20},
             "preview_website": {},
             "read_file": {"path": "note.txt"}, "list_files": {},
             "diary": {"content": "entry"}, "create_goal": {"description": "goal"},
@@ -64,6 +67,22 @@ class ActionValidationTests(unittest.TestCase):
             "add_blender_objects_to_file": {
                 "path": "existing.blend", "objects": [{"type": "cube"}]
             },
+            "run_shell": {
+                "command": "echo test", "cwd": ".", "shell": "powershell",
+                "timeout_seconds": 10,
+            },
+            "share_desktop_screenshot": {
+                "description": "screenshot", "title": "Screenshot",
+            },
+            "roblox_studio": {"operation": "status", "arguments": "{}"},
+            "list_external_files": {"path": ".", "pattern": "*"},
+            "list_blender_projects": {},
+            "git_status": {},
+            "git_diff": {"path": "."},
+            "git_log": {"path": "."},
+            "git_branch": {"list": True},
+            "git_add": {"files": ["note.txt"]},
+            "git_commit": {"message": "test commit", "files": ["note.txt"]},
         }
         self.assertEqual(set(examples), set(kxko.ACTION_FIELDS))
         for kind, fields in examples.items():

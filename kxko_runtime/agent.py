@@ -318,7 +318,8 @@ class ContinuousToolAgent:
         if name in {
             "observe_desktop", "share_desktop_screenshot",
             "desktop.foreground_application", "list_applications",
-            "list_external_files", "read_file", "browser_search", "browser_open",
+            "list_external_files", "read_file", "read_file_range",
+            "search_files", "browser_search", "browser_open",
         }:
             return True
         if name != "invoke_capability":
@@ -354,7 +355,7 @@ class ContinuousToolAgent:
                 nested_operation = nested.get("operation") if isinstance(nested, Mapping) else None
                 return ContinuousToolAgent._is_mutating_call("roblox_studio", nested_operation)
             name = leaf or capability
-        if name in {"run_shell", "write_file"}:
+        if name in {"run_shell", "write_file", "patch_file"}:
             return True
         prefixes = (
             "write_", "create_", "delete_", "remove_", "move_", "rename_",
@@ -377,14 +378,18 @@ class ContinuousToolAgent:
             capability = ContinuousToolAgent._capability_name(arguments).casefold()
             tool_name = capability.rsplit(".", 1)[-1]
             nested = arguments.get("arguments")
-            if tool_name in {"read_file", "write_file", "edit_file", "run_shell"}:
+            if tool_name in {
+                "read_file", "read_file_range", "search_files",
+                "write_file", "edit_file", "patch_file", "run_shell",
+            }:
                 if not isinstance(nested, Mapping):
                     return {"success": False, "status": "invalid_arguments",
                             "error_type": "wrapped_tool_arguments_not_object",
                             "error": "invoke_capability for this action requires an arguments object."}
                 payload = nested
 
-        if tool_name in {"read_file", "write_file", "edit_file"}:
+        if tool_name in {"read_file", "read_file_range", "search_files",
+                          "write_file", "edit_file", "patch_file"}:
             path = payload.get("path")
             if not isinstance(path, str) or not path.strip():
                 return {"success": False, "status": "invalid_arguments",
@@ -395,6 +400,28 @@ class ContinuousToolAgent:
                     return {"success": False, "status": "invalid_arguments",
                             "error_type": "file_content_must_be_string",
                             "error": tool_name + " requires content as a string. No file operation was executed."}
+            if tool_name == "patch_file":
+                if not isinstance(payload.get("old_text"), str) or not payload.get("old_text"):
+                    return {"success": False, "status": "invalid_arguments",
+                            "error_type": "patch_old_text_required",
+                            "error": "patch_file requires non-empty old_text. No file was changed."}
+                if not isinstance(payload.get("new_text"), str):
+                    return {"success": False, "status": "invalid_arguments",
+                            "error_type": "patch_new_text_must_be_string",
+                            "error": "patch_file requires new_text as a string. No file was changed."}
+            if tool_name == "read_file_range":
+                for field in ("start_line", "end_line"):
+                    value = payload.get(field)
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        return {"success": False, "status": "invalid_arguments",
+                                "error_type": "line_number_required",
+                                "error": "read_file_range requires integer " + field + "."}
+            if tool_name == "search_files":
+                query = payload.get("query")
+                if not isinstance(query, str) or not query.strip():
+                    return {"success": False, "status": "invalid_arguments",
+                            "error_type": "search_query_required",
+                            "error": "search_files requires a non-empty query."}
 
         if tool_name == "run_shell":
             shell = payload.get("shell")

@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -20,7 +21,7 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
             "analysis": analysis,
             "repair": repair or {},
         }
-        with sqlite3.connect(database) as con:
+        with contextlib.closing(sqlite3.connect(database)) as con:
             con.execute("""
                 create table incidents (
                     fingerprint text primary key,
@@ -39,6 +40,7 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
                     status, json.dumps(diagnosis), time.time() - 1, time.time(),
                 ),
             )
+            con.commit()
 
     def test_verified_diagnosis_interrupts_long_recovery_cooldown(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -81,6 +83,23 @@ class NvidiaSafeRecoveryTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["verified_recovery"]["mode"], "diagnosis_only")
         self.assertFalse(result["verified_recovery"]["code_change_required"])
+
+    def test_accepts_current_no_code_diagnosis_as_diagnosis_only_handoff(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._write_incident(folder, "diagnosed_no_code_change_required", {
+                "confidence": "high",
+                "requires_owner_approval": False,
+                "code_change_required": False,
+                "root_cause": "The task repeatedly read a missing state file.",
+                "safe_repair_plan": ["Stop reading that file and choose a concrete action."],
+                "verification_plan": ["Confirm a new non-read action completes."],
+            })
+            with patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                result = kxko._v2_nvidia_safe_recovery_diagnosis(
+                    "task-1", "repeated_identical_tool_failure"
+                )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["verified_recovery"]["mode"], "diagnosis_only")
 
     def test_requires_verified_main_push_for_code_change_diagnosis(self):
         analysis = {

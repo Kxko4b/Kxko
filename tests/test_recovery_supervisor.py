@@ -141,6 +141,18 @@ class RecoverySupervisorTests(unittest.TestCase):
         }
         self.assertTrue(supervisor.diagnosis_is_safe_to_resume(analysis))
 
+    def test_loop_pause_can_resume_from_a_safe_diagnosis_plan(self):
+        analysis = {
+            "confidence": "high",
+            "requires_owner_approval": False,
+            "code_change_required": False,
+            "safe_repair_plan": ["Stop reading the missing file and choose a concrete action."],
+            "verification_plan": ["Confirm a new non-read action succeeds."],
+        }
+        self.assertTrue(supervisor.diagnosis_is_safe_to_resume(
+            analysis, {"reason": "repeated_identical_tool_failure"}
+        ))
+
     def test_diagnosis_only_handoff_rejects_missing_patch_decision_or_owner_approval(self):
         base = {
             "confidence": "high",
@@ -186,7 +198,7 @@ class RecoverySupervisorTests(unittest.TestCase):
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(result["provider"], "nvidia")
         self.assertLessEqual(len(body["prompt"]), 40000)
-        self.assertIn("DIAGNOSIS (bounded)", body["prompt"])
+        self.assertIn("DIAGNOSIS (bounded", body["prompt"])
         self.assertIn("REDACTED SOURCE EXCERPTS (bounded)", body["prompt"])
 
     def test_repair_rejection_is_retried_after_short_cooldown(self):

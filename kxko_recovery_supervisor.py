@@ -215,15 +215,13 @@ def already_recorded(fingerprint: str) -> bool:
 
 
 def diagnosis_is_safe_to_resume(analysis: Any, item: dict[str, Any] | None = None) -> bool:
-    """Only hand off genuinely operational fixes; recurring agent-control loops need supervisor repair."""
-    if item and item.get("reason") in {
-        "read_only_no_progress_loop",
-        "repeated_tool_call_no_progress",
-        "repeated_identical_tool_failure",
-        "repeated_identical_invalid_tool_call",
-        "repeated_invalid_tool_call",
-    }:
-        return False
+    """Return whether a diagnosis is a safe, diagnosis-only recovery handoff.
+
+    Loop-caused pauses are included deliberately. The previous blanket refusal
+    made every repeated-tool pause permanently inert, even when NVIDIA produced
+    a concrete non-code recovery plan. The task-side resume path still starts a
+    fresh conversation and is bounded by the per-task loop-resume counter.
+    """
     return (
         isinstance(analysis, dict)
         and str(analysis.get("confidence") or "").casefold() == "high"

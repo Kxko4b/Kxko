@@ -228,10 +228,10 @@ class FailureHandlingTests(unittest.TestCase):
             attempted_writes = []
             original_execute = kxko.execute_action
 
-            def track_execute(candidate, budget=None):
+            def track_execute(candidate, budget=None, **kwargs):
                 if candidate.get("type") == "write_file":
                     attempted_writes.append(candidate)
-                return original_execute(candidate, budget=budget)
+                return original_execute(candidate, budget=budget, **kwargs)
 
             with patch.object(kxko, "WORKSPACE", workspace), \
                  patch.object(kxko, "DB", db_path), \
@@ -370,10 +370,10 @@ class FailureHandlingTests(unittest.TestCase):
             selected_actions = []
             original_execute = kxko.execute_action
 
-            def track_execute(action, budget=None):
+            def track_execute(action, budget=None, **kwargs):
                 if action.get("type") != "list_files":
                     selected_actions.append(action)
-                return original_execute(action, budget=budget)
+                return original_execute(action, budget=budget, **kwargs)
 
             with patch.object(kxko, "WORKSPACE", workspace), \
                  patch.object(kxko, "DB", root / "memory.db"), \

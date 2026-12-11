@@ -104,8 +104,40 @@ class CycleWorkspace:
             "files": self._files,
         })
 
+    @property
+    def _cycles_root(self) -> Path:
+        return self.workspace_root / "cycles"
+
+    def _is_cycle_control_path(self, raw_path: Any) -> bool:
+        """True for paths inside the cycle bookkeeping folders.
+
+        Tool calls must never address staged copies directly. Doing so bypasses
+        the manifest, creates recursive ``cycles/...`` files, and makes the
+        original file mapping impossible to recover.
+        """
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return False
+        expanded = Path(os.path.expandvars(raw_path.strip())).expanduser()
+        candidates = [expanded] if expanded.is_absolute() else [
+            self.workspace_root / expanded,
+            self.repo_root / expanded,
+        ]
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if resolved == self._cycles_root or self._cycles_root in resolved.parents:
+                return True
+            repo_cycles = self.repo_root / "cycles"
+            if resolved == repo_cycles or repo_cycles in resolved.parents:
+                return True
+        return False
+
     def _resolve_target(self, raw_path: Any) -> Path | None:
         if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        if self._is_cycle_control_path(raw_path):
             return None
         expanded = Path(os.path.expandvars(raw_path.strip())).expanduser()
         candidates = [expanded] if expanded.is_absolute() else [
@@ -117,8 +149,7 @@ class CycleWorkspace:
             try:
                 resolved = candidate.resolve()
                 if resolved == self.repo_root or self.repo_root in resolved.parents:
-                    cycles_root = self.workspace_root / "cycles"
-                    if cycles_root == resolved or cycles_root in resolved.parents:
+                    if self._is_cycle_control_path(str(resolved)):
                         continue
                     resolved_candidates.append(resolved)
             except (OSError, RuntimeError, ValueError):
@@ -129,17 +160,35 @@ class CycleWorkspace:
         return resolved_candidates[0] if resolved_candidates else None
 
     def _file_key(self, target: Path) -> str:
+        # The workspace normally lives inside the repository. Check it first,
+        # otherwise every workspace file is misclassified as a repo file.
         try:
-            return "repo:" + target.relative_to(self.repo_root).as_posix()
-        except ValueError:
             return "workspace:" + target.relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            return "repo:" + target.relative_to(self.repo_root).as_posix()
 
     def _staged_relative(self, target: Path) -> str:
         try:
-            relative = Path("repo") / target.relative_to(self.repo_root)
-        except ValueError:
             relative = Path("workspace") / target.relative_to(self.workspace_root)
+        except ValueError:
+            relative = Path("repo") / target.relative_to(self.repo_root)
         return (Path("cycles") / self.cycle_id / "files" / relative).as_posix()
+
+    @staticmethod
+    def _with_target_path(
+        name: str,
+        arguments: dict[str, Any],
+        wrapped: bool,
+        file_args: dict[str, Any],
+        target: Path,
+    ) -> dict[str, Any]:
+        rewritten_args = dict(file_args)
+        rewritten_args["path"] = str(target)
+        if not wrapped:
+            return rewritten_args
+        rewritten = dict(arguments)
+        rewritten["arguments"] = rewritten_args
+        return rewritten
 
     def _stage_existing(self, target: Path) -> dict[str, Any] | None:
         if not target.is_file():
@@ -320,11 +369,53 @@ class CycleWorkspace:
 
         target = self._resolve_target(file_args.get("path"))
         if target is None:
-            result = executor(name, arguments)
+            if self._is_cycle_control_path(file_args.get("path")):
+                result = {
+                    "success": False,
+                    "status": "blocked",
+                    "error_type": "cycle_control_path",
+                    "error": (
+                        "Do not address files inside workspace/cycles directly. "
+                        "Use the original project path; the cycle workspace manages "
+                        "the staged copy automatically."
+                    ),
+                }
+            else:
+                result = executor(name, arguments)
             self._record_observation(name, arguments, result)
             return result
 
         key = self._file_key(target)
+        record = self._files.get(key)
+        if leaf == "read_file" and record is None:
+            # Resolve relative repository and workspace paths before the host
+            # executor sees them. Passing the original relative path made every
+            # non-workspace repository read fail with "File does not exist."
+            read_result = executor(
+                name,
+                self._with_target_path(name, arguments, wrapped, file_args, target),
+            )
+            if self._successful(read_result):
+                content = self._read_content(read_result)
+                if content is not None:
+                    staged_rel = self._staged_relative(target)
+                    staged = self.workspace_root / staged_rel
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    if isinstance(content, bytes):
+                        staged.write_bytes(content)
+                    else:
+                        staged.write_text(content, encoding="utf-8")
+                    self._files[key] = {
+                        "original_path": str(target),
+                        "staged_path": staged_rel,
+                        "original_existed": target.is_file(),
+                        "original_sha256": self._sha256(target) if target.is_file() else None,
+                        "staged_sha256": self._sha256(staged),
+                    }
+                    self._save_manifest()
+            self._record_observation(name, arguments, read_result)
+            return read_result
+
         record = self._files.get(key)
         if leaf == "read_file":
             if record:
@@ -454,10 +545,11 @@ class CycleWorkspace:
     def prompt_context(self) -> str:
         return (
             "\n\nACTIVE CYCLE WORKSPACE:\n"
-            f"- Folder: cycles/{self.cycle_id}/\n"
-            "- Read state.json and observations.jsonl before repeating previous work.\n"
-            "- Existing project files are staged under files/; edit those staged copies.\n"
-            "- Keep all discoveries, decisions, generated files and test results in this folder.\n"
+            f"- Internal folder: workspace/cycles/{self.cycle_id}/ (managed automatically).\n"
+            "- Address project files by their normal workspace-relative or repository-relative path.\n"
+            "- Never pass a path containing workspace/cycles or a bare cycles/ prefix to a file tool.\n"
+            "- Existing project files are staged automatically; continue editing the original path.\n"
+            "- Keep all discoveries, decisions, generated files and test results in this task session.\n"
             "- The host copies staged repository files back only after completion is verified.\n"
             "- This folder persists across model/provider handoffs and task resumes.\n"
             "- Keep working in this same active task session: do not stop after planning, research, or one tool call. Continue implementation, testing, and verification until complete or a genuine blocker, owner stop, or required approval prevents progress.\n"

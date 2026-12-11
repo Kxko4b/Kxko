@@ -37,6 +37,39 @@ class CycleWorkspaceTests(unittest.TestCase):
             return {"success": True, "path": str(path)}
         raise AssertionError(name)
 
+    def test_relative_repository_path_is_read_from_repo(self):
+        cycle = CycleWorkspace("relative-repo-task", workspace_root=self.workspace, repo_root=self.repo)
+        result = cycle.execute(self.executor, "read_file", {
+            "path": "roblox_studio/KxkoRailBuilder.plugin.lua",
+        })
+        self.assertTrue(result["success"])
+        self.assertEqual(result["content"], "-- original plugin\n")
+        self.assertIn("repo:roblox_studio/KxkoRailBuilder.plugin.lua", cycle._files)
+
+    def test_cycle_control_paths_are_rejected_without_creating_nested_files(self):
+        cycle = CycleWorkspace("guard-task", workspace_root=self.workspace, repo_root=self.repo)
+        result = cycle.execute(self.executor, "write_file", {
+            "path": "cycles/guard-task/files/repo/example.py",
+            "content": "nested\n",
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "cycle_control_path")
+        self.assertFalse((cycle.root / "files" / "repo" / "cycles").exists())
+
+    def test_workspace_file_is_classified_as_workspace_not_repo(self):
+        cycle = CycleWorkspace("workspace-key-task", workspace_root=self.workspace, repo_root=self.repo)
+        target = self.workspace / "notes" / "plan.md"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": "notes/plan.md", "content": "# plan\n",
+        })
+        self.assertTrue(result["success"])
+        self.assertIn("workspace:notes/plan.md", cycle._files)
+        record = cycle._files["workspace:notes/plan.md"]
+        self.assertTrue((self.workspace / record["staged_path"]).is_file())
+        committed = cycle.finalize()
+        self.assertTrue(committed["success"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "# plan\n")
+
     def test_read_only_file_is_not_copied_back(self):
         cycle = CycleWorkspace("read-only-task", workspace_root=self.workspace, repo_root=self.repo)
         cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
