@@ -822,7 +822,13 @@ class ContinuousAgentTests(unittest.TestCase):
                 "role": "assistant",
                 "tool_calls": [{
                     "id": "write-1",
-                    "function": {"name": "write_file", "arguments": "{}"},
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({
+                            "path": "output.txt",
+                            "content": "complete test payload",
+                        }),
+                    },
                 }],
             }} if not any(item.get("role") == "tool" for item in messages) else {
                 "message": {"role": "assistant", "content": "Done."}
@@ -1191,7 +1197,7 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(calls[0][-1]["role"], "user")
         self.assertNotIn("Do not duplicate", calls[0][-1]["content"])
 
-    def test_duplicate_roblox_observation_is_a_blocked_tool_failure(self):
+    def test_duplicate_roblox_observation_reuses_cached_successful_result(self):
         executed = []
         agent = ContinuousToolAgent(
             transport=lambda *args: {"message": {"role": "assistant", "content": "done"}},
@@ -1210,10 +1216,10 @@ class ContinuousAgentTests(unittest.TestCase):
         duplicate = agent._execute_one({**first_call, "id": "status-2"})[1]
 
         self.assertTrue(first["success"])
-        self.assertFalse(duplicate["success"])
-        self.assertEqual(duplicate["status"], "blocked")
-        self.assertEqual(duplicate["error_type"], "duplicate_observation")
-        self.assertTrue(agent.is_tool_failure(duplicate))
+        self.assertTrue(duplicate["success"])
+        self.assertTrue(duplicate["cached_observation"])
+        self.assertTrue(duplicate["duplicate_suppressed"])
+        self.assertFalse(agent.is_tool_failure(duplicate))
         self.assertEqual(len(executed), 1)
 
     def test_repeated_duplicate_roblox_observations_pause_the_agent(self):
