@@ -1153,13 +1153,19 @@ def owner_task_replaces_active_work(messages):
     return any(re.search(pattern, body) for pattern in new_task_patterns)
 
 def owner_task_runtime_identity(owner_task_messages=None, active_goal=None, project_task_focus=None):
-    """Use the newest owner message as task identity before persisted project records."""
+    """Use the active goal created from the owner brief as stable cross-cycle identity.
+
+    Owner messages determine task content and can replace stale goals during task
+    activation. Once persisted, the new goal ID must remain the runtime identity
+    after the inbox message is acknowledged, so checkpoints and single-file
+    staging survive later autonomous cycles.
+    """
+    if isinstance(active_goal, (list, tuple)) and active_goal:
+        return "owner-goal:" + str(active_goal[0])
     if owner_task_messages:
         latest = owner_task_messages[-1]
         if isinstance(latest, (list, tuple)) and latest:
             return "owner-message:" + str(latest[0])
-    if isinstance(active_goal, (list, tuple)) and active_goal:
-        return "owner-goal:" + str(active_goal[0])
     if isinstance(project_task_focus, dict) and isinstance(project_task_focus.get("task"), dict):
         task_id = project_task_focus["task"].get("id")
         if task_id is not None:
