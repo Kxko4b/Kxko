@@ -6421,6 +6421,19 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         content = action["content"]
         if len(content.encode("utf-8")) > MAX_FILE_SIZE:
             raise ValueError("Updated file exceeds the editing size limit.")
+        current_content = path.read_text(encoding="utf-8")
+        if current_content == content:
+            return {
+                "success": False,
+                "status": "blocked",
+                "error_type": "unchanged_file_edit",
+                "path": str(path),
+                "error": (
+                    "The proposed edit is identical to the existing file. Do not report this as "
+                    "progress or rewrite the same contents. Improve the existing file substantively "
+                    "against the latest owner request, preserving its working behavior."
+                ),
+            }
 
         backup_path = None
         if approved_external_edit or repo_source_edit:
@@ -6694,6 +6707,17 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 "occurrences": occurrences,
             }
         updated = original.replace(old_text, new_text, -1 if action["replace_all"] else 1)
+        if updated == original:
+            return {
+                "success": False,
+                "status": "blocked",
+                "error_type": "unchanged_file_edit",
+                "path": str(path),
+                "error": (
+                    "The patch produced no change. Do not count it as progress; make a meaningful "
+                    "improvement to the existing file based on the latest owner request."
+                ),
+            }
         backup = _verified_source_backup(path)
         _atomic_write_text(path, updated)
         return {
