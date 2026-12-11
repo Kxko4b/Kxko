@@ -103,6 +103,43 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertIn("versioned duplicates", kxko.KXKO_V2_SYSTEM_PROMPT)
         self.assertIn("make substantive", kxko.KXKO_V2_SYSTEM_PROMPT)
 
+    def test_complete_goal_uses_owner_acceptance_not_a_global_roblox_gate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            connection = sqlite3.connect(Path(temp) / "memory.db")
+            connection.execute(
+                "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, updated TEXT, description TEXT, status TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO goals(created, updated, description, status) "
+                "VALUES (?, ?, ?, 'active')",
+                ("old", "old", "Improve the local Roblox plugin source as requested",),
+            )
+            connection.commit()
+
+            @contextlib.contextmanager
+            def fake_database_connection():
+                try:
+                    yield connection
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+
+            with patch.object(kxko, "database_connection", fake_database_connection), \
+                 patch.object(kxko, "now", return_value="new"), \
+                 patch.object(kxko.ROBLOX_BRIDGE, "has_verified_integration", return_value=False) as bridge_check, \
+                 patch.object(kxko.application_manager, "close_owned_applications", return_value=[]):
+                result = kxko.execute_action({"type": "complete_goal", "id": 1})
+
+            status = connection.execute(
+                "SELECT status FROM goals WHERE id=1"
+            ).fetchone()[0]
+            connection.close()
+
+        self.assertIn("Goal completed.", result)
+        self.assertEqual(status, "completed")
+        bridge_check.assert_not_called()
+
     def test_bridge_reports_only_the_missing_current_place_verification_checks(self):
         with tempfile.TemporaryDirectory() as temp:
             bridge = RobloxStudioBridge(Path(temp) / "bridge.token")
