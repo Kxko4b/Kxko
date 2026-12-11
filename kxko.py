@@ -10994,11 +10994,15 @@ feature complete merely because its name, setting, or attribute exists.
                 "failed tool call blindly, do not change the owner's task, and do not claim "
                 "completion until the real issue is resolved and verified."
             )
-    system_prompt = (
-        KXKO_V2_SYSTEM_PROMPT
-        + capability_discovery_prompt
-        + rail_builder_plugin_directive
-        + rail_builder_feature_work_directive
+    system_prompt = "\n\n".join(
+        str(section).strip()
+        for section in (
+            KXKO_V2_SYSTEM_PROMPT,
+            capability_discovery_prompt,
+            rail_builder_plugin_directive,
+            rail_builder_feature_work_directive,
+        )
+        if section and str(section).strip()
     )
     if resume_messages:
         resume_messages = [
