@@ -171,6 +171,52 @@ class ContinuousToolAgent:
         return any(re.search(r"\b" + re.escape(verb.strip()) + r"\b", text) for verb in action_verbs)
 
     @staticmethod
+    def _task_requests_single_file_output(task: str) -> bool:
+        """Detect an explicit one-file deliverable constraint in owner messages."""
+        source = str(task or "")
+        try:
+            payload = json.loads(source)
+        except (TypeError, ValueError):
+            payload = None
+
+        owner_texts: list[str] = []
+        if isinstance(payload, Mapping):
+            for key in ("owner_instruction", "current_goal", "instruction"):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    owner_texts.append(value)
+            messages = payload.get("owner_messages")
+            if isinstance(messages, list):
+                owner_texts.extend(
+                    str(item.get("text") or "")
+                    for item in messages
+                    if isinstance(item, Mapping)
+                )
+            context = payload.get("current_context")
+            if isinstance(context, Mapping):
+                history = context.get("recent_phone_conversation")
+                if isinstance(history, list):
+                    owner_texts.extend(
+                        str(item.get("text") or "")
+                        for item in history
+                        if isinstance(item, Mapping)
+                        and str(item.get("speaker") or "").casefold() in {"owner", "user"}
+                    )
+        else:
+            owner_texts.append(source)
+
+        text = " ".join(owner_texts).casefold()
+        patterns = (
+            r"\\bonly\\s+(?:make|create|edit|modify|change|deliver|produce)\\s+(?:exactly\\s+)?one\\s+file\\b",
+            r"\\bone\\s+(?:result|output|deliverable)\\s+file\\b",
+            r"\\bsingle\\s+file\\s+(?:only|for\\s+the\\s+(?:result|output|deliverable))\\b",
+            r"\\bother\\s+files\\s+(?:are\\s+)?excluded\\b",
+            r"\\bdo\\s+not\\s+(?:create|modify|edit)\\s+(?:any\\s+)?(?:other|additional)\\s+files\\b",
+            r"\\bno\\s+(?:extra|additional|sidecar)\\s+files\\b",
+        )
+        return any(re.search(pattern, text) for pattern in patterns)
+
+    @staticmethod
     def _json_text(value: Any, limit: int) -> str:
         try:
             rendered = json.dumps(value, ensure_ascii=False, default=str)
@@ -1657,7 +1703,10 @@ class ContinuousToolAgent:
         resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
-        self._task_requires_concrete_action = self._task_requests_concrete_work(task)
+        single_file_output = self._task_requests_single_file_output(task)
+        self._task_requires_concrete_action = (
+            self._task_requests_concrete_work(task) or single_file_output
+        )
         self._no_progress_completion_nudges = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
@@ -1669,6 +1718,7 @@ class ContinuousToolAgent:
             cycle_task_id,
             workspace_root=repo_root / "workspace",
             repo_root=repo_root,
+            max_mutated_files=1 if single_file_output else None,
         )
         if messages and messages[0].get("role") == "system":
             system_content = str(messages[0].get("content") or "")
