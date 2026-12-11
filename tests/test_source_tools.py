@@ -99,5 +99,43 @@ class RepositorySourceToolsTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 1\n")
 
 
+    def test_file_operation_limit_is_100_mib(self):
+        self.assertEqual(kxko.MAX_FILE_SIZE, 100 * 1024 * 1024)
+
+    def test_write_file_accepts_content_larger_than_old_50kb_limit(self):
+        target = self.root / "src" / "large_module.py"
+        payload = "x" * 60_000
+        result = kxko.execute_action({
+            "type": "write_file",
+            "path": str(target),
+            "content": payload,
+        })
+        self.assertIn("Successfully wrote", result)
+        self.assertEqual(target.stat().st_size, 60_000)
+
+    def test_ranged_read_and_patch_accept_files_larger_than_old_5mb_limit(self):
+        target = self.root / "src" / "large_source.py"
+        target.write_text("before\n" + ("padding\n" * 800_000), encoding="utf-8")
+        self.assertGreater(target.stat().st_size, 5_000_000)
+
+        ranged = kxko.execute_action({
+            "type": "read_file_range",
+            "path": str(target),
+            "start_line": 1,
+            "end_line": 2,
+        })
+        self.assertTrue(ranged["success"])
+        self.assertIn("before", ranged["content"])
+
+        patched = kxko.execute_action({
+            "type": "patch_file",
+            "path": str(target),
+            "old_text": "before",
+            "new_text": "after",
+            "replace_all": False,
+        })
+        self.assertTrue(patched["success"])
+        self.assertTrue(target.read_text(encoding="utf-8").startswith("after"))
+
 if __name__ == "__main__":
     unittest.main()
