@@ -78,6 +78,70 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertEqual(result["copied_back"], [])
         self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- original plugin\n")
 
+    def test_single_deliverable_allows_supporting_reads_but_blocks_second_file_edit(self):
+        second = self.repo / "roblox_studio" / "support.lua"
+        second.write_text("-- support source\n", encoding="utf-8")
+        cycle = CycleWorkspace(
+            "single-output-task",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+        )
+        self.assertTrue(cycle.execute(self.executor, "read_file", {
+            "path": str(self.plugin),
+        })["success"])
+        self.assertTrue(cycle.execute(self.executor, "read_file", {
+            "path": str(second),
+        })["success"])
+
+        first_edit = cycle.execute(self.executor, "edit_file", {
+            "path": str(self.plugin),
+            "content": "-- improved plugin\n",
+        })
+        second_edit = cycle.execute(self.executor, "edit_file", {
+            "path": str(second),
+            "content": "-- changed support source\n",
+        })
+        self.assertTrue(first_edit["success"])
+        self.assertFalse(second_edit["success"])
+        self.assertEqual(second_edit["error_type"], "single_deliverable_limit")
+        self.assertEqual(second_edit["allowed_mutated_files"], 1)
+
+        result = cycle.finalize()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["copied_back"], [str(self.plugin)])
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- improved plugin\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "-- support source\n")
+
+    def test_single_deliverable_limit_persists_across_cycle_resume(self):
+        first = CycleWorkspace(
+            "single-output-resume",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+        )
+        first.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        first.execute(self.executor, "edit_file", {
+            "path": str(self.plugin),
+            "content": "-- first result\n",
+        })
+
+        resumed = CycleWorkspace(
+            "single-output-resume",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+        )
+        second = self.repo / "roblox_studio" / "second.lua"
+        second.write_text("-- second original\n", encoding="utf-8")
+        resumed.execute(self.executor, "read_file", {"path": str(second)})
+        blocked = resumed.execute(self.executor, "edit_file", {
+            "path": str(second),
+            "content": "-- second changed\n",
+        })
+        self.assertFalse(blocked["success"])
+        self.assertEqual(blocked["error_type"], "single_deliverable_limit")
+
     def test_existing_repository_file_is_staged_then_copied_back(self):
         cycle = CycleWorkspace("rail-builder-task", workspace_root=self.workspace, repo_root=self.repo)
         read = cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
