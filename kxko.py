@@ -8573,10 +8573,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             ),
             None,
         )
-        if owner_task_messages:
-            identity = "owner-message:" + str(owner_task_messages[-1][0])
-        elif isinstance(active_goal, (list, tuple)) and active_goal:
+        if isinstance(active_goal, (list, tuple)) and active_goal:
             identity = "owner-goal:" + str(active_goal[0])
+        elif owner_task_messages:
+            identity = "owner-message:" + str(owner_task_messages[-1][0])
         elif project_focus:
             identity = (
                 "project-task:"
