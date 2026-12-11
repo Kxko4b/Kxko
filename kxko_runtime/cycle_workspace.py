@@ -504,10 +504,11 @@ class CycleWorkspace:
             )
             if self._successful(read_result) and isinstance(read_result, Mapping):
                 content = self._read_content(read_result)
+                # read_file is a text operation. Do not put binary/non-JSON
+                # payloads into the persistent task cache.
                 content_size = (
-                    len(content) if isinstance(content, bytes)
-                    else len(content.encode("utf-8")) if isinstance(content, str)
-                    else 2_000_001
+                    len(content.encode("utf-8"))
+                    if isinstance(content, str) else 1_000_001
                 )
                 current_key = self._file_read_cache_key(target)
                 if (
