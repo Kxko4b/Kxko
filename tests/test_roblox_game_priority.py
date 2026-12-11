@@ -33,13 +33,13 @@ class RobloxGamePriorityTests(unittest.TestCase):
 
     def test_resumed_rail_builder_task_replaces_legacy_narrow_directive(self):
         old = (
-            "base system rules\\n\\n"
-            "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES\\n"
+            "base system rules\n\n"
+            "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES\n"
             "Old rule: only use read_file and edit_file."
         )
         current = (
-            "\\n\\nACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
-            "\\nUse the full registered toolset and deliver one integrated implementation."
+            "\n\nACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
+            "\nUse the full registered toolset and deliver one integrated implementation."
         )
         refreshed = kxko.refresh_rail_builder_feature_directive(old, current)
         self.assertNotIn("ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES", refreshed)
