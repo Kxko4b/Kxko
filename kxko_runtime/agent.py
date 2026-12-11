@@ -1000,7 +1000,14 @@ class ContinuousToolAgent:
             self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
 
     def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
-        """Block a repeated A-B-A-B tool loop while preserving this same run."""
+        """Block repeated A-B-A-B loops, but never divert edit_file calls."""
+        # File edits are deliberate progress steps and must remain available even
+        # when the model alternates between edit_file and another tool. Keep them
+        # out of this tool-name loop detector; file validation, permissions,
+        # backups, and exact duplicate-call protections remain unchanged.
+        if name == "edit_file":
+            return None
+
         now = time.monotonic()
         if self._loop_guard_pair and now < self._loop_guard_until:
             if name in self._loop_guard_pair:
