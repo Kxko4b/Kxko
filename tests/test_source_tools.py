@@ -57,6 +57,30 @@ class RepositorySourceToolsTests(unittest.TestCase):
         self.assertTrue(backup.is_file())
         self.assertIn("line 50", backup.read_text(encoding="utf-8"))
 
+    def test_patch_file_rejects_a_no_op_patch(self):
+        original = self.source.read_text(encoding="utf-8")
+        result = kxko.execute_action({
+            "type": "patch_file",
+            "path": str(self.source),
+            "old_text": "line 50",
+            "new_text": "line 50",
+            "replace_all": False,
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "unchanged_file_edit")
+        self.assertEqual(self.source.read_text(encoding="utf-8"), original)
+
+    def test_edit_file_rejects_unchanged_complete_rewrite(self):
+        original = self.source.read_text(encoding="utf-8")
+        result = kxko.execute_action({
+            "type": "edit_file",
+            "path": str(self.source),
+            "content": original,
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "unchanged_file_edit")
+        self.assertEqual(self.source.read_text(encoding="utf-8"), original)
+
     def test_patch_file_refuses_ambiguous_replacement(self):
         self.source.write_text("same\nsame\n", encoding="utf-8")
         result = kxko.execute_action({
