@@ -19,7 +19,7 @@ def tool(name, *, parallel_safe=False):
 
 
 class TaskScopeToolFilteringTests(unittest.TestCase):
-    def test_roblox_goal_hides_blender_tools(self):
+    def test_roblox_goal_keeps_full_capability_surface_available(self):
         fields = {
             "roblox_studio": {"operation", "arguments"},
             "inspect_blender_file": {"path"},
@@ -30,7 +30,7 @@ class TaskScopeToolFilteringTests(unittest.TestCase):
             "write_file": {"path", "content"},
         }
         filtered = filter_action_tools_for_task_scope(fields, active_scope="roblox")
-        self.assertEqual(set(filtered), {"roblox_studio"})
+        self.assertEqual(set(filtered), set(fields))
 
     def test_explicit_blender_switch_keeps_blender_tools_available(self):
         fields = {
@@ -1079,6 +1079,33 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(write.parameters["required"], ["content", "path"])
         self.assertEqual(read.description, "Read a local file.")
 
+
+    def test_action_schema_uses_canonical_required_fields_and_real_types(self):
+        specs = tool_specs_from_action_fields(
+            {
+                "git_status": {"path"},
+                "git_diff": {"path", "cached"},
+                "git_branch": {"list", "name"},
+                "git_add": {"files"},
+            },
+            required_fields={
+                "git_status": set(),
+                "git_diff": {"path"},
+                "git_branch": set(),
+                "git_add": {"files"},
+            },
+        )
+        by_name = {item.name: item for item in specs}
+        self.assertEqual(by_name["git_status"].parameters["required"], [])
+        self.assertEqual(by_name["git_diff"].parameters["required"], ["path"])
+        self.assertEqual(by_name["git_diff"].parameters["properties"]["cached"]["type"], "boolean")
+        self.assertEqual(by_name["git_branch"].parameters["required"], [])
+        self.assertEqual(by_name["git_branch"].parameters["properties"]["list"]["type"], "boolean")
+        self.assertEqual(by_name["git_add"].parameters["properties"]["files"]["type"], "array")
+        self.assertEqual(
+            by_name["git_add"].parameters["properties"]["files"]["items"]["type"],
+            "string",
+        )
 
     def test_live_owner_message_is_injected_before_next_model_turn(self):
         requests = []
