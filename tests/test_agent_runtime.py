@@ -1104,6 +1104,9 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(ContinuousToolAgent._task_requests_single_file_output(
             json.dumps({"owner_instruction": "Only one project file; all other files are excluded."})
         ))
+        self.assertTrue(ContinuousToolAgent._task_requests_single_file_output(
+            json.dumps({"owner_instruction": "Make only one file for the result (other files excluded)."})
+        ))
         self.assertFalse(ContinuousToolAgent._task_requests_single_file_output(
             json.dumps({"owner_instruction": "Improve the existing plugin."})
         ))
