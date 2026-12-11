@@ -67,7 +67,9 @@ ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
 DB = ROOT / "memory" / "kxko.db"
 
-MAX_FILE_SIZE = 50000
+# File operations support files up to 100 MiB. For large files, inspect with
+# read_file_range and use bounded patch_file replacements to avoid huge model payloads.
+MAX_FILE_SIZE = 100 * 1024 * 1024
 MAX_ACTIONS_PER_CYCLE = 1
 MAX_MEMORY_CONTENT_CHARS = 20000
 
@@ -6674,8 +6676,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         path = safe_path(action["path"], approved_path)
         if not path.is_file():
             return {"success": False, "error": "File does not exist."}
-        if path.stat().st_size > 5_000_000:
-            return {"success": False, "error": "File is too large for ranged reading (limit 5 MB)."}
+        if path.stat().st_size > MAX_FILE_SIZE:
+            return {"success": False, "error": "File exceeds the 100 MiB ranged-reading limit."}
         text = path.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         start = max(1, int(action["start_line"]))
@@ -6763,8 +6765,8 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             return {"success": False, "error": "File does not exist."}
         if not path.is_relative_to(ROOT):
             return {"success": False, "error": "Patch editing is limited to the Kxko repository and workspace."}
-        if path.stat().st_size > 5_000_000:
-            return {"success": False, "error": "File is too large for patching (limit 5 MB)."}
+        if path.stat().st_size > MAX_FILE_SIZE:
+            return {"success": False, "error": "File exceeds the 100 MiB patching limit."}
         with path.open("r", encoding="utf-8", newline="") as stream:
             original = stream.read()
         old_text = action["old_text"]
