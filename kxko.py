@@ -2930,9 +2930,9 @@ def refresh_rail_builder_feature_directive(previous_system, directive):
     current_marker = "ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
     if legacy_marker in previous_system:
         previous_system = previous_system.split(legacy_marker, 1)[0].rstrip()
-        return previous_system + directive
+        return previous_system + "\n\n" + directive.lstrip()
     if current_marker not in previous_system:
-        return previous_system + directive
+        return previous_system.rstrip() + "\n\n" + directive.lstrip()
     return previous_system
 
 
