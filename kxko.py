@@ -9012,21 +9012,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     ),
                     "error_type": "restricted_recovery_shell_blocked",
                 }
-            if (
-                active_task_scope == "roblox"
-                and not explicit_blender_request
-                and ("blender" in action_type or action_type == "list_blender_projects")
-            ):
-                return {
-                    "proceed": False,
-                    "reason": (
-                        "Task-scope guard: the active owner goal is Roblox game development "
-                        "in Place1. Blender operations are disabled for this task. Continue "
-                        "using Roblox Studio and relevant general-purpose tools. Only a fresh "
-                        "explicit owner instruction can switch the task to Blender."
-                    ),
-                    "error_type": "task_scope_mismatch",
-                }
             validate_action(action)
             if (
                 context.get("_approval_wait_sidecar")
@@ -9383,76 +9368,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
         ]
 
-    # Goal 36 is a verification-only task, not a game-building session.
-    # Narrow the native schema to the checks that are still missing for Place1.
-    studio_integration_goal_active = any(
-        isinstance(goal, (list, tuple))
-        and len(goal) >= 3
-        and goal[2] == "active"
-        and "roblox" in str(goal[1]).casefold()
-        and "integration" in str(goal[1]).casefold()
-        and any(term in str(goal[1]).casefold() for term in ("verify", "not verified", "verification"))
-        for goal in goals
-    )
-    studio_integration_missing_checks = (
-        ROBLOX_BRIDGE.missing_verification_operations()
-        if studio_integration_goal_active else []
-    )
-    if studio_integration_goal_active:
-        agent_tools = [
-            tool for tool in agent_tools
-            if str(getattr(tool, "name", "")).casefold() != "roblox_studio"
-        ]
-        if studio_integration_missing_checks:
-            agent_tools.append(ToolSpec(
-                name="roblox_studio",
-                description=(
-                    "Complete only the outstanding live Place1 integration verification checks. "
-                    "The only permitted operations for this task are: "
-                    + ", ".join(studio_integration_missing_checks)
-                    + ". Do not inspect scripts, build scenery, or repeat completed checks. "
-                    "The playtest operation only reads Output and current RunService state; it "
-                    "does not start Play mode. If it reports is_playing=false, use the existing "
-                    "Roblox Studio window's Play control, then query playtest once."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "operation": {
-                            "type": "string",
-                            "enum": list(studio_integration_missing_checks),
-                        },
-                        "arguments": {
-                            "type": "object",
-                            "description": (
-                                "Only arguments for the selected missing check. For playtest, "
-                                "use an empty object {}. Never include a nested operation key."
-                            ),
-                        },
-                    },
-                    "required": ["operation", "arguments"],
-                    "additionalProperties": False,
-                },
-                parallel_safe=False,
-            ))
-
     def execute_agent_tool(name, arguments):
-        if name == "roblox_studio" and studio_integration_goal_active:
-            current_missing = ROBLOX_BRIDGE.missing_verification_operations()
-            operation = str(arguments.get("operation") or "")
-            if operation not in current_missing:
-                return {
-                    "success": False,
-                    "status": "blocked",
-                    "error_type": "roblox_goal_scope_guard",
-                    "missing_checks": current_missing,
-                    "error": (
-                        "This active goal is limited to its outstanding Studio integration "
-                        "verification checks. Do not inspect scripts or build scenery. "
-                        "Currently missing: " + (", ".join(current_missing) or "none")
-                        + ". Use only the matching verification operation."
-                    ),
-                }
         if name == "update_roblox_studio_plugin":
             if rail_builder_plugin_issue:
                 return {
@@ -9537,7 +9453,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 query=arguments.get("query", ""),
                 category=arguments.get("category", ""),
             )
-            shell_restricted_mode = restricted_recovery_mode or rail_builder_plugin_issue
+            shell_restricted_mode = restricted_recovery_mode
             if shell_restricted_mode and isinstance(discovered, dict):
                 available = discovered.get("capabilities")
                 if isinstance(available, list):
@@ -9574,7 +9490,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             return discovered
         if name == "invoke_capability":
             capability_name = str(arguments.get("name", "")).casefold()
-            shell_restricted_mode = restricted_recovery_mode or rail_builder_plugin_issue
+            shell_restricted_mode = restricted_recovery_mode
             if shell_restricted_mode and any(
                 term in capability_name for term in ("run_shell", "powershell", "cmd")
             ):
@@ -11832,39 +11748,6 @@ def autonomous_cycle(run_deadline=None):
         if isinstance(decision, dict):
             decision["action"] = action
 
-        # Keep Rail Builder feature work on its single known source file. Do this
-        # before schema validation/execution so valid-but-irrelevant directory
-        # listings and write_file requests cannot enter the tool loop.
-        rail_builder_file_recovery = recover_rail_builder_file_action(
-            action, rail_builder_feature_work, context
-        )
-        if rail_builder_file_recovery is not None:
-            original_file_action = action.get("type") if isinstance(action, dict) else "invalid"
-            action = rail_builder_file_recovery
-            decision["action"] = action
-            recovered_type = action.get("type") if isinstance(action, dict) else "invalid"
-            if recovered_type == "read_file":
-                decision["summary"] = (
-                    "Use the exact owner-designated Rail Builder source. Read it once, "
-                    "then use the returned content for a complete edit_file action."
-                )
-            elif recovered_type == "edit_file":
-                decision["summary"] = (
-                    "The known Rail Builder file already exists and its source is cached. "
-                    "Apply the supplied complete content with edit_file, not write_file."
-                )
-            else:
-                decision["summary"] = (
-                    "The proposed file action did not match the known Rail Builder target "
-                    "or was incomplete. No file mutation was performed; correct the action."
-                )
-            print(
-                "RAIL BUILDER FILE RECOVERY: replaced",
-                original_file_action,
-                "with",
-                recovered_type,
-                action.get("path", "<no path>") if isinstance(action, dict) else "<no path>",
-            )
         try:
             for field in ("goal", "summary"):
                 if not isinstance(decision.get(field), str) or not decision[field].strip():
