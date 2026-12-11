@@ -7003,10 +7003,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
                 (now(), goal_id)
             )
-            if cursor.rowcount and goal_context and "roblox game development" in str(goal_context[0] or "").casefold():
-                con.execute(
-                    "DELETE FROM agent_state WHERE key='roblox_task_mode'"
-                )
 
         if cursor.rowcount:
             cleanup = application_manager.close_owned_applications()
