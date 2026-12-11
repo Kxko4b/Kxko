@@ -52,6 +52,30 @@ class AgentLoopPolicyTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_alternating_file_read_and_edit_tools_are_not_diverted(self):
+        executed = []
+        agent = self._agent(
+            lambda messages, tools, model: _final(),
+            lambda name, arguments: executed.append((name, arguments)) or {"success": True},
+            ["read_file", "edit_file"],
+        )
+        operations = [
+            ("read_file", {"path": "plugin.lua"}),
+            ("edit_file", {"path": "plugin.lua", "content": "first complete revision"}),
+            ("read_file", {"path": "plugin.lua"}),
+            ("edit_file", {"path": "plugin.lua", "content": "second complete revision"}),
+        ]
+        for index, (name, arguments) in enumerate(operations):
+            _, result = agent._execute_one({
+                "id": f"file-step-{index}",
+                "name": name,
+                "arguments": arguments,
+            })
+            self.assertTrue(result["success"], msg=f"{name} was unexpectedly blocked: {result}")
+        self.assertEqual([name for name, _ in executed], [
+            "read_file", "edit_file", "read_file", "edit_file",
+        ])
+
     def test_stale_failure_counts_do_not_repause_a_resumed_task(self):
         script = iter([_call("c1", "ok_tool", {}), _final()])
         agent = self._agent(
