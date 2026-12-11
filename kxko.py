@@ -2910,20 +2910,14 @@ def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
 
 
 def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
-    """Expose source-editing tools for Rail Builder implementation, not unrelated project tools."""
-    allowed = {
-        "read_file", "edit_file", "write_file", "list_external_files",
-        "permission_request", "request_permission", "phone_reply",
-    }
-    filtered = []
-    for tool in tools or []:
-        name = str(getattr(tool, "name", "")).casefold()
-        if name not in allowed:
-            continue
-        if name == "phone_reply" and not has_owner_messages:
-            continue
-        filtered.append(tool)
-    return filtered
+    """Keep the full registered tool surface available during Rail Builder engineering.
+
+    Task focus belongs in the instructions, not a tool allowlist. The agent may
+    need the Studio bridge, shell/linter, Git, browser research or file tools to
+    inspect consumers and verify a complete implementation. Host-side path,
+    permission, validation and consequential-action checks remain authoritative.
+    """
+    return list(tools or [])
 
 
 def rail_builder_repair_evident_in_saved_session(messages):
@@ -7353,6 +7347,22 @@ state, form a coherent plan, check constraints, then execute in meaningful
 stages. Use the available model-call time when quality requires it; speed is
 not more important than a correct, polished result.
 
+QUALITY OVER QUANTITY — ENGINEERING DELIVERY:
+For implementation tasks, optimize for the complete working outcome, not the
+number of files, versions, notes, or tool calls. Think through the architecture
+and dependencies before editing. Inspect the target and its direct consumers,
+then implement the integrated result in the smallest sensible set of existing
+deliverables. Do not create intermediate version copies, planning documents,
+feature-list files, temporary verifier scripts, placeholder implementations,
+or progress artifacts unless the owner explicitly requests them or an existing
+project convention genuinely requires them. Use existing test/lint facilities
+or one-off commands for verification. A task is complete only after the actual
+deliverable has been inspected and meaningful checks pass; feature names,
+comments, metadata and successful write responses are not proof of behavior.
+Do not split a cohesive task into tiny artificial sub-tasks merely to generate
+more activity. Use as many real tool operations as the engineering work needs,
+but group related work and avoid needless repetition.
+
 RAIL BUILDER OWNER-INTERRUPT RULE:
 When a new owner message reports that the Rail Builder plugin is missing, not
 showing, not appearing, disabled, or gone after a Roblox Studio restart, treat
@@ -9135,50 +9145,66 @@ Important distinctions:
     if rail_builder_feature_work:
         rail_builder_feature_work_directive = """
 
-ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES (NOT PLUGIN VISIBILITY)
-The owner has explicitly said the Roblox Studio integration is already complete.
-Do NOT investigate plugin visibility, Plugins/Manage Plugins, KxkoBridge, Studio
-status, Explorer, Creator Store assets, or bridge health. This is implementation
-work on the existing Rail Builder plugin source.
+ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER
+This is a substantial engineering task, not a request for a mock-up, a feature
+checklist, or seven loosely connected placeholders. Produce one coherent,
+usable implementation of the requested Rail Builder features in the existing
+plugin. Quality, correctness and integration matter more than the number of
+files, commits, tool calls or claimed features.
 
-KNOWN TARGET: the repository already contains
-roblox_studio/KxkoRailBuilder.plugin.lua. Treat that exact file as the target.
-Start by reading that exact source file once using the most direct available
-file/GitHub read action. Do not list the workspace, list projects, inspect
-Blender, search the web, search Creator Store, or discover unrelated files.
-The local repository path is C:\\Users\\halea\\Kxko\\roblox_studio\\KxkoRailBuilder.plugin.lua.
-If the file is outside the workspace, use list_external_files only against its
-known parent directory and request the exact-file read approval; then read that
-exact file. If local access is unavailable, use an already-connected GitHub
-file action for Kxko4b/Kxko at roblox_studio/KxkoRailBuilder.plugin.lua.
-Do not substitute an unrelated file.
+TARGET AND SCOPE
+The primary deliverable is the existing file:
+roblox_studio/KxkoRailBuilder.plugin.lua
+Do not create v26/v27 copies, alternate plugin files, planning/specification
+Markdown files, standalone verifier scripts, progress logs, or other sidecar
+artifacts. Do not create a new file unless an existing test or build convention
+genuinely requires it. Keep the work focused on the one real plugin deliverable.
+Never edit the generated BR648_Map or replace the existing Roblox place.
 
-After reading the source, make concrete code edits to implement the owner's
-seven requested features: coloured open-end snap ring (green/yellow/red),
-parallel track placement with configurable 17-stud default offset, editable
-points radius/angle/side settings, signal edge snapping with SignalEdge and
-SignalDir attributes, numeric ramp rise, S-curve connector between two open
-ends, and terrain grass clearing beneath new track. Preserve all existing
-working behavior. Preserve the required RailPiece, Kind, Id, X, Z, H and Y
-attributes; points must retain SwitchState and BladeState = MAIN; allocate IDs
-through CustomRailLayout.NextId. Never edit BR648_Map.
+UNDERSTAND THE REAL CONTRACT BEFORE CODING
+Read the existing plugin source and inspect the actual BR648_CustomTrack consumer
+in ServerScriptService, plus any directly relevant existing track examples or
+library definitions. Establish the exact folder, object, attribute, coordinate,
+heading, height, endpoint and switch-state contract that the game loader expects.
+Use the full registered toolset when needed: repository/file tools, Roblox Studio
+bridge, PowerShell/Python, existing tests or linters, Git, and targeted browser
+research. Do not assume a capability is unavailable without checking it. Do not
+confuse the Rail Builder plugin with KxkoBridge.
 
-Use one targeted source read, then edit the plugin source. Do not spend turns
-on generic discovery or unrelated tool calls. Do not call list_files,
-list_blender_projects, browser_search, roblox_studio status/explorer, or
-discover_capabilities for this task. If the editor requires a one-time exact
-owner approval, request it for this exact file and proceed after approval.
-After editing, run a syntax/static check if available and inspect the changed
-source once to verify all seven feature implementations and required attributes.
-Report the exact changed path and verification results. Do not claim a feature
-is implemented unless its code is present.
+IMPLEMENT AS ONE INTEGRATED DESIGN
+Before editing, reason through the complete geometry/data model and how each
+feature interacts with the others. Then make a cohesive implementation rather
+than adding one superficial feature per turn or creating multiple version files.
+Implement the requested snap guidance, continuous parallel track placement,
+real points/switch geometry and state, correctly aligned signal edge snapping,
+physically sloped rails and sleepers for numeric ramps, endpoint-compatible
+S-curve connections, and non-destructive grass-only terrain clearing. Every
+feature must affect actual geometry or behavior, not merely UI labels or
+attributes. Keep all required RailPiece, Kind, Id, X, Z, H and Y attributes;
+points retain SwitchState and BladeState = MAIN; allocate IDs through
+CustomRailLayout.NextId. Preserve compatibility with BR648_CustomTrack.
+
+Prefer reusable geometry/endpoint helpers and shared placement logic over
+duplicated one-off implementations. Validate input ranges, prevent duplicate
+connections and overlapping/invalid placements where practical, and make
+undo/redo work through Roblox Studio's ChangeHistoryService. Do not silently
+destroy unrelated terrain or existing layout content.
+
+VERIFY THE FINISHED RESULT
+Use available syntax/static checks and existing tests; inspect the final diff
+and the final plugin source. If the live Studio bridge is connected, perform
+targeted non-destructive checks of the consumer contract and plugin behavior.
+Fix defects found before calling the task complete. Clearly distinguish static
+verification from live Studio verification. Report only the final deliverable,
+what genuinely works, and any specific unverified limitation. Never mark a
+feature complete merely because its name, setting, or attribute exists.
 """.strip()
-    if rail_builder_feature_work:
         task_instruction = (
-            "IMPLEMENT the seven Rail Builder features in the existing plugin source. "
-            "The Studio integration is already done; do not investigate it. "
-            "Target roblox_studio/KxkoRailBuilder.plugin.lua. Read that exact file "
-            "once, edit it, and verify the resulting source.\n\n"
+            "Complete the Rail Builder engineering task as one coherent, high-quality implementation. "
+            "Do not create intermediate versions, planning documents, or standalone verifier files. "
+            "Inspect the existing plugin and its BR648_CustomTrack consumer contract, implement the "
+            "requested features fully in the existing plugin, then run meaningful verification and "
+            "fix any defects before reporting completion.\n\n"
             + task_instruction[:5000]
         )
 
@@ -9599,6 +9625,7 @@ is implemented unless its code is present.
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
+        required_fields=ACTION_REQUIRED_FIELDS,
         after_execute=after_tool_execute,
     )
 
