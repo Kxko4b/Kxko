@@ -1,6 +1,7 @@
 import contextlib
 import json
 import sqlite3
+from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,21 @@ GAME_SWITCH = (
 
 
 class RobloxGamePriorityTests(unittest.TestCase):
+    def test_rail_builder_feature_work_keeps_full_tool_surface(self):
+        names = [
+            "read_file", "edit_file", "write_file", "run_shell",
+            "roblox_studio", "browser_search", "git_diff",
+        ]
+        tools = [SimpleNamespace(name=name) for name in names]
+        self.assertEqual(
+            kxko.filter_rail_builder_feature_agent_tools(tools),
+            tools,
+        )
+
+    def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
+        self.assertIn("QUALITY OVER QUANTITY", kxko.KXKO_V2_SYSTEM_PROMPT)
+        self.assertIn("intermediate version copies", kxko.KXKO_V2_SYSTEM_PROMPT)
+
     def test_bridge_reports_only_the_missing_current_place_verification_checks(self):
         with tempfile.TemporaryDirectory() as temp:
             bridge = RobloxStudioBridge(Path(temp) / "bridge.token")
