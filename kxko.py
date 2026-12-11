@@ -1137,7 +1137,8 @@ def owner_task_replaces_active_work(messages):
         r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\s+(?:the|your|this|my|all|everything)\b",
-        r"\b(?:i want you to|i need you to|your task is to)\b",
+        r"\b(?:i want you to|i need you to|your task is to|i want kxko to|kxko's task is to)\b",
+        r"\b(?:you|kxko|the agent)\s+(?:should|must|need to|needs to)\s+(?:only\s+)?(?:make|create|edit|improve|modify|work|focus|concentrate|use|follow)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
         r"\b(?:stop|pause|suspend|cancel)\b.{0,160}\b(?:instead|resume|continue|switch\s+to|focus\s+on)\b",
@@ -1147,6 +1148,26 @@ def owner_task_replaces_active_work(messages):
 
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
+
+def owner_task_runtime_identity(owner_task_messages=None, active_goal=None, project_task_focus=None):
+    """Use the newest owner message as task identity before persisted project records."""
+    if owner_task_messages:
+        latest = owner_task_messages[-1]
+        if isinstance(latest, (list, tuple)) and latest:
+            return "owner-message:" + str(latest[0])
+    if isinstance(active_goal, (list, tuple)) and active_goal:
+        return "owner-goal:" + str(active_goal[0])
+    if isinstance(project_task_focus, dict) and isinstance(project_task_focus.get("task"), dict):
+        task_id = project_task_focus["task"].get("id")
+        if task_id is not None:
+            return (
+                "project-task:"
+                + str(project_task_focus.get("project_id"))
+                + ":"
+                + str(task_id)
+            )
+    return None
+
 
 def recover_unactivated_replacement_task():
     """Recover the newest processed owner instruction that was never activated."""
@@ -1319,7 +1340,8 @@ def owner_message_requires_action(messages):
         r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
         r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
-        r"\b(?:i want you to|i'd like you to|your task is to|i need you to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"\b(?:i want you to|i'd like you to|your task is to|i need you to|i want kxko to|kxko's task is to)\s+(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
+        r"\b(?:you|kxko|the agent)\s+(?:should|must|need to|needs to)\s+(?:only\s+)?(?:make|create|edit|improve|modify|read|follow|use|focus|concentrate|prioritise|prioritize|work)\b",
         r"\b(?:then|now)\s+(?:please\s+)?(?:start|begin|make|build|create|fix|research|investigate|implement|develop|design|write|update|change|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose)\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
         # Treat explicit project suspension plus a named first-priority deliverable as actionable.
@@ -11184,17 +11206,11 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
-    if active_goal:
-        runtime_identity = "owner-goal:" + str(active_goal[0])
-    elif project_task_focus:
-        runtime_identity = (
-            "project-task:"
-            + str(project_task_focus.get("project_id"))
-            + ":"
-            + str(project_task_focus["task"].get("id"))
-        )
-    else:
-        runtime_identity = None
+    runtime_identity = owner_task_runtime_identity(
+        owner_task_messages,
+        active_goal,
+        project_task_focus,
+    )
     runtime_journal = TaskJournal(DB)
     runtime_task_id = (
         str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + runtime_identity))
