@@ -76,6 +76,23 @@ class AgentLoopPolicyTests(unittest.TestCase):
             "read_file", "edit_file", "read_file", "edit_file",
         ])
 
+    def test_concrete_work_can_inspect_multiple_files_before_editing(self):
+        executed = []
+        agent = self._agent(
+            lambda messages, tools, model: _final(),
+            lambda name, arguments: executed.append((name, arguments)) or {"success": True},
+            ["read_file"],
+        )
+        agent._task_requires_concrete_action = True
+        for index in range(8):
+            _, result = agent._execute_one({
+                "id": f"inspect-{index}",
+                "name": "read_file",
+                "arguments": {"path": f"source-{index}.lua"},
+            })
+            self.assertTrue(result["success"], msg=f"inspection {index} was blocked: {result}")
+        self.assertEqual(len(executed), 8)
+
     def test_stale_failure_counts_do_not_repause_a_resumed_task(self):
         script = iter([_call("c1", "ok_tool", {}), _final()])
         agent = self._agent(
