@@ -11600,71 +11600,14 @@ def autonomous_cycle(run_deadline=None):
 
     decision = None
     action = None
-
     signature = None
-    action_attempt_limit = budget.limits["max_action_attempts_per_cycle"]
-
-    # An explicitly requested scenery batch is an owner-approved implementation
-    # subtask. Run it before consulting a planner model so a provider timeout or
-    # an irrelevant model suggestion cannot turn it back into script-reading.
-    scenery_focus = load_roblox_scenery_focus()
-    scenery_decision = (
-        owner_task_model_failure_fallback(owner_task_messages, goals, context)
-        if isinstance(scenery_focus, dict) and scenery_focus.get("status") == "active"
-        else None
+    action_attempt_limit = max(
+        1, int(budget.limits["max_action_attempts_per_cycle"])
     )
-    if (
-        isinstance(scenery_decision, dict)
-        and isinstance(scenery_decision.get("action"), dict)
-        and scenery_decision["action"].get("type") == "roblox_studio"
-        and scenery_decision["action"].get("operation") == "scenery_batch"
-    ):
-        action_attempt_limit = 1
-        print("ROBLOX SCENERY OVERRIDE: executing the explicit geometry batch without a planning-model call.")
-    else:
-        scenery_decision = None
-
-    # An installed Rail Builder source repair is a deterministic, already
-    # diagnosed file task. Do not let a successful-but-irrelevant model answer
-    # send the agent back to passive Studio status/Explorer checks.
-    rail_builder_repair = roblox_plugin_repair_requested(owner_task_messages, goals)
-    rail_builder_decision = (
-        owner_task_model_failure_fallback(owner_task_messages, goals, context)
-        if rail_builder_repair else None
-    )
-    if (
-        isinstance(rail_builder_decision, dict)
-        and isinstance(rail_builder_decision.get("action"), dict)
-        and rail_builder_decision["action"].get("type") == "edit_file"
-    ):
-        action_attempt_limit = 1
-        print("RAIL BUILDER REPAIR OVERRIDE: using cached approved source; bypassing model selection.")
-    else:
-        rail_builder_decision = None
-    active_roblox_goal = any(
-        isinstance(goal, (list, tuple))
-        and len(goal) >= 3
-        and goal[2] == "active"
-        and "roblox" in str(goal[1]).casefold()
-        for goal in goals
-    )
-    if active_roblox_goal:
-        action_attempt_limit = min(action_attempt_limit, 2)
-        print("ROBLOX DECISION ATTEMPT LIMIT:", action_attempt_limit)
     for attempt in range(action_attempt_limit):
-        recovered_malformed_roblox_action = False
         budget.begin_action_attempt()
         decision_start = time.perf_counter()
         try:
-            if scenery_decision is not None:
-                decision = scenery_decision
-                scenery_decision = None
-                print("DETERMINISTIC ROBLOX SCENERY ACTION:", decision.get("action", {}).get("operation"))
-            elif rail_builder_decision is not None:
-                decision = rail_builder_decision
-                rail_builder_decision = None
-                print("DETERMINISTIC RAIL BUILDER ACTION:", decision.get("action", {}).get("type"))
-            else:
                 required_decision_fields = (
                     ("goal", "summary", "action", "phone_reply")
                     if phone_messages and owner_message_requires_action(phone_messages)
@@ -11685,39 +11628,19 @@ def autonomous_cycle(run_deadline=None):
             remember("model_error", "Decision generation failed: " + error_text)
             print("\nDECISION GENERATION FAILED:", error)
 
-            deterministic_fallback = owner_task_model_failure_fallback(owner_task_messages, goals, context)
-            if deterministic_fallback is not None:
-                decision = deterministic_fallback
-                # A deterministic Roblox Explorer/script read is an intentional
-                # one-shot recovery. Preserve that fact so the failed-action
-                # guard cannot block the fallback chosen for this exact incident.
-                recovered_malformed_roblox_action = is_forced_roblox_recovery_action(
-                    decision.get("action"), True
-                )
-                print("USING DETERMINISTIC OWNER-TASK FALLBACK:", decision.get("summary", "Continue the active owner task using the deterministic fallback."))
-            else:
-                if phone_messages:
-                    source_message_id = str(phone_messages[-1][0])
-                    conversation_id = str(phone_messages[-1][1])
-
-                    failure_id = str(uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        "kxko-decision-error:" + source_message_id
-                    ))
-
-                    activity_source = "decision-error:" + source_message_id
-                else:
-                    activity_source = "decision-error:cycle:" + str(cycle_number)
-
-                record_phone_activity(
-                    {"type": "decision_generation"},
-                    "Decision generation failed: " + error_text,
-                    "failed",
-                    source_event_id=activity_source,
-                )
-
-                sync_phone_outbox()
-                return False
+            activity_source = (
+                "decision-error:" + str(phone_messages[-1][0])
+                if phone_messages
+                else "decision-error:cycle:" + str(cycle_number)
+            )
+            record_phone_activity(
+                {"type": "decision_generation"},
+                "Decision generation failed: " + error_text,
+                "failed",
+                source_event_id=activity_source,
+            )
+            sync_phone_outbox()
+            return False
         finally:
             decision_time += time.perf_counter() - decision_start
 
@@ -11729,12 +11652,6 @@ def autonomous_cycle(run_deadline=None):
 
         action = coerce_model_action(decision.get("action", {}))
 
-        action = apply_owner_task_action_fallback(
-            action, decision, owner_task_active, owner_task_messages, projects, goals, context
-        )
-        if isinstance(decision, dict):
-            decision["action"] = action
-
         try:
             for field in ("goal", "summary"):
                 if not isinstance(decision.get(field), str) or not decision[field].strip():
@@ -11744,7 +11661,6 @@ def autonomous_cycle(run_deadline=None):
                 raise ValueError("Decision is missing its action field.")
 
             action = coerce_model_action(decision["action"])
-            action = enforce_persistent_blender_goal_action(action, decision, context)
             decision["action"] = action
             validate_action(action)
         except (ValueError, TypeError) as error:
