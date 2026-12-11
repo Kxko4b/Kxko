@@ -176,6 +176,12 @@ class RobloxGamePriorityTests(unittest.TestCase):
                 "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
             connection.execute(
+                "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, updated TEXT, description TEXT, status TEXT)"
+            )
+            connection.execute(
+                "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, description TEXT, status TEXT)"
+            )
+            connection.execute(
                 "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, ?, ?)",
                 ("rail-msg", "conversation", "message", message_body, "already-processed", "2026-12-06"),
             )
@@ -193,10 +199,11 @@ class RobloxGamePriorityTests(unittest.TestCase):
             with patch.object(kxko, "database_connection", fake_database_connection), \
                  patch.object(kxko, "now", return_value="now"):
                 first = kxko.recover_unactivated_replacement_task()
+                self.assertTrue(kxko.activate_replacement_owner_task(first))
                 second = kxko.recover_unactivated_replacement_task()
 
             marker = connection.execute(
-                "SELECT value FROM agent_state WHERE key='priority_owner_subtask:rail-msg'"
+                "SELECT value FROM agent_state WHERE key='replacement_owner_task:rail-msg'"
             ).fetchone()
             connection.close()
 
