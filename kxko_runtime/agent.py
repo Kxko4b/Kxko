@@ -159,11 +159,6 @@ class ContinuousToolAgent:
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
-        # Detect alternating read-only tool loops without ending the active task.
-        self._recent_tool_names: list[str] = []
-        self._loop_guard_pair: frozenset[str] | None = None
-        self._loop_guard_until = 0.0
-        self._loop_guard_stage = 0
 
     @staticmethod
     def _task_requests_concrete_work(task: str) -> bool:
@@ -993,12 +988,6 @@ class ContinuousToolAgent:
                     self._scenery_batch_signatures.add(signature)
                     self._scenery_batch_count += 1
 
-    def _record_loop_guard_block(self, pair: Iterable[str]) -> None:
-        """Make repeated probing of a blocked pair count as a failed attempt."""
-        signature = "repeated_tool_loop_diversion:" + ",".join(sorted(pair))
-        with self._failure_lock:
-            self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
-
     def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
         """Never disable tools merely because their names alternate.
 
@@ -1024,7 +1013,16 @@ class ContinuousToolAgent:
             operation = canonical_arguments.get("operation") or operation
         observation = name == "roblox_studio" and operation in {"status", "explorer", "read_script"}
         read_only_action = self._is_read_only_action(name, arguments, operation)
-        no_progress_blocked = read_only_action and self._read_only_observation_streak >= 4
+        # Substantial implementation tasks need to inspect several related
+        # files before the first edit (target, consumer, tests, examples, etc.).
+        # Keep the short observation-only guard for simple tasks, but allow a
+        # larger evidence-gathering window when the owner explicitly requested
+        # concrete work. Exact duplicate reads and failure loops remain guarded.
+        observation_limit = 12 if self._task_requires_concrete_action else 4
+        no_progress_blocked = (
+            read_only_action
+            and self._read_only_observation_streak >= observation_limit
+        )
         if not read_only_action:
             self._read_only_observation_streak = 0
         mutating_action = self._is_mutating_call(name, operation, arguments)
