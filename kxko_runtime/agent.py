@@ -207,12 +207,12 @@ class ContinuousToolAgent:
 
         text = " ".join(owner_texts).casefold()
         patterns = (
-            r"\\bonly\\s+(?:make|create|edit|modify|change|deliver|produce)\\s+(?:exactly\\s+)?one\\s+file\\b",
-            r"\\bone\\s+(?:result|output|deliverable)\\s+file\\b",
-            r"\\bsingle\\s+file\\s+(?:only|for\\s+the\\s+(?:result|output|deliverable))\\b",
-            r"\\bother\\s+files\\s+(?:are\\s+)?excluded\\b",
-            r"\\bdo\\s+not\\s+(?:create|modify|edit)\\s+(?:any\\s+)?(?:other|additional)\\s+files\\b",
-            r"\\bno\\s+(?:extra|additional|sidecar)\\s+files\\b",
+            r"\bonly\s+(?:make|create|edit|modify|change|deliver|produce)\s+(?:exactly\s+)?one\s+file\b",
+            r"\bone\s+(?:result|output|deliverable)\s+file\b",
+            r"\bsingle\s+file\s+(?:only|for\s+the\s+(?:result|output|deliverable))\b",
+            r"\bother\s+files\s+(?:are\s+)?excluded\b",
+            r"\bdo\s+not\s+(?:create|modify|edit)\s+(?:any\s+)?(?:other|additional)\s+files\b",
+            r"\bno\s+(?:extra|additional|sidecar)\s+files\b",
         )
         return any(re.search(pattern, text) for pattern in patterns)
 
