@@ -1234,7 +1234,7 @@ def activate_replacement_owner_task(messages):
         # Clear the legacy application-specific mode so it cannot resurrect or
         # prioritize an obsolete task after this new owner instruction.
         con.execute(
-            "DELETE FROM agent_state WHERE key='roblox_task_mode'"
+            "DELETE FROM agent_state WHERE key IN ('roblox_task_mode', 'roblox_scenery_focus')"
         )
         con.execute(
             "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
