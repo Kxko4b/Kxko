@@ -49,6 +49,30 @@ class RobloxGamePriorityTests(unittest.TestCase):
             refreshed,
         )
 
+    def test_owner_message_with_kxko_should_instructions_is_actionable(self):
+        message = self.owner_message(
+            "Kxko should only make one result file, improve that file substantially, "
+            "and concentrate on my task in messages instead of hardcoded Roblox priorities."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+    def test_owner_message_identity_overrides_an_older_active_goal(self):
+        message = self.owner_message(
+            "Kxko should improve the existing dashboard file."
+        )
+        self.assertEqual(
+            kxko.owner_task_runtime_identity(
+                message,
+                active_goal=(99, "Old Roblox game-development task", "active"),
+                project_task_focus={
+                    "project_id": 7,
+                    "task": {"id": 13},
+                },
+            ),
+            "owner-message:owner-message",
+        )
+
     def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
         self.assertIn("QUALITY OVER QUANTITY", kxko.KXKO_V2_SYSTEM_PROMPT)
         self.assertIn("versioned duplicates", kxko.KXKO_V2_SYSTEM_PROMPT)
