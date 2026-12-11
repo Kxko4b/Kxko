@@ -11068,7 +11068,6 @@ def autonomous_cycle(run_deadline=None):
         "previous_roblox_explorer": previous_roblox_explorer,
         "previous_roblox_script_read": previous_roblox_script_read,
         "previous_roblox_action": previous_roblox_action,
-        "roblox_scenery_focus": load_roblox_scenery_focus(),
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
@@ -11149,65 +11148,24 @@ def autonomous_cycle(run_deadline=None):
         if owner_message_requires_action(owner_task_messages):
             context["active_project_focus"] = []
             context["instruction"] = (
-                "OWNER MESSAGE CONTEXT: interpret the newest message together with "
-                "recent_phone_conversation, not as an isolated command. It may be a new task, "
-                "a correction to your understanding, or a desktop/context update. Corrections "
-                "and context updates refine the existing task; they do NOT create a new goal "
-                "or replace it. A genuinely new instruction replaces the prior goal. If the "
-                "owner corrects a factual misunderstanding, acknowledge it in your reasoning "
-                "and use the corrected fact from then on. Do not repeat a disproven assumption. "
-                "Choose one action that advances the resulting current task. "
-                "Blender/train or any other previous project unless the newest message asks for it. "
-                "Do not merely acknowledge the request; begin the requested work now. "
-                "Only use action types listed in AVAILABLE ACTIONS. There is no create_roblox_game or "
-                "create_robolex_game action. For Roblox work, use the authenticated roblox_studio bridge "
-                "against the live Studio session. Start with status, then inspect Explorer and continue "
-                "with concrete supported Studio operations. For read_script/write_script, use ONLY exact "
-                "game-relative paths returned by the current Explorer tree; never invent script paths or "
-                "target the Studio bridge/plugin itself. If a script path fails, stop retrying it and inspect "
-                "the actual game Explorer before choosing another operation. Do not invent player movement "
-                "mechanics or create a random script just to appear productive. "
-                "A successful status or Explorer result proves "
-                "the live bridge operation worked; never call a successful JSON-string result a failure or "
-                "recommend installer/pairing after success. After Explorer, do not repeat passive checks: "
-                "make a concrete game change with create_instance/update_instance, or inspect and edit a "
-                "relevant script directly with write_script. Use the automatic vision critique to "
-                "choose the next improvement after each build/edit. Continue across autonomous cycles until the "
-                "change is verified. An active Roblox project already has persistent "
-                "planning, so do not create another plan, register another project, or update task bookkeeping "
-                "as a substitute for Studio work. The bridge records session evidence from successful Studio "
-                "operations; do not create separate verification plans or scripts. Never claim verification "
-                "without same-session status, Explorer, and playtest evidence. Never return to a paused project "
-                "unless the owner asks."
+                "CURRENT OWNER TASK: the latest owner message is the primary task brief. "
+                "Read it together with recent_phone_conversation so corrections and references "
+                "are understood in context. Extract its actual requested outcome, target file or "
+                "application, constraints and acceptance criteria. Choose actions and integrations "
+                "because they directly advance that request. Do not follow stale project priorities "
+                "or a task template from an older session. Make real progress, improve the actual "
+                "requested deliverable, and verify it before reporting completion."
             )
         else:
             context["instruction"] = (
-                "Owner message is highest priority. Choose one action that advances it."
+                "CURRENT TASK: continue the active owner goal shown in active_and_previous_goals. "
+                "Use its existing work and completion criteria as context, and do not revive "
+                "unrelated or superseded projects."
             )
     elif unfinished_focus:
         context["instruction"] = project_work_instruction(unfinished_focus)
     else:
         context["instruction"] = project_work_instruction([])
-
-    scenery_focus = load_roblox_scenery_focus()
-    if isinstance(scenery_focus, dict):
-        context["roblox_scenery_focus"] = scenery_focus
-        context["instruction"] = (
-            "CURRENT OWNER SUBTASK — PROCEDURAL SCENERY IN THE EXISTING PLACE. "
-            "Do not inspect scripts again or make another project plan. Build and place the "
-            "scenery batch using the dedicated geometry-only scenery_batch Studio operation. "
-            "Create trees with Wood trunks and LeafyGrass canopies; create farm plots with Ground "
-            "material, green stalks and straw-coloured seed heads; add a farmhouse, barn and timber "
-            "fences. All valid Roblox Enum.Material choices are available. For visual detail, search "
-            "the public Roblox Creator Store for suitable texture assets, verify their asset IDs and "
-            "apply them through each part's textures array; do not keep repeating geometry-only fence "
-            "batches. Inspect the existing scenery before adding more and stop when the requested "
-            "village area is complete rather than extending identical fence sections into distant coordinates. "
-            "The owner explicitly prohibited vision models for this task: do not capture screenshots, "
-            "invoke cloud vision, invoke local vision models, or use visual critique. Verify by the "
-            "operation's returned group/part counts and normal Studio Output diagnostics. "
-            "The scenery request remains the highest-priority instruction until the batch succeeds."
-        )
 
     # Owner goals and persistent project tasks each receive a stable task ID.
     # Completing one project task selects the next task's ID on the next cycle.
