@@ -2888,25 +2888,8 @@ def rail_builder_plugin_issue_from_message_history(message_bodies):
 
 
 def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
-    """Keep the Rail Builder repair on relevant, approved tools only."""
-    excluded = {
-        "run_shell", "powershell", "cmd",
-        "update_roblox_studio_plugin",  # Installs KxkoBridge, not Rail Builder.
-        "list_files", "write_file", "edit_file",
-        "complete_goal", "create_goal", "update_goal",
-        "register_project", "create_project_plan", "update_project_task", "update_project",
-        "save_blender_project", "list_blender_projects", "create_blender_scene",
-        "add_blender_objects", "inspect_blender_file", "add_blender_objects_to_file",
-    }
-    filtered = []
-    for tool in tools or []:
-        name = str(getattr(tool, "name", "")).casefold()
-        if name in excluded:
-            continue
-        if name == "phone_reply" and not has_owner_messages:
-            continue
-        filtered.append(tool)
-    return filtered
+    """Legacy compatibility wrapper; task focus never removes registered tools."""
+    return list(tools or [])
 
 
 def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
@@ -3008,14 +2991,18 @@ def rail_builder_feature_development_goal(goals):
 
 
 def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
-    """Check whether an active Rail Builder feature goal may leave a stale review hold."""
+    """Check whether any active owner goal has reached its scheduled review retry."""
     if not isinstance(runtime_task, dict) or runtime_task.get("status") != "paused":
         return False
     checkpoint = runtime_task.get("checkpoint", {})
     if not isinstance(checkpoint, dict) or not checkpoint.get("owner_review_hold_reported"):
         return False
-    goal_rows = [active_goal] if isinstance(active_goal, (list, tuple)) else []
-    if not rail_builder_feature_development_goal(goal_rows):
+    goal_is_active = (
+        isinstance(active_goal, (list, tuple))
+        and len(active_goal) >= 3
+        and str(active_goal[2]).casefold() == "active"
+    )
+    if not goal_is_active:
         return False
     try:
         retry_after = float(checkpoint.get("owner_review_retry_after") or 0)
