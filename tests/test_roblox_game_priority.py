@@ -84,6 +84,20 @@ class RobloxGamePriorityTests(unittest.TestCase):
             "owner-goal:99",
         )
 
+    def test_owner_behavior_request_about_reading_and_following_messages_is_actionable(self):
+        message = self.owner_message(
+            "Kxko should see my task in messages, understand it, and concentrate on it "
+            "instead of following hardcoded Roblox priorities."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+        ability_message = self.owner_message(
+            "Kxko should be able to get the task from my messages and focus on it."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(ability_message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(ability_message))
+
     def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
         self.assertIn("QUALITY OVER QUANTITY", kxko.KXKO_V2_SYSTEM_PROMPT)
         self.assertIn("versioned duplicates", kxko.KXKO_V2_SYSTEM_PROMPT)
