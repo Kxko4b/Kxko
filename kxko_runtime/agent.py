@@ -1000,71 +1000,13 @@ class ContinuousToolAgent:
             self._failure_counts[signature] = self._failure_counts.get(signature, 0) + 1
 
     def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
-        """Block repeated A-B-A-B loops, but never divert edit_file calls."""
-        # File edits are deliberate progress steps and must remain available even
-        # when the model alternates between edit_file and another tool. Keep them
-        # out of this tool-name loop detector; file validation, permissions,
-        # backups, and exact duplicate-call protections remain unchanged.
-        if name == "edit_file":
-            return None
+        """Never disable tools merely because their names alternate.
 
-        now = time.monotonic()
-        if self._loop_guard_pair and now < self._loop_guard_until:
-            if name in self._loop_guard_pair:
-                # Trying either blocked tool during the first minute escalates
-                # both tools to a two-minute exclusion window.
-                if self._loop_guard_stage < 2:
-                    self._loop_guard_stage = 2
-                # Every renewed attempt during the two-minute stage restarts
-                # the full exclusion window, so repeated probing cannot run it out.
-                self._loop_guard_until = now + 120.0
-                remaining = 120
-                pair = sorted(self._loop_guard_pair)
-                self._record_loop_guard_block(pair)
-                return {
-                    "success": False, "status": "blocked",
-                    "error_type": "repeated_tool_loop_diversion",
-                    "blocked_tools": pair,
-                    "diversion_seconds_remaining": remaining,
-                    "reason": (
-                        "LOOP GUARD: both tools are unavailable during this diversion: "
-                        + ", ".join(pair) + f" ({remaining}s remaining). Continue this same "
-                        "task conversation immediately with a materially different available "
-                        "tool or useful task step. Do not wait, pause, finish, restart the cycle, "
-                        "or alternate between the blocked tools."
-                    ),
-                }
-            return None
-
-        if self._loop_guard_pair and now >= self._loop_guard_until:
-            self._loop_guard_pair = None
-            self._loop_guard_until = 0.0
-            self._loop_guard_stage = 0
-            self._recent_tool_names.clear()
-
-        self._recent_tool_names.append(name)
-        self._recent_tool_names = self._recent_tool_names[-4:]
-        if len(self._recent_tool_names) == 4:
-            a, b, c, d = self._recent_tool_names
-            if a == c and b == d and a != b:
-                self._loop_guard_pair = frozenset((a, b))
-                self._loop_guard_stage = 1
-                self._loop_guard_until = now + 60.0
-                pair = sorted(self._loop_guard_pair)
-                self._record_loop_guard_block(pair)
-                return {
-                    "success": False, "status": "blocked",
-                    "error_type": "repeated_tool_loop_diversion",
-                    "blocked_tools": pair,
-                    "diversion_seconds_remaining": 60,
-                    "reason": (
-                        "LOOP GUARD: the same two tools have alternated repeatedly. Both are "
-                        "unavailable for 60 seconds: " + ", ".join(pair) + ". Continue this same "
-                        "task conversation using a different available tool, another research "
-                        "angle, another application, or a concrete authorized task step. Do not "
-                        "wait, pause, finish, or restart the cycle."
-                    ),
-                }
+        Alternation is common in real work (read -> edit -> read -> edit), so it
+        is not reliable evidence of a loop. Exact duplicate-call suppression,
+        repeated identical failures, failure-family escalation, permissions,
+        and task-level no-progress checks remain the actual safeguards.
+        """
         return None
 
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
@@ -2405,13 +2347,16 @@ def tool_specs_from_action_fields(
     *,
     descriptions: Mapping[str, str] | None = None,
     parallel_safe: Iterable[str] = (),
+    required_fields: Mapping[str, Iterable[str]] | None = None,
 ) -> list[ToolSpec]:
-    """Build native function schemas from Kxko's existing action contracts."""
+    """Build typed native schemas from the canonical allowed/required action contracts."""
     descriptions = descriptions or {}
+    required_contracts = required_fields or {}
     safe_names = set(parallel_safe)
     specs = []
     for name, raw_fields in action_fields.items():
         fields = sorted(set(raw_fields))
+        required = sorted(set(required_contracts.get(name, fields)) & set(fields))
         properties: dict[str, Any] = {}
         for field in fields:
             if name == "roblox_studio" and field == "operation":
@@ -2442,8 +2387,15 @@ def tool_specs_from_action_fields(
                         "operations or place a status alias such as complete_status in this object."
                     ),
                 }
-            elif field in {"id", "task_id", "project_db_id", "x", "y", "timeout_seconds"}:
+            elif field in {
+                "id", "task_id", "project_db_id", "x", "y", "timeout_seconds",
+                "start_line", "end_line", "max_results", "max_count",
+            }:
                 properties[field] = {"type": "integer"}
+            elif field in {"cached", "replace_all", "list"}:
+                properties[field] = {"type": "boolean"}
+            elif field == "files":
+                properties[field] = {"type": "array", "items": {"type": "string"}}
             elif field in {"objects", "tasks"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
             elif field in {"scene", "action", "arguments"}:
@@ -2453,7 +2405,7 @@ def tool_specs_from_action_fields(
         schema = {
             "type": "object",
             "properties": properties,
-            "required": fields,
+            "required": required,
             "additionalProperties": False,
         }
         tool_description = descriptions.get(
@@ -2512,6 +2464,7 @@ class ActionToolAdapter:
         preflight: Callable[[dict[str, Any]], Any] | None = None,
         descriptions: Mapping[str, str] | None = None,
         parallel_safe: Iterable[str] | None = None,
+        required_fields: Mapping[str, Iterable[str]] | None = None,
         after_execute: Callable[[Mapping[str, Any], dict[str, Any], Any], None] | None = None,
     ):
         self.validate_action = validate_action
@@ -2523,6 +2476,7 @@ class ActionToolAdapter:
             action_fields,
             descriptions=descriptions,
             parallel_safe=safe,
+            required_fields=required_fields,
         )
 
     def execute(self, name: str, arguments: dict[str, Any]) -> Any:
