@@ -99,6 +99,12 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_recovery_supervisor.py' -v
       - name: Test verified NVIDIA recovery handoffs
         run: python -m unittest discover -s tests -p 'test_nvidia_safe_recovery.py' -v
+      - name: Test source file tools (ranged read, search, patch)
+        run: python -m unittest discover -s tests -p 'test_source_tools.py' -v
+      - name: Test single-instance agent lock
+        run: python -m unittest discover -s tests -p 'test_instance_lock.py' -v
+      - name: Test action permissions and validation
+        run: python -m unittest discover -s tests -p 'test_permissions.py' -v
       - name: Test runtime v2 primitives
         run: python -m unittest discover -s tests -p 'test_runtime_v2.py' -v
       - name: Test AI provider routing

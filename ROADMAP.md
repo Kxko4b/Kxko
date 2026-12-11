@@ -20,19 +20,15 @@
 | Task dedup | `kxko_runtime/task_dedup.py` - persistent fingerprint blocks repeated failures across cycles | Done + integrated | |
 | Lease/dedup integration | Integrated into `autonomous_cycle` execution path; failures recorded to lease+dedup | Done + integrated | |
 | Git tools | `git_status`, `git_diff`, `git_log`, `git_branch`, `git_add`, `git_commit` actions with repo-aware paths | Done + manually verified | `git_status` shows changes, `git_log` shows history, `git_branch` lists branches |
+| Stale checkpoint recovery | Paused loop tasks idle >1h without NVIDIA handoff get one autonomous fresh-conversation attempt | Done + integrated | |
 
-**Pre-existing failures (not regressions):** `test_execution_limits.py` (2 tests - test mock wrapper issues), `test_permissions.py` (2 app-behavior tests), various import-error test modules missing dependencies. Baseline: 26 failures/36 errors. Current: 25 failures/37 errors (no new regressions).
+**Pre-existing failures (not regressions):** `test_execution_limits.py` (2 tests - test mock wrapper issues), `test_permissions.py` (2 app-behavior tests), various import-error test modules missing dependencies. Baseline: 26 failures/36 errors. Current: no new regressions introduced.
 
 ---
 
 ## Roadmap: Remaining Stages
 
-### Stage 3: Independent, reliable supervisor
-- [ ] Make supervisor watchdog resume paused tasks without owner review for diagnosis-only handoffs
-- [ ] Add crash/hang recovery: detect stale checkpoints, auto-resume with fresh conversation
-- [ ] Regression tests: resume after loop pause, resume after code-change repair, stale-checkpoint detection
-
-### Stage 5: CI & test completeness
+### Stage 5: CI & test completeness (NEXT)
 - [ ] Update CI workflow to include `test_agent_runtime.py`, `test_roblox_studio_bridge.py`, `test_source_tools.py`, `test_instance_lock.py`, `test_execution_limits.py`
 - [ ] Fix or mark outdated/stale tests (rail builder, v2 host integration)
 - [ ] Add coverage report gate
@@ -61,4 +57,4 @@
 
 ## Immediate Next Move
 
-Continue Stage 3: improve the independent supervisor so paused tasks with verified NVIDIA diagnosis-only handoffs can resume without requiring `verified_main_push_owner_review` (which has never occurred).
+Stage 5: examine `.github/workflows/` CI config and update it to run the full relevant test suite including the new tests.
