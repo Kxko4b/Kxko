@@ -1086,6 +1086,22 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(read.description, "Read a local file.")
 
 
+    def test_single_file_output_constraint_is_derived_from_owner_message(self):
+        task = json.dumps({
+            "owner_instruction": (
+                "Only make one file for the result; other files are excluded. "
+                "Improve the existing target rather than making a duplicate."
+            ),
+            "owner_messages": [{
+                "message_id": "owner-1",
+                "text": "Only make one file for the result.",
+            }],
+        })
+        self.assertTrue(ContinuousToolAgent._task_requests_single_file_output(task))
+        self.assertFalse(ContinuousToolAgent._task_requests_single_file_output(
+            json.dumps({"owner_instruction": "Improve the existing plugin."})
+        ))
+
     def test_action_schema_uses_canonical_required_fields_and_real_types(self):
         specs = tool_specs_from_action_fields(
             {
