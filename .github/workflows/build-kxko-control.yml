@@ -69,6 +69,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test agent loop policy
         run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
+      - name: Test source file tools (ranged read, search, patch)
+        run: python -m unittest discover -s tests -p 'test_source_tools.py' -v
       - name: Test local vision and worksheet image reading
         run: python -m unittest discover -s tests -p 'test_vision_tools.py' -v
       - name: Test phone communication and inbound chat images
@@ -101,8 +103,6 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_recovery_supervisor.py' -v
       - name: Test verified NVIDIA recovery handoffs
         run: python -m unittest discover -s tests -p 'test_nvidia_safe_recovery.py' -v
-      - name: Test source file tools (ranged read, search, patch)
-        run: python -m unittest discover -s tests -p 'test_source_tools.py' -v
       - name: Test single-instance agent lock
         run: python -m unittest discover -s tests -p 'test_instance_lock.py' -v
       - name: Test action permissions and validation
