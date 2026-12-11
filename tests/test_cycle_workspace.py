@@ -44,7 +44,8 @@ class CycleWorkspaceTests(unittest.TestCase):
         })
         self.assertTrue(result["success"])
         self.assertEqual(result["content"], "-- original plugin\n")
-        self.assertIn("repo:roblox_studio/KxkoRailBuilder.plugin.lua", cycle._files)
+        self.assertNotIn("repo:roblox_studio/KxkoRailBuilder.plugin.lua", cycle._files)
+        self.assertFalse(cycle.files_root.exists(), "supporting reads must not create staged file copies")
 
     def test_cycle_control_paths_are_rejected_without_creating_nested_files(self):
         cycle = CycleWorkspace("guard-task", workspace_root=self.workspace, repo_root=self.repo)
@@ -77,6 +78,7 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["copied_back"], [])
         self.assertEqual(self.plugin.read_text(encoding="utf-8"), "-- original plugin\n")
+        self.assertFalse(cycle.files_root.exists(), "read-only tasks must not create a files tree")
 
     def test_single_deliverable_allows_supporting_reads_but_blocks_second_file_edit(self):
         second = self.repo / "roblox_studio" / "support.lua"
@@ -180,7 +182,7 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertTrue((cycle.backups_root / "roblox_studio" / self.plugin.name).is_file())
         self.assertTrue(cycle.observations_path.is_file())
 
-    def test_repeat_read_returns_cycle_copy_without_repeating_source_read(self):
+    def test_repeat_read_uses_one_task_cache_without_creating_source_copies(self):
         cycle = CycleWorkspace("read-cache-task", workspace_root=self.workspace, repo_root=self.repo)
         calls = {"count": 0}
 
@@ -193,17 +195,48 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertTrue(first["success"])
         self.assertTrue(second["success"])
         self.assertTrue(second.get("cached_observation"))
+        self.assertEqual(second.get("source"), "cycle_read_cache")
+        self.assertEqual(second["content"], first["content"])
         self.assertEqual(calls["count"], 1)
+        self.assertFalse(cycle.files_root.exists())
+        self.assertTrue(cycle.cache_path.is_file())
 
     def test_source_change_does_not_replace_staged_copy(self):
         cycle = CycleWorkspace("read-conflict-task", workspace_root=self.workspace, repo_root=self.repo)
         cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        cycle.execute(self.executor, "edit_file", {
+            "path": str(self.plugin),
+            "content": "-- staged owner work\\n",
+        })
         staged = self.workspace / next(iter(cycle._files.values()))["staged_path"]
-        staged.write_text("-- staged owner work\\n", encoding="utf-8")
+        self.assertTrue(staged.is_file())
         self.plugin.write_text("-- external change\\n", encoding="utf-8")
         result = cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
         self.assertFalse(result["success"])
         self.assertEqual(staged.read_text(encoding="utf-8"), "-- staged owner work\\n")
+
+    def test_supporting_file_read_cache_persists_without_staging_the_file(self):
+        first_cycle = CycleWorkspace("file-read-cache-resume", workspace_root=self.workspace, repo_root=self.repo)
+        calls = {"count": 0}
+
+        def counting_executor(name, arguments):
+            calls["count"] += 1
+            return self.executor(name, arguments)
+
+        first = first_cycle.execute(
+            counting_executor, "read_file", {"path": str(self.plugin)}
+        )
+        resumed_cycle = CycleWorkspace(
+            "file-read-cache-resume", workspace_root=self.workspace, repo_root=self.repo
+        )
+        second = resumed_cycle.execute(
+            counting_executor, "read_file", {"path": str(self.plugin)}
+        )
+        self.assertEqual(first["content"], second["content"])
+        self.assertTrue(second["cached_observation"])
+        self.assertEqual(second["source"], "cycle_read_cache")
+        self.assertEqual(calls["count"], 1)
+        self.assertFalse(resumed_cycle.files_root.exists())
 
     def test_read_only_research_is_cached_across_model_resume(self):
         first_cycle = CycleWorkspace("research-cache-task", workspace_root=self.workspace, repo_root=self.repo)
@@ -242,12 +275,18 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertNotIn("cached_observation", refreshed)
         self.assertEqual(calls["count"], 3)
 
-    def test_resumed_model_reuses_same_cycle_folder_and_file_mapping(self):
+    def test_resumed_model_reuses_staged_deliverable_but_not_supporting_reads(self):
         first = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
         first.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        self.assertFalse(first._files)
+        first.execute(self.executor, "edit_file", {
+            "path": str(self.plugin),
+            "content": "-- improved staged result\\n",
+        })
         second = CycleWorkspace("same-task", workspace_root=self.workspace, repo_root=self.repo)
         self.assertEqual(second.root, first.root)
         self.assertIn("repo:roblox_studio/KxkoRailBuilder.plugin.lua", second._files)
+        self.assertEqual(len(second._files), 1)
 
     def test_original_changed_during_task_is_not_overwritten(self):
         cycle = CycleWorkspace("conflict-task", workspace_root=self.workspace, repo_root=self.repo)
