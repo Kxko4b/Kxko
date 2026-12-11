@@ -51,7 +51,8 @@ class RobloxGamePriorityTests(unittest.TestCase):
 
     def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
         self.assertIn("QUALITY OVER QUANTITY", kxko.KXKO_V2_SYSTEM_PROMPT)
-        self.assertIn("intermediate version copies", kxko.KXKO_V2_SYSTEM_PROMPT)
+        self.assertIn("versioned duplicates", kxko.KXKO_V2_SYSTEM_PROMPT)
+        self.assertIn("make substantive", kxko.KXKO_V2_SYSTEM_PROMPT)
 
     def test_bridge_reports_only_the_missing_current_place_verification_checks(self):
         with tempfile.TemporaryDirectory() as temp:
