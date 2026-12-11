@@ -557,32 +557,37 @@ class RobloxGamePriorityTests(unittest.TestCase):
             )
             connection.close()
 
-    def test_rail_builder_tools_hide_wrong_updater_workspace_and_goal_actions(self):
+    def test_legacy_task_filter_keeps_the_full_registered_toolset(self):
         names = [
             "roblox_studio", "list_external_files", "read_file",
             "get_active_window", "discover_capabilities", "invoke_capability",
             "run_shell", "list_files", "write_file", "edit_file",
             "update_roblox_studio_plugin", "complete_goal", "phone_reply",
+            "browser_search", "git_diff",
         ]
         tools = [type("Tool", (), {"name": name})() for name in names]
         filtered = kxko.filter_rail_builder_agent_tools(tools, has_owner_messages=False)
-        filtered_names = {tool.name for tool in filtered}
-        self.assertTrue({
-            "roblox_studio", "list_external_files", "read_file",
-            "get_active_window", "discover_capabilities", "invoke_capability",
-        }.issubset(filtered_names))
-        self.assertTrue({
-            "run_shell", "list_files", "write_file", "edit_file",
-            "update_roblox_studio_plugin", "complete_goal", "phone_reply",
-        }.isdisjoint(filtered_names))
+        self.assertEqual(filtered, tools)
 
-    def test_rail_builder_tools_include_phone_reply_only_for_pending_owner_message(self):
-        tools = [
-            type("Tool", (), {"name": "phone_reply"})(),
-            type("Tool", (), {"name": "roblox_studio"})(),
-        ]
-        filtered = kxko.filter_rail_builder_agent_tools(tools, has_owner_messages=True)
-        self.assertEqual({tool.name for tool in filtered}, {"phone_reply", "roblox_studio"})
+    def test_owner_review_retry_is_not_tied_to_a_specific_project(self):
+        paused_task = {
+            "status": "paused",
+            "checkpoint": {
+                "owner_review_hold_reported": True,
+                "owner_review_retry_after": 100,
+            },
+        }
+        active_website_goal = (12, "Improve the existing website", "active")
+        paused_goal = (13, "Improve the existing website", "paused")
+        self.assertTrue(kxko._v2_owner_review_retry_due(
+            paused_task, active_website_goal, current_time=100
+        ))
+        self.assertFalse(kxko._v2_owner_review_retry_due(
+            paused_task, paused_goal, current_time=100
+        ))
+        self.assertFalse(kxko._v2_owner_review_retry_due(
+            paused_task, active_website_goal, current_time=99
+        ))
 
     def test_saved_session_recovers_missing_rail_builder_report_without_inbox_history(self):
         saved_messages = [
