@@ -142,6 +142,26 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertFalse(blocked["success"])
         self.assertEqual(blocked["error_type"], "single_deliverable_limit")
 
+    def test_unchanged_edit_is_rejected_instead_of_claimed_as_progress(self):
+        cycle = CycleWorkspace(
+            "unchanged-edit-task",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+        )
+        original = self.plugin.read_text(encoding="utf-8")
+        cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
+        result = cycle.execute(self.executor, "edit_file", {
+            "path": str(self.plugin),
+            "content": original,
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "unchanged_file_edit")
+        self.assertEqual(self.plugin.read_text(encoding="utf-8"), original)
+        committed = cycle.finalize()
+        self.assertTrue(committed["success"])
+        self.assertEqual(committed["copied_back"], [])
+
     def test_existing_repository_file_is_staged_then_copied_back(self):
         cycle = CycleWorkspace("rail-builder-task", workspace_root=self.workspace, repo_root=self.repo)
         read = cycle.execute(self.executor, "read_file", {"path": str(self.plugin)})
