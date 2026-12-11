@@ -561,6 +561,8 @@ class CycleWorkspace:
             self._save_manifest()
 
         staged_rel = str(record["staged_path"])
+        staged = self.workspace_root / staged_rel
+        before_hash = self._sha256(staged) if staged.is_file() else None
         staged_args = dict(file_args)
         staged_args["path"] = staged_rel
         if wrapped:
@@ -570,17 +572,45 @@ class CycleWorkspace:
         else:
             result = executor(name, staged_args)
         if self._successful(result):
-            staged = self.workspace_root / staged_rel
             if staged.is_file():
-                record["staged_sha256"] = self._sha256(staged)
-                self._files[key] = record
-                self._save_manifest()
-                if (
-                    not record.get("original_existed")
-                    or record["staged_sha256"] != record.get("original_sha256")
-                ):
-                    self._mutated_file_keys.add(key)
-            self._invalidate_read_cache()
+                after_hash = self._sha256(staged)
+                unchanged_from_previous = before_hash is not None and after_hash == before_hash
+                unchanged_from_original = (
+                    bool(record.get("original_existed"))
+                    and after_hash == record.get("original_sha256")
+                )
+                if unchanged_from_previous or unchanged_from_original:
+                    result = {
+                        "success": False,
+                        "status": "blocked",
+                        "error_type": "unchanged_file_edit",
+                        "path": str(target),
+                        "error": (
+                            "The proposed edit did not improve the existing file: its contents are "
+                            "unchanged from the previous staged version or original. Read the actual "
+                            "source, compare it against the owner's acceptance criteria, and make a "
+                            "substantive, working improvement in this same file. Do not create a copy, "
+                            "placeholder, feature-list document or sidecar artifact."
+                        ),
+                    }
+                else:
+                    record["staged_sha256"] = after_hash
+                    self._files[key] = record
+                    self._save_manifest()
+                    if (
+                        not record.get("original_existed")
+                        or after_hash != record.get("original_sha256")
+                    ):
+                        self._mutated_file_keys.add(key)
+                    self._invalidate_read_cache()
+            else:
+                result = {
+                    "success": False,
+                    "status": "error",
+                    "error_type": "staged_file_missing",
+                    "path": str(target),
+                    "error": "The staged result file was not created by the file operation.",
+                }
         self._record_observation(name, arguments, result)
         return result
 
