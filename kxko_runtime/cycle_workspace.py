@@ -49,7 +49,22 @@ def _safe_value(value: Any, depth: int = 0) -> Any:
 class CycleWorkspace:
     """Persistent scratch space shared by every model handling one task."""
 
-    def __init__(self, task_id: str, *, workspace_root: str | Path, repo_root: str | Path):
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        workspace_root: str | Path,
+        repo_root: str | Path,
+        max_mutated_files: int | None = None,
+    ):
+        if max_mutated_files is not None and (
+            isinstance(max_mutated_files, bool) or int(max_mutated_files) < 1
+        ):
+            raise ValueError("max_mutated_files must be None or a positive integer.")
+        self.max_mutated_files = (
+            None if max_mutated_files is None else int(max_mutated_files)
+        )
+        self._mutated_file_keys: set[str] = set()
         raw_id = str(task_id or "unassigned")
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw_id).strip("-.")[:72]
         if not safe_id:
@@ -85,8 +100,56 @@ class CycleWorkspace:
                     str(key): dict(value) for key, value in rows.items()
                     if isinstance(value, Mapping)
                 }
+                self._refresh_mutated_file_keys()
         except (OSError, ValueError, TypeError):
             self._files = {}
+            self._mutated_file_keys = set()
+
+    def _refresh_mutated_file_keys(self) -> None:
+        """Restore the set of files already changed in this task cycle."""
+        mutated = set()
+        for key, record in self._files.items():
+            staged_rel = str(record.get("staged_path") or "")
+            staged = self.workspace_root / staged_rel
+            if not staged.is_file():
+                continue
+            try:
+                staged_hash = self._sha256(staged)
+            except OSError:
+                continue
+            if (
+                not record.get("original_existed")
+                or staged_hash != record.get("original_sha256")
+            ):
+                mutated.add(key)
+        self._mutated_file_keys = mutated
+
+    def _single_file_limit_result(self, key: str, target: Path) -> dict[str, Any] | None:
+        """Block a second distinct deliverable when the owner explicitly requested one file."""
+        if (
+            self.max_mutated_files is None
+            or key in self._mutated_file_keys
+            or len(self._mutated_file_keys) < self.max_mutated_files
+        ):
+            return None
+        existing = [
+            str(self._files[item].get("original_path") or item)
+            for item in sorted(self._mutated_file_keys)
+            if item in self._files
+        ]
+        return {
+            "success": False,
+            "status": "blocked",
+            "error_type": "single_deliverable_limit",
+            "allowed_mutated_files": self.max_mutated_files,
+            "already_modified_files": existing,
+            "rejected_path": str(target),
+            "error": (
+                "The owner explicitly requested one deliverable file. This task has already "
+                "modified its permitted result file; do not create or edit another project "
+                "file. Continue improving the existing result file. Supporting reads remain allowed."
+            ),
+        }
 
     def _write_json(self, path: Path, payload: Mapping[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,7 +395,9 @@ class CycleWorkspace:
             return None
         capability = str(arguments.get("name") or "")
         nested = arguments.get("arguments")
-        if capability.rsplit(".", 1)[-1] in {"read_file", "write_file", "edit_file"} and isinstance(nested, Mapping):
+        if capability.rsplit(".", 1)[-1] in {
+            "read_file", "write_file", "edit_file", "patch_file"
+        } and isinstance(nested, Mapping):
             return capability, dict(nested), True
         return None
 
@@ -351,7 +416,7 @@ class CycleWorkspace:
                 self._record_observation(name, arguments, cached)
                 return cached
 
-        if leaf not in {"read_file", "write_file", "edit_file"}:
+        if leaf not in {"read_file", "write_file", "edit_file", "patch_file"}:
             result = executor(name, arguments)
             if self._successful(result) and cache_key:
                 self._read_cache[cache_key] = {
@@ -387,6 +452,11 @@ class CycleWorkspace:
 
         key = self._file_key(target)
         record = self._files.get(key)
+        if leaf in {"write_file", "edit_file", "patch_file"}:
+            limit_result = self._single_file_limit_result(key, target)
+            if limit_result is not None:
+                self._record_observation(name, arguments, limit_result)
+                return limit_result
         if leaf == "read_file" and record is None:
             # Resolve relative repository and workspace paths before the host
             # executor sees them. Passing the original relative path made every
@@ -469,7 +539,7 @@ class CycleWorkspace:
             self._record_observation(name, arguments, result)
             return result
 
-        if leaf == "edit_file" and record is None:
+        if leaf in {"edit_file", "patch_file"} and record is None:
             record = self._stage_existing(target)
             if record is None:
                 result = {"success": False, "error": "Cycle staging cannot edit a file that has not been read or staged."}
@@ -505,6 +575,11 @@ class CycleWorkspace:
                 record["staged_sha256"] = self._sha256(staged)
                 self._files[key] = record
                 self._save_manifest()
+                if (
+                    not record.get("original_existed")
+                    or record["staged_sha256"] != record.get("original_sha256")
+                ):
+                    self._mutated_file_keys.add(key)
             self._invalidate_read_cache()
         self._record_observation(name, arguments, result)
         return result
@@ -551,7 +626,11 @@ class CycleWorkspace:
             "- Existing project files are staged automatically; continue editing the original path.\n"
             "- Keep all discoveries, decisions, generated files and test results in this task session.\n"
             "- The host copies staged repository files back only after completion is verified.\n"
-            "- This folder persists across model/provider handoffs and task resumes.\n"
+            + (
+                "- SINGLE-DELIVERABLE LIMIT: this task may create or modify only one distinct project file. Supporting reads are allowed; do not create sidecar docs, versions, scripts or extra tests.\n"
+                if self.max_mutated_files == 1 else ""
+            )
+            + "- This folder persists across model/provider handoffs and task resumes.\n"
             "- Keep working in this same active task session: do not stop after planning, research, or one tool call. Continue implementation, testing, and verification until complete or a genuine blocker, owner stop, or required approval prevents progress.\n"
         )
 
@@ -586,6 +665,17 @@ class CycleWorkspace:
                 conflicts.append({"path": str(original), "reason": "original_disappeared_during_cycle"})
                 continue
             candidates.append((key, record, staged, original))
+        if self.max_mutated_files is not None and len(candidates) > self.max_mutated_files:
+            self._save_manifest("single_deliverable_limit")
+            return {
+                "success": False,
+                "copied_back": [],
+                "conflicts": [],
+                "error_type": "single_deliverable_limit",
+                "allowed_mutated_files": self.max_mutated_files,
+                "changed_files": [str(item[3]) for item in candidates],
+                "cycle_folder": str(self.root),
+            }
         if conflicts:
             self._save_manifest("commit_conflict")
             return {"success": False, "copied_back": [], "conflicts": conflicts,
