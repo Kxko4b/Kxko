@@ -2920,6 +2920,22 @@ def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
     return list(tools or [])
 
 
+def refresh_rail_builder_feature_directive(previous_system, directive):
+    """Replace the legacy narrow Rail Builder prompt in a resumed task session."""
+    previous_system = str(previous_system or "")
+    directive = str(directive or "")
+    if not directive:
+        return previous_system
+    legacy_marker = "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES"
+    current_marker = "ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
+    if legacy_marker in previous_system:
+        previous_system = previous_system.split(legacy_marker, 1)[0].rstrip()
+        return previous_system + directive
+    if current_marker not in previous_system:
+        return previous_system + directive
+    return previous_system
+
+
 def rail_builder_repair_evident_in_saved_session(messages):
     """Recover a plugin-repair subtask from the saved tool transcript if inbox context is gone."""
     try:
@@ -11004,9 +11020,9 @@ feature complete merely because its name, setting, or attribute exists.
                 additions += rail_builder_plugin_directive
             elif rail_builder_plugin_directive:
                 additions += rail_builder_plugin_directive
-            feature_marker = "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES"
-            if rail_builder_feature_work_directive and feature_marker not in previous_system:
-                additions += rail_builder_feature_work_directive
+            previous_system = refresh_rail_builder_feature_directive(
+                previous_system, rail_builder_feature_work_directive
+            )
             if additions or previous_system != str(resume_messages[0].get("content") or ""):
                 resume_messages[0] = {
                     **resume_messages[0],
