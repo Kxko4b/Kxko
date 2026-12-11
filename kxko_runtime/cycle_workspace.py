@@ -331,6 +331,19 @@ class CycleWorkspace:
             key: value for key, value in self._read_cache.items()
             if isinstance(value, Mapping) and now - float(value.get("timestamp", 0)) <= 900
         }
+        # Full source text is cached only to avoid repeat reads, not as a second
+        # project copy. Keep at most twelve bounded (<=1 MB) file-read entries.
+        file_read_entries = [
+            (key, value) for key, value in self._read_cache.items()
+            if key.startswith("file-read:")
+        ]
+        if len(file_read_entries) > 12:
+            oldest = sorted(
+                file_read_entries,
+                key=lambda item: float(item[1].get("timestamp", 0)),
+            )
+            for key, _value in oldest[:-12]:
+                self._read_cache.pop(key, None)
         if len(self._read_cache) > 120:
             ordered = sorted(self._read_cache.items(),
                              key=lambda item: float(item[1].get("timestamp", 0)))
