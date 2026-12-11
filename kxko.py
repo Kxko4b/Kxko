@@ -1131,6 +1131,7 @@ def owner_task_replaces_active_work(messages):
     body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
     new_task_patterns = (
         # Explicit PRIORITY: prefixes may be followed directly by an imperative.
+        r"^\s*new\s+task\s*:",
         r"^\s*priority\s*:\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
         # Explicit diagnostic/task prefixes are common in phone instructions.
         r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
@@ -1141,6 +1142,8 @@ def owner_task_replaces_active_work(messages):
         r"\b(?:you|kxko|the agent)\s+(?:should|must|need to|needs to)\s+(?:only\s+)?(?:make|create|edit|improve|modify|work|focus|concentrate|use|follow)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        r"\b(?:correction|update|change\s+of\s+priority)\b.{0,200}\b(?:the\s+)?active\s+task\s+is\b",
+        r"\b(?:the|my|this)\s+.{1,80}\s+(?:isn't|isnt|is\s+not|wasn't|wasnt|was\s+not|won't|wont|doesn't|doesnt|does\s+not|no\s+longer)\s+(?:working|work|loading|load|opening|open|showing|show|appearing|appear|connecting|connect|starting|start|running|run|available|visible)\b",
         r"\b(?:stop|pause|suspend|cancel)\b.{0,160}\b(?:instead|resume|continue|switch\s+to|focus\s+on)\b",
         # An explicit pause-and-prioritise instruction replaces the current task.
         r"\b(?:set|put)\s+(?:that|this|the|current|existing)\s+(?:project|task|work)\s+(?:on\s+pause|on\s+hold|aside)\b.{0,240}\b(?:first|before|then|instead|priorit)\w*\b",
@@ -1296,8 +1299,6 @@ def owner_message_requires_action(messages):
     """Detect work requests, including conversational phrasing and shorthand."""
     if not messages:
         return False
-    if rail_builder_plugin_visibility_issue(messages):
-        return True
     body = str(messages[-1][3] or "").strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
     if not body:
@@ -1328,6 +1329,8 @@ def owner_message_requires_action(messages):
         return True
     # Context may precede the imperative in the same owner message.
     compound_task_patterns = (
+        r"^\s*new\s+task\s*:",
+        r"\b(?:the|my|this)\s+.{1,80}\s+(?:isn't|isnt|is\s+not|wasn't|wasnt|was\s+not|won't|wont|doesn't|doesnt|does\s+not|no\s+longer)\s+(?:working|work|loading|load|opening|open|showing|show|appearing|appear|connecting|connect|starting|start|running|run|available|visible)\b",
         r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete)\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
         r"\b(?:continue|resume)\s+to\s+work\s+on\s+(?:the|your|this|my)\s+(?:website|site|web\s+app|repo|repository|project|app|dashboard)\b",
     )
