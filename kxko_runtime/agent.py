@@ -988,23 +988,10 @@ class ContinuousToolAgent:
                     self._scenery_batch_signatures.add(signature)
                     self._scenery_batch_count += 1
 
-    def _loop_guard_result(self, name: str) -> dict[str, Any] | None:
-        """Never disable tools merely because their names alternate.
-
-        Alternation is common in real work (read -> edit -> read -> edit), so it
-        is not reliable evidence of a loop. Exact duplicate-call suppression,
-        repeated identical failures, failure-family escalation, permissions,
-        and task-level no-progress checks remain the actual safeguards.
-        """
-        return None
-
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         name = call["name"]
         arguments = call.get("arguments")
         preflight_error = self._preflight_tool_arguments(name, arguments)
-        diversion = self._loop_guard_result(name)
-        if diversion is not None:
-            return call, diversion
         spec = self.tool_specs.get(name)
         cache_key = None
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
