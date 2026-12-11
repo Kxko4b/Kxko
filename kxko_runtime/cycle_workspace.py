@@ -80,7 +80,8 @@ class CycleWorkspace:
         self.state_path = self.root / "state.json"
         self.cache_path = self.root / "read_cache.json"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.files_root.mkdir(parents=True, exist_ok=True)
+        # Read-only source files are never copied into cycles/files. That tree
+        # is created lazily only when an actual project file is staged for edit.
         self._files: dict[str, dict[str, Any]] = {}
         self._read_cache: dict[str, dict[str, Any]] = {}
         self._load_manifest()
@@ -345,9 +346,23 @@ class CycleWorkspace:
         if isinstance(result, Mapping):
             result = dict(result)
             result["cached_observation"] = True
-            result["source"] = "cycle_workspace"
+            result["source"] = str(entry.get("source") or "cycle_workspace")
             result["note"] = "This successful observation is already recorded in this task cycle; no new tool call was made."
         return result
+
+    def _file_read_cache_key(self, target: Path) -> str | None:
+        """Fingerprint an unchanged source file without creating a staged duplicate."""
+        try:
+            stat = target.stat()
+        except OSError:
+            return None
+        fingerprint = (
+            str(target),
+            int(stat.st_size),
+            int(stat.st_mtime_ns),
+        )
+        raw = json.dumps(fingerprint, ensure_ascii=False, separators=(",", ":"))
+        return "file-read:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def _invalidate_read_cache(self) -> None:
         self._read_cache.clear()
@@ -458,31 +473,46 @@ class CycleWorkspace:
                 self._record_observation(name, arguments, limit_result)
                 return limit_result
         if leaf == "read_file" and record is None:
-            # Resolve relative repository and workspace paths before the host
-            # executor sees them. Passing the original relative path made every
-            # non-workspace repository read fail with "File does not exist."
+            # A supporting source read is an observation, not a deliverable.
+            # Read the original path directly and cache small results in the
+            # task's single read_cache.json instead of copying every inspected
+            # file into cycles/files. If the owner later edits this target,
+            # _stage_existing creates exactly one working copy at that point.
+            read_cache_key = self._file_read_cache_key(target)
+            if read_cache_key:
+                cached = self._cached_result(read_cache_key)
+                if cached is not None:
+                    self._record_observation(name, arguments, cached)
+                    return cached
+
             read_result = executor(
                 name,
                 self._with_target_path(name, arguments, wrapped, file_args, target),
             )
-            if self._successful(read_result):
+            if self._successful(read_result) and isinstance(read_result, Mapping):
                 content = self._read_content(read_result)
-                if content is not None:
-                    staged_rel = self._staged_relative(target)
-                    staged = self.workspace_root / staged_rel
-                    staged.parent.mkdir(parents=True, exist_ok=True)
-                    if isinstance(content, bytes):
-                        staged.write_bytes(content)
-                    else:
-                        staged.write_text(content, encoding="utf-8")
-                    self._files[key] = {
-                        "original_path": str(target),
-                        "staged_path": staged_rel,
-                        "original_existed": target.is_file(),
-                        "original_sha256": self._sha256(target) if target.is_file() else None,
-                        "staged_sha256": self._sha256(staged),
+                content_size = (
+                    len(content) if isinstance(content, bytes)
+                    else len(content.encode("utf-8")) if isinstance(content, str)
+                    else 2_000_001
+                )
+                current_key = self._file_read_cache_key(target)
+                if (
+                    read_cache_key
+                    and current_key == read_cache_key
+                    and content_size <= 1_000_000
+                ):
+                    # Keep exact text in the one task cache; _safe_value would
+                    # truncate it and turn a cache hit into a partial source read.
+                    self._read_cache[read_cache_key] = {
+                        "timestamp": time.time(),
+                        "source": "cycle_read_cache",
+                        "result": dict(read_result),
                     }
-                    self._save_manifest()
+                    try:
+                        self._save_read_cache()
+                    except OSError:
+                        pass
             self._record_observation(name, arguments, read_result)
             return read_result
 
