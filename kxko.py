@@ -1439,21 +1439,17 @@ def owner_message_requires_action(messages):
     return any(re.search(pattern, body) for pattern in task_patterns)
 
 def should_consolidate_website_projects(owner_task_messages, goals):
-    """Avoid unrelated website-project housekeeping while Roblox is the active task."""
-    active_roblox_goal = any(
+    """Run background website housekeeping only when no owner task is active."""
+    active_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
-        and goal[2] == "active"
-        and "roblox" in str(goal[1]).casefold()
+        and str(goal[2]).casefold() == "active"
         for goal in (goals or [])
     )
-    incoming_roblox_task = False
-    if owner_task_messages and owner_message_requires_action(owner_task_messages):
-        incoming_text = " ".join(
-            str(row[3]) for row in owner_task_messages if len(row) > 3
-        ).casefold()
-        incoming_roblox_task = "roblox" in incoming_text
-    return not (active_roblox_goal or incoming_roblox_task)
+    incoming_owner_task = bool(
+        owner_task_messages and owner_message_requires_action(owner_task_messages)
+    )
+    return not (active_goal or incoming_owner_task)
 
 
 def direct_calculation_reply(message):
@@ -10842,56 +10838,18 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
-    scenery_focus = roblox_scenery_focus_from_message(
-        owner_task_messages, goals_before_consolidation
-    )
-    if scenery_focus:
-        save_roblox_scenery_focus(scenery_focus)
-        print(
-            "ROBLOX SCENERY TASK PERSISTED:",
-            "geometry-only batch requested;",
-            "vision QA disabled=" + str(scenery_focus.get("disable_vision", False)),
-        )
-    active_roblox_scope = roblox_game_mode_active() or any(
-        isinstance(goal, (list, tuple))
-        and len(goal) >= 3
-        and goal[2] == "active"
-        and "roblox" in str(goal[1]).casefold()
-        for goal in goals_before_consolidation
-    )
-    # Keep read-only workspace inventory available during Roblox tasks too;
-    # supporting plugins, scripts, diagnostics and project files may be relevant.
+    # Read-only workspace context is available for any owner task. Background
+    # housekeeping yields to all active owner goals, not to one hardcoded domain.
     files = execute_action({"type": "list_files"}, budget=budget)
 
     if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
         consolidate_website_projects()
     else:
-        print(
-            "WEBSITE CONSOLIDATION SKIPPED:",
-            "an active Roblox task takes priority; unrelated project housekeeping is paused."
-        )
+        print("BACKGROUND HOUSEKEEPING SKIPPED: an owner task has priority.")
     # Only active records belong in the planner context. Paused, merged and
-    # superseded work remains in SQLite for history, but must not compete with
-    # the owner's currently active project.
+    # superseded work remains in SQLite for history, but cannot override a newer
+    # owner message by silently resurrecting an old project-specific goal.
     expire_overdue_goals()
-    # Recover the canonical game-development goal if its persistent mode survived
-    # a restart but the goal row was lost, completed by an older build, or otherwise
-    # left inactive. Do not override a different active owner task.
-    with database_connection() as con:
-        mode_row = con.execute(
-            "SELECT value FROM agent_state WHERE key='roblox_task_mode'"
-        ).fetchone()
-        any_active_goal = con.execute(
-            "SELECT 1 FROM goals WHERE status='active' LIMIT 1"
-        ).fetchone()
-        if mode_row and mode_row[0] == "game_development" and not any_active_goal:
-            timestamp = now()
-            con.execute(
-                "INSERT INTO goals(created, updated, description, status) "
-                "VALUES (?, ?, 'Roblox game development in existing Place1', 'active')",
-                (timestamp, timestamp),
-            )
-            print("ROBLOX GOAL RECOVERY: restored the persisted game-development task.")
     goals = [
         goal for goal in get_goals()
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
@@ -10902,83 +10860,18 @@ def autonomous_cycle(run_deadline=None):
         if isinstance(project, dict) and project.get("status") == "active"
     ]
 
-    # A persistent Roblox Studio integration goal requires a live plugin. Check
-    # the localhost bridge before spending several slow LLM calls retrying an
-    # action that cannot possibly complete while the plugin is disconnected.
-    roblox_studio_goal = next(
-        (
-            goal for goal in goals
-            if isinstance(goal, (list, tuple))
-            and len(goal) >= 3
-            and "roblox" in str(goal[1]).casefold()
-            and any(
-                term in str(goal[1]).casefold()
-                for term in ("studio", "plugin", "bridge", "integration")
-            )
-        ),
-        None,
-    )
-    if roblox_studio_goal is not None and not phone_messages:
-        bridge_error = ""
-        try:
-            bridge_health = ROBLOX_BRIDGE.health()
-        except Exception as error:
-            bridge_health = {"plugin_connected": False}
-            bridge_error = redact_sensitive(str(error))[:240]
-
-        if bridge_health.get("plugin_connected") is not True:
-            goal_text = str(roblox_studio_goal[1]).casefold()
-            installed_plugin_repair = any(
-                term in goal_text
-                for term in ("plugin", "rail builder", "raw.githubusercontent.com", "installed plugin")
-            )
-            if not installed_plugin_repair:
-                reason = (
-                    "The local Roblox bridge could not start: " + bridge_error
-                    if bridge_error
-                    else "The local bridge is running, but Roblox Studio's plugin has not checked in."
-                )
-                print("ROBLOX STUDIO WAITING:", reason)
-                print("No model call made. Waiting for the KxkoBridge plugin to connect.")
-                if phone_enabled():
-                    queue_phone_notification(
-                        "problem",
-                        "Kxko is waiting for Roblox Studio",
-                        (
-                            "Open Roblox Studio and connect the KxkoBridge plugin. "
-                            "After the first pairing, the plugin should reconnect automatically. "
-                            "Kxko will resume the active Roblox task when the bridge sees it."
-                        ),
-                        "roblox-plugin-offline:" + str(roblox_studio_goal[0]),
-                    )
-                    sync_phone_outbox()
-                return True
-            print(
-                "ROBLOX PLUGIN REPAIR MODE:",
-                "bridge offline; continue with owner-approved local plugin inspection."
-            )
-
     memory = get_memory(30)
     operational_memory = memory
 
-    owner_task_active = bool(owner_task_messages and owner_message_requires_action(owner_task_messages))
-    if any(
-        isinstance(goal, (list, tuple))
-        and len(goal) > 2
-        and goal[2] == "active"
-        and (
-            "roblox" in str(goal[1]).casefold()
-            or (
-                ".blend" in str(goal[1]).casefold()
-                and any(
-                    word in str(goal[1]).casefold()
-                    for word in ("model", "modeling", "modelling", "blender")
-                )
-            )
+    owner_task_active = bool(
+        (owner_task_messages and owner_message_requires_action(owner_task_messages))
+        or any(
+            isinstance(goal, (list, tuple))
+            and len(goal) >= 3
+            and str(goal[2]).casefold() == "active"
+            for goal in goals
         )
-        for goal in goals
-    ):
-        owner_task_active = True
+    )
     if owner_task_active:
         # Keep unrelated historical projects and decisions out of the small model's task context.
         goals = [goal for goal in goals if goal[2] == "active"]
