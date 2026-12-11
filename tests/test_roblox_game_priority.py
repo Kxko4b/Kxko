@@ -31,6 +31,24 @@ class RobloxGamePriorityTests(unittest.TestCase):
             tools,
         )
 
+    def test_resumed_rail_builder_task_replaces_legacy_narrow_directive(self):
+        old = (
+            "base system rules\\n\\n"
+            "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES\\n"
+            "Old rule: only use read_file and edit_file."
+        )
+        current = (
+            "\\n\\nACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
+            "\\nUse the full registered toolset and deliver one integrated implementation."
+        )
+        refreshed = kxko.refresh_rail_builder_feature_directive(old, current)
+        self.assertNotIn("ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES", refreshed)
+        self.assertIn("Use the full registered toolset", refreshed)
+        self.assertEqual(
+            kxko.refresh_rail_builder_feature_directive(refreshed, current),
+            refreshed,
+        )
+
     def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
         self.assertIn("QUALITY OVER QUANTITY", kxko.KXKO_V2_SYSTEM_PROMPT)
         self.assertIn("intermediate version copies", kxko.KXKO_V2_SYSTEM_PROMPT)
