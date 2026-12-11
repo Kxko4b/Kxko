@@ -64,13 +64,24 @@ class RobloxGamePriorityTests(unittest.TestCase):
         self.assertEqual(
             kxko.owner_task_runtime_identity(
                 message,
-                active_goal=(99, "Old Roblox game-development task", "active"),
+                active_goal=(99, "New task created from the owner message", "active"),
                 project_task_focus={
                     "project_id": 7,
                     "task": {"id": 13},
                 },
             ),
+            "owner-goal:99",
+        )
+        self.assertEqual(
+            kxko.owner_task_runtime_identity(message),
             "owner-message:owner-message",
+        )
+        self.assertEqual(
+            kxko.owner_task_runtime_identity(
+                [],
+                active_goal=(99, "New task created from the owner message", "active"),
+            ),
+            "owner-goal:99",
         )
 
     def test_quality_over_quantity_instruction_is_in_the_task_system_prompt(self):
