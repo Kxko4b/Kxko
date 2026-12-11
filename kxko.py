@@ -1662,10 +1662,13 @@ def run_approved_phone_action(permissions, budget):
             )
             approved_interaction = action.get("type") == "external_interaction"
             approved_file_mutation = action.get("type") in {"write_file", "edit_file"}
-            approved_v2_shell = (
-                action.get("type") == "run_shell"
-                and _v2_has_pending_approval(expected_hash)
-            )
+            # The claimed phone permission is itself the one-time authorization
+            # for this exact action: claim_permission has already atomically
+            # matched the owner decision to action_hash, and the hash was
+            # recomputed above. Do not require a second, V2-only sidecar marker
+            # here. Legacy autonomous-cycle shell requests (including read-only
+            # Git inspection) use the same exact-action approval queue.
+            approved_shell = action.get("type") == "run_shell"
             if approved_interaction:
                 result = (
                     "OWNER APPROVED ONCE: " + json.dumps(action, ensure_ascii=False)
@@ -1680,7 +1683,7 @@ def run_approved_phone_action(permissions, budget):
                     and not approved_launch
                     and not approved_browser_open
                     and not approved_file_mutation
-                    and not approved_v2_shell
+                    and not approved_shell
                 ):
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()

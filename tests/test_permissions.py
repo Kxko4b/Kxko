@@ -555,3 +555,81 @@ if __name__ == "__main__":
 
 
 
+
+
+class ApprovedPhoneActionDispatchTests(unittest.TestCase):
+    def test_exact_owner_approved_shell_action_does_not_require_v2_sidecar(self):
+        action = {
+            "type": "run_shell",
+            "shell": "powershell",
+            "command": "git status --short",
+            "cwd": str(kxko.ROOT),
+            "timeout_seconds": 30,
+        }
+        action_hash = kxko.action_failure_signature(action)
+        claimed = {
+            "claimed": True,
+            "action": action,
+            "action_hash": action_hash,
+        }
+
+        class Budget:
+            def begin_selected_action(self):
+                return None
+
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko.PHONE, "claim_permission", return_value=claimed),
+            patch.object(kxko.PHONE, "request", return_value={"success": True}),
+            patch.object(kxko, "_v2_has_pending_approval", return_value=False),
+            patch.object(kxko, "execute_action", return_value={"success": True, "stdout": "clean"}) as execute,
+            patch.object(kxko, "remember"),
+            patch.object(kxko, "record_phone_activity"),
+            patch.object(kxko, "sync_phone_outbox"),
+            patch.object(kxko, "queue_phone_notification"),
+        ):
+            result = kxko.run_approved_phone_action(
+                [{"id": "permission-1", "status": "approved"}],
+                Budget(),
+            )
+
+        self.assertTrue(result)
+        execute.assert_called_once()
+        self.assertEqual(execute.call_args.args[0], action)
+        self.assertEqual(execute.call_args.kwargs["approved_permission"], False)
+
+    def test_shell_approval_is_still_bound_to_exact_claimed_action_hash(self):
+        action = {
+            "type": "run_shell",
+            "shell": "powershell",
+            "command": "git status --short",
+            "cwd": str(kxko.ROOT),
+            "timeout_seconds": 30,
+        }
+        claimed = {
+            "claimed": True,
+            "action": action,
+            "action_hash": "not-the-action-hash",
+        }
+
+        class Budget:
+            def begin_selected_action(self):
+                self.fail("A mismatched approval must never execute.")
+
+        with (
+            patch.object(kxko, "phone_enabled", return_value=True),
+            patch.object(kxko.PHONE, "claim_permission", return_value=claimed),
+            patch.object(kxko.PHONE, "request", return_value={"success": True}),
+            patch.object(kxko, "remember"),
+            patch.object(kxko, "record_phone_activity"),
+            patch.object(kxko, "sync_phone_outbox"),
+            patch.object(kxko, "queue_phone_notification"),
+            patch.object(kxko, "execute_action") as execute,
+        ):
+            result = kxko.run_approved_phone_action(
+                [{"id": "permission-2", "status": "approved"}],
+                Budget(),
+            )
+
+        self.assertFalse(result)
+        execute.assert_not_called()
