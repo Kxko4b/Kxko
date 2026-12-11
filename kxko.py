@@ -8560,10 +8560,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             )[:2000]
         else:
             goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
-    rail_builder_plugin_issue = roblox_plugin_repair_requested(
-        owner_task_messages,
-        [active_goal] if isinstance(active_goal, (list, tuple)) else [],
-    )
     if runtime_task_id is None:
         project_focus = next(
             (
@@ -9307,11 +9303,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # actually attached to this task. Never let the model invent a reply target.
     if owner_task_messages:
         agent_tools.append(owner_reply_tool)
-    # The one-click plugin updater only reinstalls KxkoBridge. Rail Builder is
-    # a separate plugin, so exposing that updater during its repair repeatedly
-    # changes the wrong plugin and creates misleading restart instructions.
-    if not rail_builder_plugin_issue:
-        agent_tools.append(plugin_update_tool)
+    # Keep the updater visible; its tool description states that it updates
+    # KxkoBridge only. The current owner message determines whether it is relevant.
+    agent_tools.append(plugin_update_tool)
     if restricted_recovery_mode:
         agent_tools = [
             tool for tool in agent_tools
@@ -9320,17 +9314,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
 
     def execute_agent_tool(name, arguments):
         if name == "update_roblox_studio_plugin":
-            if rail_builder_plugin_issue:
-                return {
-                    "success": False,
-                    "error_type": "wrong_plugin_update_tool",
-                    "error": (
-                        "This updater installs KxkoBridge only; it does not install, enable, "
-                        "or repair the separate Rail Builder plugin. Do not retry this tool. "
-                        "Use the normal exact-action owner approval workflow to inspect only "
-                        "the identified Rail Builder plugin entry or file."
-                    ),
-                }
             result = install_plugin()
             return {
                 **result,
@@ -9347,22 +9330,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 str(item)[:100] for item in arguments.get("message_ids", [])
                 if isinstance(item, str) and item.strip()
             })
-            if rail_builder_plugin_issue and owner_task_messages:
+            if owner_task_messages:
                 latest_owner_message = owner_task_messages[-1]
                 if isinstance(latest_owner_message, (list, tuple)) and len(latest_owner_message) > 1:
                     expected_message_id = str(latest_owner_message[0] or "").strip()
                     expected_conversation_id = str(latest_owner_message[1] or "").strip()
                     if expected_message_id and expected_conversation_id:
-                        # Bind the reply to the exact latest injected owner message.
-                        # The model must not invent a conversation ID or omit the ack ID.
-                        if not message_ids:
-                            message_ids = [expected_message_id]
-                        if conversation_id != expected_conversation_id:
-                            conversation_id = expected_conversation_id
-                        print("RAIL BUILDER PHONE REPLY: bound to the exact latest owner message.")
+                        # Bind every owner reply to the exact injected message.
+                        # The model does not need to invent or restate its IDs.
+                        message_ids = [expected_message_id]
+                        conversation_id = expected_conversation_id
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
-            if rail_builder_plugin_issue:
+            if roblox_plugin_repair_requested(
+                owner_task_messages,
+                [active_goal] if isinstance(active_goal, (list, tuple)) else [],
+            ):
                 reply_block = rail_builder_phone_reply_block_reason(
                     owner_task_messages, conversation_id, message_ids, body
                 )
