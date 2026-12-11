@@ -1140,9 +1140,10 @@ def owner_task_replaces_active_work(messages):
         r"\b(?:i want you to|i need you to|your task is to)\b",
         r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
         r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
+        r"\b(?:stop|pause|suspend|cancel)\b.{0,160}\b(?:instead|resume|continue|switch\s+to|focus\s+on)\b",
         # An explicit pause-and-prioritise instruction replaces the current task.
         r"\b(?:set|put)\s+(?:that|this|the|current|existing)\s+(?:project|task|work)\s+(?:on\s+pause|on\s+hold|aside)\b.{0,240}\b(?:first|before|then|instead|priorit)\w*\b",
-        r"\b(?:complete|finish|fix|resolve|repair|prioritise|prioritize)\s+(?:the|your|this)\s+(?:rail\s+builder|[a-z0-9_-]+)\s+(?:project|task|work)\b.{0,100}\b(?:first|before|instead|next)\b",
+        r"\b(?:complete|finish|fix|resolve|repair|prioritise|prioritize)\s+(?:the|your|this)\s+.{1,80}?\s+(?:project|task|work)\b.{0,100}\b(?:first|before|instead|next)\b",
 
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
