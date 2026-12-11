@@ -372,10 +372,9 @@ class RobloxGamePriorityTests(unittest.TestCase):
             {"roblox_scenery_focus": {"status": "blocked", "blocker": "Studio plugin offline"}},
         )
         self.assertIsNone(decision)
-    def test_activation_supersedes_stale_rail_builder_goal_and_preserves_studio(self):
+    def test_activation_uses_latest_owner_message_instead_of_roblox_goal_templates(self):
         with tempfile.TemporaryDirectory() as temp:
-            db_path = Path(temp) / "memory.db"
-            connection = sqlite3.connect(db_path)
+            connection = sqlite3.connect(Path(temp) / "memory.db")
             connection.execute(
                 "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, updated TEXT, description TEXT, status TEXT)"
             )
@@ -387,17 +386,14 @@ class RobloxGamePriorityTests(unittest.TestCase):
             )
             connection.execute(
                 "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
-                ("old", "old", "UPDATE GitHub recovery and Roblox Rail Builder plugin repair",),
+                ("old", "old", "Old Roblox game-development task",),
             )
             connection.execute(
                 "INSERT INTO projects(name, description, status) VALUES (?, ?, 'active')",
-                ("Rail Builder repair", "Fix duplicate Roblox plugin toolbar button"),
+                ("Old project", "Old project description"),
             )
-            # Simulate the old agent having marked this owner message as handled
-            # while leaving its stale Roblox recovery goal active.
             connection.execute(
-                "INSERT INTO agent_state(key, value) VALUES (?, ?)",
-                ("replacement_owner_task:owner-message", "old-version-activation"),
+                "INSERT INTO agent_state(key, value) VALUES ('roblox_task_mode', 'game_development')"
             )
             connection.commit()
 
@@ -410,12 +406,12 @@ class RobloxGamePriorityTests(unittest.TestCase):
                     connection.rollback()
                     raise
 
-            messages = self.owner_message()
+            body = "New task: improve the existing dashboard file and deliver one result file only."
+            messages = [("owner-message-1", "conversation", "message", body)]
             with patch.object(kxko, "database_connection", fake_database_connection), \
                  patch.object(kxko, "now", return_value="new"), \
                  patch.object(kxko.application_manager, "close_owned_applications") as close_apps:
                 self.assertTrue(kxko.activate_replacement_owner_task(messages))
-                # Once the game mode is written, activation remains idempotent.
                 self.assertFalse(kxko.activate_replacement_owner_task(messages))
 
             goals = connection.execute(
@@ -429,12 +425,13 @@ class RobloxGamePriorityTests(unittest.TestCase):
             ).fetchone()
             connection.close()
 
-        self.assertEqual(goals[0][1], "superseded")
-        self.assertEqual(goals[1], ("Roblox game development in existing Place1", "active"))
-        self.assertEqual(projects[0], ("Rail Builder repair", "paused"))
-        self.assertEqual(mode[0], "game_development")
+        self.assertEqual(goals, [
+            ("Old Roblox game-development task", "superseded"),
+            (body, "active"),
+        ])
+        self.assertEqual(projects, [("Old project", "paused")])
+        self.assertIsNone(mode)
         close_apps.assert_not_called()
-
 
     def test_malformed_read_model_action_recovers_to_valid_read_only_explorer(self):
         malformed = {
