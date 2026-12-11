@@ -8587,6 +8587,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             context.get("approval_wait_goal")
             or "Independent project progress while an owner approval is pending"
         )[:2000]
+    elif owner_task_messages and len(owner_task_messages[-1]) > 3:
+        goal_text = str(owner_task_messages[-1][3])[:2000]
     elif isinstance(active_goal, (list, tuple)) and len(active_goal) > 1:
         goal_text = str(active_goal[1])
     else:
@@ -8621,7 +8623,9 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             ),
             None,
         )
-        if isinstance(active_goal, (list, tuple)) and active_goal:
+        if owner_task_messages:
+            identity = "owner-message:" + str(owner_task_messages[-1][0])
+        elif isinstance(active_goal, (list, tuple)) and active_goal:
             identity = "owner-goal:" + str(active_goal[0])
         elif project_focus:
             identity = (
@@ -8630,8 +8634,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 + ":"
                 + str(project_focus["task"].get("id"))
             )
-        elif owner_task_messages:
-            identity = "owner-message:" + str(owner_task_messages[-1][0])
         else:
             identity = "cycle:" + str(context.get("cycle_number", ""))
         runtime_task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + identity))
@@ -8641,134 +8643,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     if runtime_task is None:
         runtime_journal.create(goal_text, [], task_id=runtime_task_id)
         runtime_task = runtime_journal.get(runtime_task_id)
-
-    # Owner messages are acknowledged after a successful phone reply, but the
-    # Rail Builder repair subtask must persist across task resumes. Otherwise
-    # the next session forgets why the old transcript is prioritising the
-    # plugin, re-exposes the KxkoBridge updater, and sends duplicate replies.
-    checkpoint_state = runtime_task.get("checkpoint") or {}
-    checkpoint_state = dict(checkpoint_state) if isinstance(checkpoint_state, dict) else {}
-    persistent_rail_builder_issue = checkpoint_state.get("rail_builder_plugin_issue") is True
-
-    # Migrate tasks that began the Rail Builder subtask before its explicit
-    # checkpoint flag existed. The saved conversation's system directive is
-    # durable evidence that this subtask was active, even though its owner
-    # inbox message may already have been acknowledged.
-    saved_agent_session = checkpoint_state.get("agent_session", {})
-    saved_agent_messages = (
-        saved_agent_session.get("messages", [])
-        if isinstance(saved_agent_session, dict)
-        else []
-    )
-    saved_system_prompt = next(
-        (
-            str(message.get("content") or "")
-            for message in saved_agent_messages
-            if isinstance(message, dict) and message.get("role") == "system"
-        ),
-        "",
-    )
-    legacy_saved_rail_builder_issue = (
-        "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY" in saved_system_prompt
-    ) or rail_builder_repair_evident_in_saved_session(saved_agent_messages)
-
-    # When the owner's message has already been acknowledged,
-    # _v2_build_task_payload normally leaves recent_phone_conversation empty.
-    # Reload the durable phone transcript for this task's conversation ID
-    # (the current task ID is also the phone conversation ID) so the pending
-    # subtask can be reconstructed after the inbox row is marked processed.
-    if not context.get("recent_phone_conversation") and runtime_task_id:
-        try:
-            context["recent_phone_conversation"] = recent_phone_conversation(
-                runtime_task_id, limit=16
-            )
-        except Exception as error:
-            print(
-                "RAIL BUILDER HISTORY RECOVERY: unable to read recent owner conversation:",
-                redact_sensitive(str(error))[:240],
-            )
-
-    # The saved tool-use transcript may omit the system message, so recover
-    # the subtask from recent owner chat as well. A later explicit cancellation
-    # clears the state; an unrelated follow-up leaves it unchanged.
-    try:
-        recent_owner_bodies = recent_owner_message_bodies(runtime_task_id, limit=40)
-    except Exception as error:
-        print(
-            "RAIL BUILDER HISTORY RECOVERY: inbox history lookup failed:",
-            redact_sensitive(str(error))[:240],
-        )
-        recent_owner_bodies = []
-    if not recent_owner_bodies:
-        recent_owner_bodies = [
-            str(entry.get("text") or "")
-            for entry in context.get("recent_phone_conversation", [])
-            if isinstance(entry, dict)
-            and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
-        ]
-    if not recent_owner_bodies:
-        for saved_message in saved_agent_messages:
-            if not isinstance(saved_message, dict) or saved_message.get("role") != "user":
-                continue
-            try:
-                payload = json.loads(str(saved_message.get("content") or ""))
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            for owner_message in payload.get("owner_messages", []):
-                if isinstance(owner_message, dict) and owner_message.get("text"):
-                    recent_owner_bodies.append(str(owner_message["text"]))
-            saved_context = payload.get("current_context", {})
-            if isinstance(saved_context, dict):
-                recent_owner_bodies.extend(
-                    str(entry.get("text") or "")
-                    for entry in saved_context.get("recent_phone_conversation", [])
-                    if isinstance(entry, dict)
-                    and str(entry.get("speaker", "")).casefold() in {"owner", "user"}
-                )
-    recent_history_issue_state = rail_builder_plugin_issue_from_message_history(
-        recent_owner_bodies
-    )
-    rail_builder_feature_work = (
-        rail_builder_feature_development_goal(
-            [active_goal] if isinstance(active_goal, (list, tuple)) else []
-        )
-        and not rail_builder_plugin_visibility_issue(owner_task_messages)
-    )
-
-    explicit_rail_builder_cancel = (
-        rail_builder_feature_work
-        or roblox_plugin_repair_explicitly_paused(owner_task_messages)
-        or recent_history_issue_state is False
-    )
-    if explicit_rail_builder_cancel:
-        if persistent_rail_builder_issue or legacy_saved_rail_builder_issue:
-            checkpoint_state.pop("rail_builder_plugin_issue", None)
-            runtime_journal.checkpoint(
-                runtime_task_id,
-                current_step=int(runtime_task.get("current_step", 0)),
-                attempts=int(runtime_task.get("attempts", 0)),
-                state=checkpoint_state,
-            )
-            runtime_task = runtime_journal.get(runtime_task_id)
-        rail_builder_plugin_issue = False
-    elif (
-        rail_builder_plugin_issue
-        or persistent_rail_builder_issue
-        or legacy_saved_rail_builder_issue
-        or recent_history_issue_state is True
-    ):
-        rail_builder_plugin_issue = True
-        if not persistent_rail_builder_issue:
-            checkpoint_state["rail_builder_plugin_issue"] = True
-            runtime_journal.checkpoint(
-                runtime_task_id,
-                current_step=int(runtime_task.get("current_step", 0)),
-                attempts=int(runtime_task.get("attempts", 0)),
-                state=checkpoint_state,
-            )
-            runtime_task = runtime_journal.get(runtime_task_id)
 
     if runtime_task.get("status") == "paused":
         saved = runtime_task.get("checkpoint") or {}
@@ -8783,41 +8657,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
             )
             return True
-        # Advance the recovery generation: the previous one-shot retry may
-        # already have been consumed before the owner explicitly clarified that
-        # this is feature implementation, not Studio integration. A paused
-        # feature-development goal with an owner-review marker is sufficient
-        # evidence to grant one fresh session, even if the stored pause reason
-        # was rewritten by a later recovery layer.
-        if _v2_owner_review_retry_due(runtime_task, active_goal):
-            # Keep the owner goal alive. Retry model decision-making after a short
-            # cooldown. The fresh session still uses the normal no-progress guard and
-            # every tool/action approval gate; this does not approve any operation.
-            recovery_state = dict(saved) if isinstance(saved, dict) else {}
-            recovery_state.pop("agent_session", None)
-            recovery_state.pop("owner_review_hold_reported", None)
-            recovery_state["owner_goal_resume_attempted"] = True
-            try:
-                retry_count = int(recovery_state.get("owner_review_retry_count", 0) or 0) + 1
-            except (TypeError, ValueError):
-                retry_count = 1
-            recovery_state["owner_review_retry_count"] = retry_count
-            recovery_state["owner_review_retry_after"] = time.time() + 60
-            runtime_journal.checkpoint(
-                runtime_task_id,
-                current_step=int(runtime_task.get("current_step", 0)),
-                attempts=int(runtime_task.get("attempts", 0)) + 1,
-                state=recovery_state,
-            )
-            runtime_journal.set_status(runtime_task_id, "active")
-            runtime_task = runtime_journal.get(runtime_task_id)
-            print(
-                "KXKO V2: resumed the active Rail Builder feature goal after its owner-review cooldown; "
-                "starting a clean decision session without changing action permissions.",
-                "| task=" + runtime_task_id,
-                "| retry=" + str(retry_count),
-            )
-        elif (
+        if (
             owner_task_messages
             and pause_reason in {
                 "repeated_identical_tool_failure",
@@ -8847,39 +8687,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "KXKO V2: fresh owner instruction received; discarded the failed model transcript and resumed the paused task.",
                 "| task=" + runtime_task_id,
                 "| previous_reason=" + pause_reason,
-            )
-        elif (
-            rail_builder_plugin_issue
-            and pause_reason in {
-                "repeated_identical_tool_failure",
-                "repeated_identical_invalid_tool_call",
-                "repeated_invalid_tool_call",
-            }
-        ):
-            # Keep the existing restricted NVIDIA handoff when one exists;
-            # it blocks the denied shell operation while the fresh Rail Builder
-            # conversation uses only already-authorised tools.
-            nvidia_recovery_diagnosis = _v2_nvidia_safe_recovery_diagnosis(
-                runtime_task_id, pause_reason
-            )
-            # A fresh, explicit owner priority subtask supersedes the stale
-            # transcript that was trapped in repeated Studio checks. Preserve
-            # the parent goal/checkpoint metadata, but start a clean conversation
-            # so the old failure loop cannot drown out the Rail Builder request.
-            recovery_state = dict(saved) if isinstance(saved, dict) else {}
-            recovery_state.pop("agent_session", None)
-            runtime_journal.checkpoint(
-                runtime_task_id,
-                current_step=int(runtime_task.get("current_step", 0)),
-                attempts=int(runtime_task.get("attempts", 0)) + 1,
-                state=recovery_state,
-            )
-            runtime_journal.set_status(runtime_task_id, "active")
-            runtime_task = runtime_journal.get(runtime_task_id)
-            print(
-                "KXKO V2: fresh owner-priority Rail Builder repair session; "
-                "discarded the repeated Studio-check transcript but preserved the parent goal.",
-                "| task=" + runtime_task_id,
             )
         elif (
             bool(saved.get("owner_review_hold_reported"))
@@ -9025,136 +8832,6 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if owner_task_messages and len(owner_task_messages[-1]) > 3
         else str(context.get("instruction") or goal_text)
     )
-    rail_builder_plugin_directive = ""
-    if rail_builder_plugin_issue:
-        task_instruction = (
-            "PRIORITY OWNER SUBTASK: Diagnose and restore the separate Roblox Studio "
-            "Rail Builder plugin, which the owner reports is no longer visible after "
-            "Roblox Studio was restarted. This temporarily takes priority over Place1 "
-            "game modelling; keep the parent game-development goal active. Do not merely "
-            "acknowledge the report. Identify whether the plugin is installed, enabled, "
-            "and loading; use evidence from Studio's Plugins/Manage Plugins UI and the "
-            "specific installed plugin files. The KxkoBridge plugin is a different plugin "
-            "and its bridge status does not prove Rail Builder is present. Do not replace "
-            "Rail Builder with KxkoBridge or edit Place1 to solve this. Owner's exact report: "
-            + task_instruction[:3000]
-        )
-        rail_builder_plugin_directive = """
-
-PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY
-The latest owner message reports that the separate third-party Rail Builder plugin
-stopped appearing after Roblox Studio was restarted. This is a concrete repair task,
-not small talk and not a request to continue Place1 modelling. Keep the parent
-Roblox game-development goal active, but suspend game modelling until this subtask
-has been diagnosed and the plugin is visible again.
-
-Important distinctions:
-- Rail Builder is NOT KxkoBridge. The update_roblox_studio_plugin tool updates only
-  KxkoBridge; do not call it as a fix for Rail Builder.
-- roblox_studio status, Explorer, and bridge_health only describe KxkoBridge/live
-  place connectivity. They do not establish whether Rail Builder is installed,
-  enabled, or visible in Studio's Plugins toolbar.
-- If an unprocessed owner message is supplied in this task, reply once to that exact message using its exact conversation ID and message ID. If no unprocessed owner message is supplied, do not call phone_reply and do not invent IDs or send repeated status updates.
-- Inspect the active Studio window and the Plugins / Manage Plugins interface.
-  Check whether Rail Builder is listed and enabled. Do not assume it is missing
-  just because its toolbar button is absent.
-- Do not use run_shell, PowerShell, CMD or other shell capabilities for this
-  plugin repair. Use the dedicated list_external_files/read_file actions; external
-  file reads still require normal exact-action owner approval. The exact managed
-  source %LOCALAPPDATA%\\Roblox\\Plugins\\KxkoRailBuilder.plugin.lua may be
-  edited directly with edit_file and does not require a new approval prompt.
-- If the UI does not establish the cause, use list_external_files on the Roblox
-  data folder with the supported plugin patterns (*.rbxmx, *.rbxm*, *.lua) to
-  locate only relevant Rail Builder files. The host may require one-time owner
-  approval. After a specific installed file is identified, request/obtain the
-  separate exact-file read approval before reading it. Reuse an already supplied
-  previous_file_read rather than requesting the same read again.
-- The previous investigation associated Rail Builder with LocalScript.rbxmx and
-  Creator asset ID 10366079803. Treat these only as search clues: verify the file
-  contents, plugin name, toolbar code, asset title and publisher before deciding
-  what is installed. Never assume a similarly named plugin is the same one.
-- If it is installed but disabled, enable the exact Rail Builder entry through
-  Studio's normal UI and verify that it appears. If it is absent or corrupted,
-  locate its official Roblox Creator Store page and explain the exact reinstall
-  route. Do not download unknown code, create a replacement plugin, or delete
-  external files without the required exact owner approval. The one managed
-  KxkoRailBuilder.plugin.lua source edit exception above remains in force.
-- Do not repeat identical status/Explorer checks, do not launch another Studio
-  instance, and do not claim success until the Rail Builder toolbar/menu is
-  visibly present or its working plugin entry is otherwise verified.
-- Once diagnosed, tell the owner precisely what was found, what was changed,
-  and whether another Studio restart is actually required.
-- A newer explicit owner instruction to stop/cancel this repair or switch tasks
-  is authoritative and overrides this subtask.
-"""
-        print("RAIL BUILDER PRIORITY SUBTASK: overriding Place1 modelling until plugin visibility is restored.")
-
-    rail_builder_feature_work_directive = ""
-    if rail_builder_feature_work:
-        rail_builder_feature_work_directive = """
-
-ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER
-This is a substantial engineering task, not a request for a mock-up, a feature
-checklist, or seven loosely connected placeholders. Produce one coherent,
-usable implementation of the requested Rail Builder features in the existing
-plugin. Quality, correctness and integration matter more than the number of
-files, commits, tool calls or claimed features.
-
-TARGET AND SCOPE
-The primary deliverable is the existing file:
-roblox_studio/KxkoRailBuilder.plugin.lua
-Do not create v26/v27 copies, alternate plugin files, planning/specification
-Markdown files, standalone verifier scripts, progress logs, or other sidecar
-artifacts. Do not create a new file unless an existing test or build convention
-genuinely requires it. Keep the work focused on the one real plugin deliverable.
-Never edit the generated BR648_Map or replace the existing Roblox place.
-
-UNDERSTAND THE REAL CONTRACT BEFORE CODING
-Read the existing plugin source and inspect the actual BR648_CustomTrack consumer
-in ServerScriptService, plus any directly relevant existing track examples or
-library definitions. Establish the exact folder, object, attribute, coordinate,
-heading, height, endpoint and switch-state contract that the game loader expects.
-Use the full registered toolset when needed: repository/file tools, Roblox Studio
-bridge, PowerShell/Python, existing tests or linters, Git, and targeted browser
-research. Do not assume a capability is unavailable without checking it. Do not
-confuse the Rail Builder plugin with KxkoBridge.
-
-IMPLEMENT AS ONE INTEGRATED DESIGN
-Before editing, reason through the complete geometry/data model and how each
-feature interacts with the others. Then make a cohesive implementation rather
-than adding one superficial feature per turn or creating multiple version files.
-Implement the requested snap guidance, continuous parallel track placement,
-real points/switch geometry and state, correctly aligned signal edge snapping,
-physically sloped rails and sleepers for numeric ramps, endpoint-compatible
-S-curve connections, and non-destructive grass-only terrain clearing. Every
-feature must affect actual geometry or behavior, not merely UI labels or
-attributes. Keep all required RailPiece, Kind, Id, X, Z, H and Y attributes;
-points retain SwitchState and BladeState = MAIN; allocate IDs through
-CustomRailLayout.NextId. Preserve compatibility with BR648_CustomTrack.
-
-Prefer reusable geometry/endpoint helpers and shared placement logic over
-duplicated one-off implementations. Validate input ranges, prevent duplicate
-connections and overlapping/invalid placements where practical, and make
-undo/redo work through Roblox Studio's ChangeHistoryService. Do not silently
-destroy unrelated terrain or existing layout content.
-
-VERIFY THE FINISHED RESULT
-Use available syntax/static checks and existing tests; inspect the final diff
-and the final plugin source. If the live Studio bridge is connected, perform
-targeted non-destructive checks of the consumer contract and plugin behavior.
-Fix defects found before calling the task complete. Clearly distinguish static
-verification from live Studio verification. Report only the final deliverable,
-what genuinely works, and any specific unverified limitation. Never mark a
-feature complete merely because its name, setting, or attribute exists.
-""".strip()
-        task_instruction = (
-            "Complete the Rail Builder engineering task as one coherent, high-quality implementation. "
-            "Do not create intermediate versions, planning documents, or standalone verifier files. "
-            "Inspect the existing plugin and its BR648_CustomTrack consumer contract, implement the "
-            "requested features fully in the existing plugin, then run meaningful verification and "
-            "fix any defects before reporting completion.\n\n"
-            + task_instruction[:5000]
-        )
 
     if isinstance(nvidia_recovery_diagnosis, dict):
         recovery = nvidia_recovery_diagnosis.get("verified_recovery", {})
@@ -9207,38 +8884,9 @@ feature complete merely because its name, setting, or attribute exists.
         if name not in {"external_interaction", "request_permission"}
     }
 
-    # The active owner goal is authoritative over stale resumed transcript turns.
-    # A Roblox Place1 task must not even advertise Blender-specific tools unless
-    # the latest live owner instruction explicitly switches to Blender.
-    latest_owner_instruction = (
-        str(owner_task_messages[-1][3])
-        if owner_task_messages and len(owner_task_messages[-1]) > 3
-        else ""
-    ).casefold()
-    explicit_blender_request = (
-        any(term in latest_owner_instruction for term in (
-            "blender", ".blend", "blend file",
-        ))
-        and any(term in latest_owner_instruction for term in (
-            "use", "open", "inspect", "edit", "create", "model", "work on",
-        ))
-        and not any(term in latest_owner_instruction for term in (
-            "don't", "do not", "dont", "never", "no blender",
-        ))
-    )
-    active_task_scope = (
-        "roblox"
-        if roblox_game_development_requested(
-            owner_task_messages,
-            [(None, goal_text, "active")],
-        ) and not rail_builder_plugin_issue
-        else None
-    )
-    tool_fields = filter_action_tools_for_task_scope(
-        tool_fields,
-        active_scope=active_task_scope,
-        explicit_scope_request=explicit_blender_request,
-    )
+    # Keep every registered tool visible. The current owner message determines
+    # what the model works on; host preflight and each tool's policy enforce access.
+
     # Meta-tools expose a searchable, extensible catalogue without forcing every
     # future integration to consume another permanent top-level model schema.
     tool_fields.update({
@@ -9354,7 +9002,7 @@ feature complete merely because its name, setting, or attribute exists.
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
             action_type = str(action.get("type") or "").casefold()
-            if (restricted_recovery_mode or rail_builder_plugin_issue) and action_type in {"run_shell", "powershell", "cmd"}:
+            if restricted_recovery_mode and action_type in {"run_shell", "powershell", "cmd"}:
                 return {
                     "proceed": False,
                     "reason": (
@@ -9729,13 +9377,7 @@ feature complete merely because its name, setting, or attribute exists.
     # changes the wrong plugin and creates misleading restart instructions.
     if not rail_builder_plugin_issue:
         agent_tools.append(plugin_update_tool)
-    if rail_builder_plugin_issue:
-        agent_tools = filter_rail_builder_agent_tools(agent_tools, bool(owner_task_messages))
-    elif rail_builder_feature_work:
-        agent_tools = filter_rail_builder_feature_agent_tools(
-            agent_tools, bool(owner_task_messages)
-        )
-    elif restricted_recovery_mode:
+    if restricted_recovery_mode:
         agent_tools = [
             tool for tool in agent_tools
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
@@ -10931,8 +10573,6 @@ feature complete merely because its name, setting, or attribute exists.
         for section in (
             KXKO_V2_SYSTEM_PROMPT,
             capability_discovery_prompt,
-            rail_builder_plugin_directive,
-            rail_builder_feature_work_directive,
         )
         if section and str(section).strip()
     )
@@ -10942,28 +10582,12 @@ feature complete merely because its name, setting, or attribute exists.
             if isinstance(message, dict)
         ]
         if resume_messages and resume_messages[0].get("role") == "system":
-            previous_system = str(resume_messages[0].get("content") or "")
-            additions = ""
-            rail_builder_marker = "PRIORITY OWNER SUBTASK — RAIL BUILDER PLUGIN VISIBILITY"
-            if "CAPABILITY DISCOVERY:" not in previous_system:
-                additions += capability_discovery_prompt
-            if rail_builder_marker in previous_system:
-                # Replace a stale Rail Builder directive, rather than treating
-                # its presence as proof that its wording is current. This also
-                # removes the old "always send a phone reply" instruction once
-                # the owner message has already been processed.
-                previous_system = previous_system.split(rail_builder_marker, 1)[0].rstrip()
-                additions += rail_builder_plugin_directive
-            elif rail_builder_plugin_directive:
-                additions += rail_builder_plugin_directive
-            previous_system = refresh_rail_builder_feature_directive(
-                previous_system, rail_builder_feature_work_directive
-            )
-            if additions or previous_system != str(resume_messages[0].get("content") or ""):
-                resume_messages[0] = {
-                    **resume_messages[0],
-                    "content": previous_system + additions,
-                }
+            # Saved sessions can contain obsolete domain-specific task directives.
+            # Refresh current system policy while preserving the conversation.
+            resume_messages[0] = {
+                **resume_messages[0],
+                "content": system_prompt,
+            }
         else:
             resume_messages.insert(0, {"role": "system", "content": system_prompt})
     print(
