@@ -65,6 +65,10 @@ jobs:
                   )
               print("Deployed gateway reachable; unauthenticated request correctly rejected.")
           PY
+      - name: Test continuous agent runtime and typed tool schemas
+        run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
+      - name: Test agent loop policy
+        run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test local vision and worksheet image reading
         run: python -m unittest discover -s tests -p 'test_vision_tools.py' -v
       - name: Test phone communication and inbound chat images
@@ -75,8 +79,6 @@ jobs:
         run: PYTHONPATH=tests python -m unittest test_v2_host_integration.V2HostIntegrationTests.test_already_approved_automatic_permission_is_claimed_inline test_v2_host_integration.V2HostIntegrationTests.test_automatic_permission_claim_must_match_the_exact_action -v
       - name: Test autonomous loop lifetime
         run: python -m unittest discover -s tests -p 'test_execution_limits.py' -v
-      - name: Test agent loop policy
-        run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test native tool gateway client
         run: python -m unittest discover -s tests -p 'test_agent_gateway.py' -v
       - name: Test Windows shell capability
