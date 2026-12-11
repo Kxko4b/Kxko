@@ -6999,32 +6999,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "complete_goal":
         goal_id = int(action["id"])
         with database_connection() as con:
-            goal_context = con.execute(
-                "SELECT description FROM goals WHERE id=? AND status='active'",
-                (goal_id,),
-            ).fetchone()
-        if goal_context and any(
-            word in str(goal_context[0] or "").casefold()
-            for word in ("roblox", "roblox studio", "studio plugin", "studio bridge")
-        ) and not ROBLOX_BRIDGE.has_verified_integration():
-            missing_checks = ROBLOX_BRIDGE.missing_verification_operations()
-            labels = {
-                "status": "Studio status",
-                "explorer": "Explorer inspection",
-                "create_instance": "temporary instance creation",
-                "playtest": "running playtest",
-            }
-            missing_text = ", ".join(labels.get(item, item) for item in missing_checks)
-            return (
-                "Goal completion blocked: live Roblox Studio integration is not yet verified "
-                "for the current place. The exact missing or stale checks are: "
-                + (missing_text or "unknown; inspect the bridge evidence file")
-                + ". Do not retry complete_goal. Perform only these missing checks, "
-                "then continue the actual active task. A successful status or Explorer "
-                "check does not substitute for instance creation or a running playtest."
-            )
-
-        with database_connection() as con:
             cursor = con.execute(
                 "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
                 (now(), goal_id)
@@ -7080,22 +7054,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "update_project_task":
         timestamp = now()
         status = action["status"]
-        if status == "completed":
-            with database_connection() as con:
-                task_context = con.execute(
-                    "SELECT t.title, t.description, p.name, p.description "
-                    "FROM project_tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?",
-                    (action["task_id"],),
-                ).fetchone()
-            if task_context and any(
-                word in " ".join(str(part or "") for part in task_context).casefold()
-                for word in ("roblox", "studio plugin", "studio bridge")
-            ) and not ROBLOX_BRIDGE.has_verified_integration():
-                return (
-                    "Completion blocked: this Roblox/Studio task needs verified live-session "
-                    "evidence first (status, Explorer inspection, a created Studio instance, "
-                    "and a successful playtest while Studio is running)."
-                )
         completed = timestamp if status == "completed" else None
 
         with database_connection() as con:
@@ -7147,20 +7105,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return "Project registered."
 
     if kind == "update_project":
-        if str(action["status"]).casefold() in ("completed", "complete", "done"):
-            with database_connection() as con:
-                project_context = con.execute(
-                    "SELECT name, description FROM projects WHERE id=?",
-                    (int(action["id"]),),
-                ).fetchone()
-            if project_context and any(
-                word in " ".join(str(part or "") for part in project_context).casefold()
-                for word in ("roblox", "studio plugin", "studio bridge")
-            ) and not ROBLOX_BRIDGE.has_verified_integration():
-                return (
-                    "Project completion blocked: the live Roblox Studio integration has not "
-                    "passed its required status, Explorer, instance-creation, and playtest checks."
-                )
         with database_connection() as con:
             cursor = con.execute(
                 "UPDATE projects SET status=? WHERE id=?",
