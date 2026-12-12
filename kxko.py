@@ -8936,10 +8936,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         ),
         "blender_edit": (
             "Edit an existing .blend file using up to 100 structured, validated operations in one batch. "
-            "Available operations: move/rotate/scale/duplicate/rename/delete/join objects; move, merge, "
-            "extrude vertices/edges/faces; create faces; inset faces; bevel edges or vertices; subdivide "
-            "edges; dissolve/delete vertices, edges or faces; triangulate and recalculate normals; shade "
-            "smooth; set origins; add/apply bevel and subdivision modifiers; create/assign/edit materials; "
+            "Available operations: move/rotate/scale/duplicate/rename/delete/join objects; move single or grouped "
+            "vertices, edges and faces; merge vertices; extrude vertices/edges/faces; create faces; inset faces; "
+            "bevel edges or vertices; subdivide edges; dissolve/delete vertices, edges or faces; triangulate "
+            "and recalculate normals; smart-project, unwrap and pack UVs; shade smooth; set origins; "
+            "add/apply bevel and subdivision modifiers; create/assign/edit materials; "
             "add, configure, connect and remove allow-listed shader nodes; download HTTPS image textures "
             "into the workspace and load them into Image Texture nodes. Use exact existing object, "
             "material, node and topology indices from the latest inspection. A recovery backup is kept."
