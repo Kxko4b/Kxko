@@ -1644,3 +1644,92 @@ class ReadOnlyProgressResumeTests(unittest.TestCase):
         ]
         agent._restore_read_only_observation_streak(messages)
         self.assertEqual(agent._read_only_observation_streak, 0)
+
+class TaskMemoryTests(unittest.TestCase):
+    def make_agent(self, execute_tool=None, transport=None):
+        return ContinuousToolAgent(
+            transport=transport or (lambda *args: {"message": {"role": "assistant", "content": "Done."}}),
+            tools=[tool("roblox_studio")],
+            execute_tool=execute_tool or (lambda name, args: {"success": True}),
+        )
+
+    def test_successful_result_is_recorded_and_injected_into_system_prompt(self):
+        agent = self.make_agent(
+            execute_tool=lambda name, args: {
+                "success": True,
+                "message": "Created 3 houses",
+                "created": [{"name": "House1"}, {"name": "House2"}],
+            }
+        )
+        agent._execute_one({
+            "id": "batch-1",
+            "name": "roblox_studio",
+            "arguments": {"operation": "scenery_batch"},
+        })
+        self.assertTrue(any("Created 3 houses" in fact for fact in agent._task_memory))
+        messages = [
+            {"role": "system", "content": "base prompt"},
+            {"role": "user", "content": "build"},
+        ]
+        agent._sync_task_memory_prompt(messages)
+        self.assertIn("KXKO TASK MEMORY START", messages[0]["content"])
+        self.assertIn("Created 3 houses", messages[0]["content"])
+        # A second sync replaces the block instead of duplicating it.
+        agent._sync_task_memory_prompt(messages)
+        self.assertEqual(messages[0]["content"].count("KXKO TASK MEMORY START"), 1)
+
+    def test_failure_is_remembered_so_it_is_not_retried(self):
+        agent = self.make_agent(
+            execute_tool=lambda name, args: {
+                "success": False,
+                "error_type": "unsupported_operation",
+                "error": "execute is not supported",
+            }
+        )
+        agent._execute_one({
+            "id": "bad-1",
+            "name": "roblox_studio",
+            "arguments": {"operation": "execute"},
+        })
+        joined = " ".join(agent._task_memory)
+        self.assertIn("unsupported_operation", joined)
+        self.assertIn("execute is not supported", joined)
+
+    def test_resumed_memory_survives_into_the_first_model_request(self):
+        seen = []
+
+        def transport(messages, tools, model):
+            seen.append(messages[0]["content"])
+            return {"message": {"role": "assistant", "content": "Done."}}
+
+        agent = self.make_agent(transport=transport)
+        result = agent.run(
+            system_prompt="base prompt",
+            task="continue",
+            resume_messages=[
+                {"role": "system", "content": "base prompt"},
+                {"role": "user", "content": "continue"},
+            ],
+            resume_task_memory=["Already built the town centre at game.Workspace.Town"],
+        )
+        self.assertEqual(result.status, "completed")
+        self.assertIn("Already built the town centre", seen[0])
+
+    def test_checkpoint_contains_task_memory(self):
+        checkpoints = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
+            tools=[],
+            execute_tool=lambda *args: None,
+            checkpoint=checkpoints.append,
+        )
+        agent._remember_task_fact("Built the station")
+        agent._checkpoint(
+            task_id="task-1",
+            messages=[{"role": "system", "content": "s"}],
+            model="m",
+            turns=1,
+            tool_calls=0,
+            status="active",
+        )
+        self.assertEqual(checkpoints[-1]["task_memory"], ["Built the station"])
