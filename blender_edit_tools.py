@@ -284,6 +284,8 @@ def _color(value, label):
 
 
 def _download_textures(operations, workspace):
+    if not any(item.get("op") == "load_image_texture" for item in operations):
+        return
     import internet_image_tools
     import browser_tools
     root = Path(workspace).resolve()
