@@ -1,0 +1,183 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import blender_edit_tools
+
+
+def sample_operations():
+    return [
+        {"op": "move_object", "object": "Body", "location": [1, 2, 3]},
+        {"op": "rotate_object", "object": "Body", "rotation": [0, 90, 0]},
+        {"op": "scale_object", "object": "Body", "scale": [1, 2, 1]},
+        {"op": "duplicate_object", "object": "Body", "new_name": "Body copy"},
+        {"op": "rename_object", "object": "Body", "new_name": "Car body"},
+        {"op": "delete_object", "object": "Old detail"},
+        {"op": "join_objects", "objects": ["Left", "Right"]},
+        {"op": "shade_smooth", "object": "Wheel", "smooth": True},
+        {"op": "set_origin", "object": "Body"},
+        {"op": "add_bevel_modifier", "object": "Body", "width": 0.03},
+        {"op": "add_subdivision_modifier", "object": "Body", "levels": 2},
+        {"op": "apply_modifier", "object": "Body", "modifier": "Bevel"},
+        {"op": "move_vertex", "object": "Body", "index": 0, "position": [0, 0, 1]},
+        {"op": "merge_vertices", "object": "Body", "indices": [0, 1]},
+        {"op": "create_face", "object": "Body", "indices": [0, 1, 2]},
+        {"op": "extrude_vertices", "object": "Body", "indices": [0], "offset": [0, 0, 1]},
+        {"op": "extrude_edges", "object": "Body", "indices": [0], "offset": [0, 0, 1]},
+        {"op": "extrude_faces", "object": "Body", "indices": [0], "offset": [0, 0, 1]},
+        {"op": "inset_faces", "object": "Body", "indices": [0], "thickness": 0.1},
+        {"op": "bevel_edges", "object": "Body", "indices": [0], "width": 0.1},
+        {"op": "bevel_vertices", "object": "Body", "indices": [0], "width": 0.1},
+        {"op": "subdivide_edges", "object": "Body", "indices": [0], "cuts": 2},
+        {"op": "dissolve_vertices", "object": "Body", "indices": [0]},
+        {"op": "delete_vertices", "object": "Body", "indices": [0]},
+        {"op": "delete_edges", "object": "Body", "indices": [0]},
+        {"op": "delete_faces", "object": "Body", "indices": [0]},
+        {"op": "triangulate_faces", "object": "Body", "indices": [0]},
+        {"op": "recalculate_normals", "object": "Body", "indices": [0]},
+        {"op": "create_material", "name": "Paint", "color": [0.2, 0.3, 0.4]},
+        {"op": "assign_material", "object": "Body", "material": "Paint"},
+        {"op": "set_material_properties", "material": "Paint", "metallic": 0.8, "roughness": 0.2},
+        {"op": "add_node", "material": "Paint", "node_type": "ShaderNodeTexNoise", "node_name": "Noise"},
+        {"op": "set_node_input", "material": "Paint", "node": "Noise", "socket": "Scale", "value": 8},
+        {"op": "connect_nodes", "material": "Paint", "from_node": "Noise", "from_socket": "Fac", "to_node": "Principled BSDF", "to_socket": "Roughness"},
+        {"op": "remove_node", "material": "Paint", "node": "Noise"},
+        {"op": "load_image_texture", "material": "Paint", "node": "Image Texture", "url": "https://example.com/texture.png"},
+    ]
+
+
+class BlenderEditValidationTests(unittest.TestCase):
+    def test_supports_at_least_twenty_separate_modeling_operations(self):
+        self.assertGreaterEqual(len(blender_edit_tools.ALLOWED_OPERATIONS), 30)
+        cleaned = blender_edit_tools.validate_operations(sample_operations())
+        self.assertEqual(len(cleaned), len(sample_operations()))
+        self.assertEqual({item["op"] for item in cleaned}, blender_edit_tools.ALLOWED_OPERATIONS)
+
+    def test_rejects_unknown_operations_and_python_injection(self):
+        for bad in (
+            [{"op": "run_python", "code": "import os"}],
+            [{"op": "move_object", "object": "Body", "location": [0, 0, 0], "python": "x"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations(bad)
+
+    def test_rejects_missing_required_fields(self):
+        for bad in (
+            [{"op": "move_vertex", "object": "Body", "index": 0}],
+            [{"op": "connect_nodes", "material": "Paint", "from_node": "A"}],
+            [{"op": "create_material"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations(bad)
+
+    def test_rejects_invalid_vectors_indices_and_shader_nodes(self):
+        cases = [
+            [{"op": "move_object", "object": "Body", "location": [float("nan"), 0, 0]}],
+            [{"op": "move_vertex", "object": "Body", "index": -1, "position": [0, 0, 0]}],
+            [{"op": "create_face", "object": "Body", "indices": [1, 1, 2]}],
+            [{"op": "add_node", "material": "Paint", "node_type": "PythonScriptNode"}],
+            [{"op": "load_image_texture", "material": "Paint", "node": "Image", "url": "http://example.com/a.png"}],
+        ]
+        for bad in cases:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations(bad)
+
+    def test_node_allowlist_includes_procedural_and_image_texture_nodes(self):
+        self.assertIn("ShaderNodeTexNoise", blender_edit_tools.NODE_TYPES)
+        self.assertIn("ShaderNodeTexVoronoi", blender_edit_tools.NODE_TYPES)
+        self.assertIn("ShaderNodeTexImage", blender_edit_tools.NODE_TYPES)
+        self.assertIn("ShaderNodeBump", blender_edit_tools.NODE_TYPES)
+
+
+class BlenderEditExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.blend = self.workspace / "Competition.blend"
+        self.blend.write_bytes(b"original blend")
+        self.executable = self.root / "blender.exe"
+        self.executable.write_bytes(b"fake blender")
+
+    def test_edit_saves_same_file_and_keeps_recovery_backup(self):
+        def fake_run(command, **kwargs):
+            self.assertFalse(kwargs["shell"])
+            self.assertIn(str(self.blend), command)
+            ops_path = Path(command[command.index("--") + 1])
+            self.assertEqual(len(json.loads(ops_path.read_text(encoding="utf-8"))), 2)
+            self.blend.write_bytes(b"updated blend")
+            result_path = Path(command[command.index("--") + 4])
+            result_path.write_text(json.dumps({
+                "operations_completed": 2,
+                "results": [{"op": "move_object"}, {"op": "add_bevel_modifier"}],
+                "object_count": 4,
+            }), encoding="utf-8")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch.object(blender_edit_tools.subprocess, "run", side_effect=fake_run):
+            result = blender_edit_tools.edit_file(
+                "Competition.blend",
+                [
+                    {"op": "move_object", "object": "Body", "location": [1, 0, 0]},
+                    {"op": "add_bevel_modifier", "object": "Body", "width": 0.05},
+                ],
+                self.workspace,
+                blender_executable=self.executable,
+                timeout_seconds=90,
+            )
+        self.assertEqual(result["status"], "edited")
+        self.assertEqual(result["operations_completed"], 2)
+        self.assertEqual(self.blend.read_bytes(), b"updated blend")
+        backup = self.workspace / result["backup_file"]
+        self.assertEqual(backup.read_bytes(), b"original blend")
+
+    def test_failed_edit_restores_original_file(self):
+        def fake_run(command, **kwargs):
+            self.blend.write_bytes(b"partial output")
+            return type("Completed", (), {"returncode": 1, "stdout": "", "stderr": "bad mesh index"})()
+
+        with patch.object(blender_edit_tools.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(RuntimeError):
+                blender_edit_tools.edit_file(
+                    "Competition.blend",
+                    [{"op": "move_object", "object": "Body", "location": [0, 0, 1]}],
+                    self.workspace,
+                    blender_executable=self.executable,
+                )
+        self.assertEqual(self.blend.read_bytes(), b"original blend")
+
+    def test_timeout_restores_original_file(self):
+        def fake_run(command, **kwargs):
+            self.blend.write_bytes(b"partial output")
+            raise subprocess.TimeoutExpired(command, 5)
+
+        with patch.object(blender_edit_tools.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                blender_edit_tools.edit_file(
+                    "Competition.blend",
+                    [{"op": "move_object", "object": "Body", "location": [0, 0, 1]}],
+                    self.workspace,
+                    blender_executable=self.executable,
+                    timeout_seconds=5,
+                )
+        self.assertEqual(self.blend.read_bytes(), b"original blend")
+
+    def test_missing_blender_is_rejected_before_launch(self):
+        with patch.object(blender_edit_tools.subprocess, "run") as run:
+            with self.assertRaises(FileNotFoundError):
+                blender_edit_tools.edit_file(
+                    "Competition.blend",
+                    [{"op": "move_object", "object": "Body", "location": [0, 0, 1]}],
+                    self.workspace,
+                    blender_executable=self.root / "missing.exe",
+                )
+            run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
