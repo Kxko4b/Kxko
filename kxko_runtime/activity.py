@@ -41,7 +41,7 @@ def _redact(value: str) -> str:
 
 def _bounded_redacted(value, limit: int) -> str:
     text = _redact(str(value or ""))
-    return text if len(text) <= limit else text[:limit] + "\\n[truncated]"
+    return text if len(text) <= limit else text[:limit] + "\n[truncated]"
 
 
 def _shell_details(args: dict, result) -> dict:
