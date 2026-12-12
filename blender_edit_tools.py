@@ -19,7 +19,7 @@ ALLOWED_OPERATIONS = {
     "rename_object", "delete_object", "join_objects", "shade_smooth",
     "set_origin", "add_bevel_modifier", "add_subdivision_modifier", "apply_modifier",
     "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
-    "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
+    "extrude_vertices", "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
     "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
     "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
     "create_material", "assign_material", "set_material_properties",
@@ -49,8 +49,6 @@ FIELDS = {
     "add_subdivision_modifier": {"object", "levels", "render_levels", "method"},
     "apply_modifier": {"object", "modifier"},
     "move_vertex": {"object", "index", "position"},
-    "move_vertices": {"object", "indices", "offset"}, "move_edge": {"object", "index", "offset"},
-    "move_face": {"object", "index", "offset"},
     "move_vertices": {"object", "indices", "offset"},
     "move_edge": {"object", "index", "offset"},
     "move_face": {"object", "index", "offset"},
@@ -88,7 +86,8 @@ REQUIRED = {
     "join_objects": {"objects"}, "shade_smooth": {"object"}, "set_origin": {"object"},
     "add_bevel_modifier": {"object", "width"}, "add_subdivision_modifier": {"object"},
     "apply_modifier": {"object", "modifier"}, "move_vertex": {"object", "index", "position"},
-    "merge_vertices": {"object", "indices"}, "create_face": {"object", "indices"},
+    "move_vertices": {"object", "indices", "offset"}, "move_edge": {"object", "index", "offset"},
+    "move_face": {"object", "index", "offset"}, "merge_vertices": {"object", "indices"}, "create_face": {"object", "indices"},
     "extrude_vertices": {"object", "indices"}, "extrude_edges": {"object", "indices"},
     "extrude_faces": {"object", "indices"}, "inset_faces": {"object", "indices"},
     "bevel_edges": {"object", "indices", "width"}, "bevel_vertices": {"object", "indices", "width"},
@@ -105,7 +104,7 @@ REQUIRED = {
 
 MESH_OPERATIONS = {
     "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
-    "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
+    "extrude_vertices", "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
     "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
     "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
 }
@@ -251,6 +250,13 @@ def validate_operations(operations):
                 raise ValueError("Image texture URLs must use HTTPS.")
             if item.get("color_space", "sRGB") not in {"sRGB", "Non-Color"}:
                 raise ValueError("Image texture color_space must be sRGB or Non-Color.")
+        if op == "smart_uv_project":
+            item["angle_limit"] = _number(item.get("angle_limit", math.radians(66)), "UV angle limit", 0, math.pi)
+            item["island_margin"] = _number(item.get("island_margin", 0.02), "UV island margin", 0, 1)
+        if op in {"unwrap_uv", "pack_uv"}:
+            item["margin"] = _number(item.get("margin", 0.02), "UV margin", 0, 1)
+        if op == "unwrap_uv" and item.get("method", "ANGLE_BASED") not in {"ANGLE_BASED", "CONFORMAL"}:
+            raise ValueError("UV unwrap method must be ANGLE_BASED or CONFORMAL.")
         clean.append(item)
     return clean
 
