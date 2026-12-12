@@ -14,7 +14,7 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 
 MAX_IMAGE_BYTES = 100_000_000_000
 MAX_IMAGE_SIZE = (1280, 720)
-REQUEST_TIMEOUT = 30
+REQUEST_TIMEOUT = 10
 
 
 def validate_ollama_url(url):
