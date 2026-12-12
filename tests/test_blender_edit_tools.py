@@ -23,6 +23,9 @@ def sample_operations():
         {"op": "add_subdivision_modifier", "object": "Body", "levels": 2},
         {"op": "apply_modifier", "object": "Body", "modifier": "Bevel"},
         {"op": "move_vertex", "object": "Body", "index": 0, "position": [0, 0, 1]},
+        {"op": "move_vertices", "object": "Body", "indices": [0, 1], "offset": [0, 0, 1]},
+        {"op": "move_edge", "object": "Body", "index": 0, "offset": [0, 0, 1]},
+        {"op": "move_face", "object": "Body", "index": 0, "offset": [0, 0, 1]},
         {"op": "merge_vertices", "object": "Body", "indices": [0, 1]},
         {"op": "create_face", "object": "Body", "indices": [0, 1, 2]},
         {"op": "extrude_vertices", "object": "Body", "indices": [0], "offset": [0, 0, 1]},
@@ -46,6 +49,9 @@ def sample_operations():
         {"op": "connect_nodes", "material": "Paint", "from_node": "Noise", "from_socket": "Fac", "to_node": "Principled BSDF", "to_socket": "Roughness"},
         {"op": "remove_node", "material": "Paint", "node": "Noise"},
         {"op": "load_image_texture", "material": "Paint", "node": "Image Texture", "url": "https://example.com/texture.png"},
+        {"op": "smart_uv_project", "object": "Body"},
+        {"op": "unwrap_uv", "object": "Body"},
+        {"op": "pack_uv", "object": "Body"},
     ]
 
 
