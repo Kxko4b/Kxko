@@ -287,8 +287,15 @@ def _download_textures(operations, workspace):
     import internet_image_tools
     import browser_tools
     root = Path(workspace).resolve()
-    texture_root = root / "blender" / "textures"
+    blender_root = root / "blender"
+    blender_root.mkdir(parents=True, exist_ok=True)
+    blender_root = blender_root.resolve()
+    if not blender_root.is_relative_to(root):
+        raise ValueError("Blender texture root resolves outside the workspace.")
+    texture_root = blender_root / "textures"
     texture_root.mkdir(parents=True, exist_ok=True)
+    if not texture_root.resolve().is_relative_to(blender_root):
+        raise ValueError("Texture directory resolves outside the Blender workspace.")
     for op in operations:
         if op["op"] != "load_image_texture":
             continue
@@ -317,10 +324,13 @@ def edit_file(relative_path, operations, workspace, *, blender_executable=None, 
         raise FileNotFoundError("The trusted Blender edit runner is missing.")
     _download_textures(clean, root)
     token = uuid.uuid4().hex[:12]
-    work = root / "blender" / ("edit_" + token)
+    blender_root = root / "blender"
+    blender_root.mkdir(parents=True, exist_ok=True)
+    blender_root = blender_root.resolve()
+    if not blender_root.is_relative_to(root):
+        raise ValueError("Blender edit root escaped the approved workspace.")
+    work = blender_root / ("edit_" + token)
     work.mkdir(parents=True, exist_ok=False)
-    if not work.resolve().is_relative_to(root):
-        raise ValueError("Blender edit workspace escaped the approved workspace.")
     backup = blend_file.with_name(blend_file.stem + "_kxko_backup_" + token + ".blend")
     import shutil
     shutil.copy2(blend_file, backup)
