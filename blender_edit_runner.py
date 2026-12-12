@@ -34,6 +34,15 @@ def mesh_edit(item, operation):
         if op == "move_vertex":
             vertex = bm.verts[item["index"]]
             vertex.co = Vector(item["position"])
+        elif op == "move_vertices":
+            verts = [bm.verts[i] for i in item["indices"]]
+            bmesh.ops.translate(bm, verts=verts, vec=Vector(item["offset"]))
+        elif op == "move_edge":
+            edge = bm.edges[item["index"]]
+            bmesh.ops.translate(bm, verts=list(edge.verts), vec=Vector(item["offset"]))
+        elif op == "move_face":
+            face = bm.faces[item["index"]]
+            bmesh.ops.translate(bm, verts=list(face.verts), vec=Vector(item["offset"]))
         elif op == "merge_vertices":
             verts = [bm.verts[i] for i in item["indices"]]
             if item.get("mode", "CENTER") == "FIRST":
@@ -121,8 +130,30 @@ def material_named(name):
 
 def run(item):
     op = item["op"]
+    if op in {"smart_uv_project", "unwrap_uv", "pack_uv"}:
+        target = obj(item["object"])
+        if target.type != "MESH":
+            raise ValueError("UV operations require a mesh object.")
+        bpy.ops.object.mode_set(mode="OBJECT") if target.mode != "OBJECT" else None
+        bpy.ops.object.select_all(action="DESELECT")
+        target.select_set(True)
+        bpy.context.view_layer.objects.active = target
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        if op == "smart_uv_project":
+            bpy.ops.uv.smart_project(
+                angle_limit=item.get("angle_limit", math.radians(66)),
+                island_margin=item.get("island_margin", 0.02),
+            )
+        elif op == "unwrap_uv":
+            bpy.ops.uv.unwrap(method=item.get("method", "ANGLE_BASED"), margin=item.get("margin", 0.02))
+        else:
+            bpy.ops.uv.pack_islands(margin=item.get("margin", 0.02))
+        bpy.ops.object.mode_set(mode="OBJECT")
+        return {"op": op, "object": target.name, "success": True}
+
     if op in {
-        "move_vertex", "merge_vertices", "create_face", "extrude_vertices",
+        "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face", "extrude_vertices",
         "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
         "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
         "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
@@ -282,6 +313,8 @@ def main():
         raise RuntimeError("Expected operations, blend, preview and result paths.")
     operations_path, blend_path, render_path, result_path = map(Path, args)
     operations = json.loads(operations_path.read_text(encoding="utf-8"))
+    if bpy.context.object and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
     results = []
     for index, item in enumerate(operations):
         try:
