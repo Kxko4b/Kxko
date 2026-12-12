@@ -39,8 +39,35 @@ def _redact(value: str) -> str:
         value = pattern.sub(replacement, value)
     return value
 
+def _bounded_redacted(value, limit: int) -> str:
+    text = _redact(str(value or ""))
+    return text if len(text) <= limit else text[:limit] + "\n[truncated]"
+
+
+def _shell_details(args: dict, result) -> dict:
+    """Return bounded, redacted details for an expandable run_shell activity."""
+    payload = result if isinstance(result, dict) else {}
+    nested = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    combined = {**nested, **payload}
+    exit_code = next(
+        (combined[key] for key in ("exit_code", "returncode", "return_code", "code")
+         if isinstance(combined.get(key), int) and not isinstance(combined.get(key), bool)),
+        None,
+    )
+    stdout = combined.get("stdout", combined.get("output", ""))
+    stderr = combined.get("stderr", combined.get("error", ""))
+    return {
+        "command": _bounded_redacted(args.get("command"), 12000),
+        "shell": _bounded_redacted(args.get("shell") or "default", 80),
+        "cwd": _bounded_redacted(args.get("cwd"), 1200),
+        "exit_code": exit_code,
+        "stdout": _bounded_redacted(stdout, 12000),
+        "stderr": _bounded_redacted(stderr, 12000),
+    }
+
+
 def record_tool_activity(name: str, arguments, result, *, failed: bool) -> None:
-    """Append one compact tool outcome; never store raw arguments or tool output."""
+    """Append a compact tool outcome; retain redacted run_shell details only."""
     args = arguments if isinstance(arguments, dict) else {}
     label = _TOOL_LABELS.get(str(name), str(name).replace("_", " ").strip().capitalize())
     operation = str(args.get("operation") or "").strip()
@@ -63,6 +90,8 @@ def record_tool_activity(name: str, arguments, result, *, failed: bool) -> None:
         "outcome": state,
         "summary": _redact(summary)[:240],
     }
+    if name == "run_shell":
+        item["details"] = _shell_details(args, result)
     try:
         _STATE_DIR.mkdir(parents=True, exist_ok=True)
         with _LOCK:
