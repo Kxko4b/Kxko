@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 
 VISION_MODEL = "qwen2.5vl:3b"
-MAX_IMAGE_BYTES = 8_000_000
+MAX_IMAGE_BYTES = 100_000_000
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
