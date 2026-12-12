@@ -24,6 +24,38 @@ _SENSITIVE_KEYS = {
     "api_key", "authorization", "cookie", "credential",
 }
 
+# Names that describe or restate work instead of delivering it. These are
+# legitimate only when the owner explicitly asks for that document/file.
+_AUXILIARY_NAME_RE = re.compile(
+    r"(?:^|[._\-\s])(?:notes?\d*|status|checklist|verification|verify|changelog|"
+    r"summary|plan|patch[_-]?plan|features?|draft|next[_-]?steps|readme|"
+    r"implementation(?:[_-]?notes?)?|snippets?|ui[_-]?notes|merge[_-]?notes|"
+    r"acceptance|integration[_-]?notes|manual[_-]?test|test)(?:[._\-\s]|\d|$)",
+    re.IGNORECASE,
+)
+
+# Version/copy words that create a new file instead of improving the canonical one.
+_VARIANT_WORD_RE = re.compile(
+    r"(?:^|[._\-\s])(?:v|version|rev|revision)?\d+(?:[._\-\s]|$)"
+    r"|(?:^|[._\-\s])(?:new|old|final|full|updated|update|impl|implementation|"
+    r"implemented|draft|copy|backup|ready|complete|completed|fixed|verified|"
+    r"verification|check|checks|status|summary|notes?|changelog|plans?|checklist|"
+    r"specs?|patches?|patch|snippets?|extensions?|validation|acceptance|merge|test)"
+    r"(?:[._\-\s]|\d|$)",
+    re.IGNORECASE,
+)
+
+_DOCUMENT_SUFFIXES = {
+    ".md", ".markdown", ".txt", ".rst", ".adoc", ".log",
+}
+
+_SOURCE_SUFFIXES = {
+    ".py", ".pyw", ".lua", ".luau", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".java", ".kt", ".kts", ".cs", ".c", ".cc", ".cpp", ".h", ".hpp", ".rb", ".go",
+    ".rs", ".php", ".html", ".htm", ".css", ".scss", ".sh", ".ps1", ".bat", ".cmd",
+    ".swift", ".m", ".mm", ".rs", ".sql", ".vue", ".svelte",
+}
+
 
 def _safe_value(value: Any, depth: int = 0) -> Any:
     if depth > 8:
@@ -56,6 +88,8 @@ class CycleWorkspace:
         workspace_root: str | Path,
         repo_root: str | Path,
         max_mutated_files: int | None = None,
+        implementation_task: bool = False,
+        task_text: str = "",
     ):
         if max_mutated_files is not None and (
             isinstance(max_mutated_files, bool) or int(max_mutated_files) < 1
@@ -64,6 +98,8 @@ class CycleWorkspace:
         self.max_mutated_files = (
             None if max_mutated_files is None else int(max_mutated_files)
         )
+        self.implementation_task = bool(implementation_task)
+        self.task_text = str(task_text or "").casefold()
         self._mutated_file_keys: set[str] = set()
         raw_id = str(task_id or "unassigned")
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw_id).strip("-.")[:72]
@@ -152,6 +188,205 @@ class CycleWorkspace:
             ),
         }
 
+    @staticmethod
+    def _project_core(name: str) -> str:
+        """Reduce a filename to the project stem, ignoring copy/version words."""
+        stem = re.sub(r"(?:\.[A-Za-z0-9]{1,10})+$", "", str(name))
+        core = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        core = re.sub(r"(?:v|version|rev|revision)\d+", "", core)
+        core = re.sub(
+            r"(?:new|old|final|full|updated|update|impl|implementation|implemented|"
+            r"draft|copy|backup|ready|complete|completed|fixed|verified|verification|"
+            r"verify|check|checks|status|summary|notes?\d*|changelog|plans?|checklist|"
+            r"specs?|patches?|patch|snippets?|extensions?|validation|acceptance|merge|test)",
+            "",
+            core,
+        )
+        return core or re.sub(r"[^a-z0-9]+", "", stem.casefold())
+
+    @staticmethod
+    def _is_auxiliary_name(name: str) -> bool:
+        return bool(_AUXILIARY_NAME_RE.search(str(name)))
+
+    @staticmethod
+    def _is_document_name(name: str) -> bool:
+        return Path(str(name)).suffix.casefold() in _DOCUMENT_SUFFIXES
+
+    @staticmethod
+    def _is_source_name(name: str) -> bool:
+        return Path(str(name)).suffix.casefold() in _SOURCE_SUFFIXES
+
+    @staticmethod
+    def _looks_like_variant_name(name: str) -> bool:
+        lowered = str(name).casefold()
+        if lowered.endswith((".new", ".old", ".bak", ".copy", ".orig")):
+            return True
+        if _VARIANT_WORD_RE.search(lowered):
+            return True
+        # CamelCase copies such as RailBuilderCopy and plain sidecars like
+        # projectnotes1 are also duplicates even without a separator.
+        return any(
+            token in lowered
+            for token in (
+                "copy", "backup", "final", "updated", "implemented", "draft",
+                "verified", "verification", "checklist", "changelog", "notes",
+                "snippet", "acceptance",
+            )
+        )
+
+    def _task_requests_path(self, target: Path) -> bool:
+        """True when the owner explicitly named this file in the task brief."""
+        if not self.task_text:
+            return False
+        name = target.name.casefold()
+        if name and name in self.task_text:
+            return True
+        for root in (self.workspace_root, self.repo_root):
+            try:
+                relative = target.relative_to(root).as_posix().casefold()
+            except ValueError:
+                continue
+            if relative and relative in self.task_text:
+                return True
+        return False
+
+    def _related_project_files(self, target: Path) -> tuple[list[Path], list[Path]]:
+        """Return canonical project siblings and other source files in the folder."""
+        related: list[Path] = []
+        sources: list[Path] = []
+        new_core = self._project_core(target.name)
+        if not target.parent.is_dir():
+            return related, sources
+        # Never use the task's own cycle-control tree as a source of canonical files.
+        if self._is_cycle_control_path(str(target.parent)):
+            return related, sources
+        for candidate in target.parent.iterdir():
+            try:
+                if not candidate.is_file() or candidate == target or candidate.name.startswith("."):
+                    continue
+            except OSError:
+                continue
+            if self._is_source_name(candidate.name) and not self._is_auxiliary_name(candidate.name):
+                sources.append(candidate)
+            core = self._project_core(candidate.name)
+            if not new_core or not core:
+                continue
+            if new_core == core or (
+                len(new_core) >= 5
+                and len(core) >= 5
+                and (new_core in core or core in new_core)
+            ):
+                related.append(candidate)
+        target_suffix = target.suffix.casefold()
+
+        def canonical_rank(candidate: Path) -> tuple[int, int, int, int, int, int]:
+            core = self._project_core(candidate.name)
+            return (
+                0 if core == new_core else 1,
+                0 if not self._is_auxiliary_name(candidate.name) else 1,
+                0 if not self._looks_like_variant_name(candidate.name) else 1,
+                0 if self._is_source_name(candidate.name) else 1,
+                0 if candidate.suffix.casefold() == target_suffix else 1,
+                len(candidate.name),
+            )
+
+        related.sort(key=canonical_rank)
+        sources.sort(key=lambda candidate: (
+            0 if not self._looks_like_variant_name(candidate.name) else 1,
+            len(candidate.name),
+        ))
+        return related, sources
+
+    def _duplicate_content_file(self, target: Path, content: Any) -> Path | None:
+        """Find an existing sibling with byte-identical text under another name."""
+        if not isinstance(content, str) or len(content.strip()) < 20:
+            return None
+        if not target.parent.is_dir():
+            return None
+        wanted = content.replace("\r\n", "\n").strip()
+        if not wanted:
+            return None
+        for candidate in target.parent.iterdir():
+            try:
+                if not candidate.is_file() or candidate == target or candidate.name.startswith("."):
+                    continue
+                if candidate.stat().st_size > 2_000_000:
+                    continue
+                if candidate.suffix.casefold() not in _SOURCE_SUFFIXES | _DOCUMENT_SUFFIXES:
+                    continue
+                existing = candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if existing.replace("\r\n", "\n").strip() == wanted:
+                return candidate
+        return None
+
+    def _deliverable_guard_result(self, target: Path, content: Any) -> dict[str, Any] | None:
+        """Stop version/notes/sidecar file explosion for implementation tasks.
+
+        Editing an existing canonical file is always allowed. Creating a new file
+        is only allowed when it is a genuinely new deliverable, not a copy, a
+        numbered version, or a document that merely describes the work.
+        """
+        if not self.implementation_task or target.is_file():
+            return None
+        if self._task_requests_path(target):
+            return None
+
+        name = target.name
+        is_variant = self._looks_like_variant_name(name)
+        is_auxiliary = self._is_auxiliary_name(name) or self._is_document_name(name)
+        related, _sources = self._related_project_files(target)
+
+        if is_variant and related:
+            canonical = related[0]
+            return {
+                "success": False,
+                "status": "blocked",
+                "error_type": "duplicate_deliverable",
+                "rejected_path": str(target),
+                "canonical_path": str(canonical),
+                "error": (
+                    "This would create a version/copy of an existing project file. "
+                    "Kxko must improve the canonical file in place instead of creating "
+                    "numbered versions, renamed copies, notes, checklists or verification files. "
+                    "Use edit_file on the canonical path shown here, then run the relevant test."
+                ),
+            }
+
+        if is_auxiliary and related:
+            canonical = related[0]
+            return {
+                "success": False,
+                "status": "blocked",
+                "error_type": "auxiliary_artifact_not_deliverable",
+                "rejected_path": str(target),
+                "canonical_path": str(canonical),
+                "error": (
+                    "The owner asked for working implementation, not a description of it. "
+                    "Do not create notes, status, checklist, verification, changelog, README, "
+                    "summary or test sidecar files unless the owner explicitly named that file. "
+                    "Implement the change in the canonical file shown here and verify it with "
+                    "an existing test or a one-off command that creates no new project files."
+                ),
+            }
+
+        duplicate = self._duplicate_content_file(target, content)
+        if duplicate is not None:
+            return {
+                "success": False,
+                "status": "blocked",
+                "error_type": "duplicate_file_content",
+                "rejected_path": str(target),
+                "canonical_path": str(duplicate),
+                "error": (
+                    "The proposed new file is byte-for-byte identical to an existing project "
+                    "file. Do not create renamed duplicates. Edit the existing canonical file "
+                    "shown here instead."
+                ),
+            }
+        return None
+
     def _write_json(self, path: Path, payload: Mapping[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(path.suffix + ".tmp")
@@ -186,16 +421,54 @@ class CycleWorkspace:
             self.workspace_root / expanded,
             self.repo_root / expanded,
         ]
+        cycle_id = str(self.cycle_id).casefold()
+        control_roots = [
+            self._cycles_root.resolve(),
+            (self.repo_root / "cycles").resolve(),
+            # Historical path bugs staged files under workspace/files and
+            # workspace/repo. Those are never project locations.
+            (self.workspace_root / "files").resolve(),
+            (self.workspace_root / "repo").resolve(),
+        ]
+        if cycle_id:
+            control_roots.extend([
+                (self._cycles_root / cycle_id).resolve(),
+                (self.repo_root / "cycles" / cycle_id).resolve(),
+            ])
+
+        raw_parts = [
+            part.casefold() for part in expanded.parts if part not in ("", ".")
+        ]
+        # Staged trees are addressed as files/repo/... or files/workspace/...
+        # (and sometimes workspace/workspace/...). These prefixes only appear
+        # because a tool call reused a staged path; they are never project paths.
+        if not expanded.is_absolute() and len(raw_parts) >= 2:
+            if raw_parts[0] == "files" and raw_parts[1] in {"repo", "workspace"}:
+                return True
+        for left, right in zip(raw_parts, raw_parts[1:]):
+            if left == right and left in {"workspace", "repo"}:
+                return True
+        if cycle_id and cycle_id in raw_parts:
+            return True
+
         for candidate in candidates:
             try:
                 resolved = candidate.resolve()
             except (OSError, RuntimeError, ValueError):
                 continue
-            if resolved == self._cycles_root or self._cycles_root in resolved.parents:
+            parts = [part.casefold() for part in resolved.parts]
+            if cycle_id and cycle_id in parts:
                 return True
-            repo_cycles = self.repo_root / "cycles"
-            if resolved == repo_cycles or repo_cycles in resolved.parents:
-                return True
+            for control_root in control_roots:
+                if resolved == control_root or control_root in resolved.parents:
+                    return True
+            # A cycle directory is cycles/<id>; reject any descendant even when
+            # an extra prefix was prepended before resolution.
+            for index, part in enumerate(parts):
+                if part != "cycles" or index + 1 >= len(parts):
+                    continue
+                if not cycle_id or parts[index + 1] == cycle_id:
+                    return True
         return False
 
     def _resolve_target(self, raw_path: Any) -> Path | None:
@@ -204,24 +477,61 @@ class CycleWorkspace:
         if self._is_cycle_control_path(raw_path):
             return None
         expanded = Path(os.path.expandvars(raw_path.strip())).expanduser()
-        candidates = [expanded] if expanded.is_absolute() else [
-            self.workspace_root / expanded,
-            self.repo_root / expanded,
-        ]
-        resolved_candidates = []
+        candidates: list[Path] = []
+        if expanded.is_absolute():
+            candidates.append(expanded)
+        else:
+            parts = expanded.parts
+            workspace_name = self.workspace_root.name.casefold()
+            # A repository-relative path that already starts with the workspace
+            # folder (workspace/roblox_studio/x.lua) must not be prepended with
+            # workspace_root a second time. Try the canonical repository-relative
+            # location first so new files never land in workspace/workspace.
+            if parts and parts[0].casefold() == workspace_name:
+                candidates.extend([
+                    self.repo_root / expanded,
+                    self.workspace_root / Path(*parts[1:]),
+                    self.workspace_root / expanded,
+                ])
+            else:
+                candidates.extend([
+                    self.workspace_root / expanded,
+                    self.repo_root / expanded,
+                ])
+            if parts and parts[0].casefold() == self.repo_root.name.casefold():
+                candidates.append(self.repo_root / Path(*parts[1:]))
+
+        resolved_candidates: list[Path] = []
+        seen: set[Path] = set()
         for candidate in candidates:
             try:
                 resolved = candidate.resolve()
-                if resolved == self.repo_root or self.repo_root in resolved.parents:
-                    if self._is_cycle_control_path(str(resolved)):
-                        continue
-                    resolved_candidates.append(resolved)
+                if resolved != self.repo_root and self.repo_root not in resolved.parents:
+                    continue
+                if self._is_cycle_control_path(str(resolved)):
+                    continue
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                resolved_candidates.append(resolved)
             except (OSError, RuntimeError, ValueError):
                 continue
+
         for resolved in resolved_candidates:
             if resolved.is_file():
                 return resolved
-        return resolved_candidates[0] if resolved_candidates else None
+        if not resolved_candidates:
+            return None
+        if not expanded.is_absolute():
+            first = expanded.parts[0].casefold() if expanded.parts else ""
+            if first == self.repo_root.name.casefold():
+                return resolved_candidates[0]
+        # For a new file prefer a location whose parent already exists (the
+        # real project folder) over a mistakenly nested duplicate path.
+        for resolved in resolved_candidates:
+            if resolved.parent.is_dir():
+                return resolved
+        return resolved_candidates[0]
 
     def _file_key(self, target: Path) -> str:
         # The workspace normally lives inside the repository. Check it first,
@@ -590,6 +900,12 @@ class CycleWorkspace:
                 self._record_observation(name, arguments, result)
                 return result
         elif leaf == "write_file" and record is None:
+            guard_result = self._deliverable_guard_result(
+                target, file_args.get("content")
+            )
+            if guard_result is not None:
+                self._record_observation(name, arguments, guard_result)
+                return guard_result
             record = {
                 "original_path": str(target),
                 "staged_path": self._staged_relative(target),

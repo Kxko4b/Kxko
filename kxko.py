@@ -7277,6 +7277,25 @@ describes work instead of delivering it. Reuse existing project conventions
 and tools. Verify the actual behavior and inspect the final changes before
 claiming completion.
 
+CANONICAL FILE RULE:
+When a task changes an existing project, identify the canonical target file and
+edit that exact file in place. Never create KxkoRailBuilder_v24, *_new, *_final,
+*.lua.new, numbered variants, renamed copies, notes1/notes2/..., status reports,
+checklists, verification documents, changelogs or feature-summary files as a
+substitute for the change. Do not create a "test" or "verify" sidecar file when
+the existing test command or one-off shell command can verify the real target.
+The host rejects duplicate deliverables and auxiliary artifacts by design. If
+one deliverable file was requested, only that file may change.
+
+DONE MEANS WORKING AND TESTED:
+Finish the task in the same continuous session. A correct task is one coherent
+working change plus real verification, not a feature list followed by a report.
+After editing, run the project's existing tests, syntax check, build or live
+application check and fix concrete failures. Do not claim completion while the
+last verification failed or while a requested feature is only described in a
+document. Report honestly when a check could not be run rather than inventing
+success.
+
 SINGLE-FILE DELIVERABLES:
 When the owner explicitly requests one result file, or the task clearly names
 one existing file as its primary deliverable, that file is the only project

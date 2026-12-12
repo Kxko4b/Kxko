@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from kxko_runtime.agent import ContinuousToolAgent
 
@@ -54,6 +56,34 @@ class ToolPreflightValidationTests(unittest.TestCase):
             "invoke_capability", {"name": "workspace.edit_file", "arguments": {}}
         )
         self.assertEqual(name, "edit_file")
+
+    def test_one_named_existing_file_is_treated_as_the_deliverable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            workspace = repo / "workspace"
+            workspace.mkdir()
+            plugin = repo / "roblox_studio" / "KxkoRailBuilder.plugin.lua"
+            plugin.parent.mkdir()
+            plugin.write_text("-- plugin\n", encoding="utf-8")
+            named = ContinuousToolAgent._task_names_one_existing_deliverable(
+                "Fix roblox_studio/KxkoRailBuilder.plugin.lua so parallel track works.",
+                workspace_root=workspace,
+                repo_root=repo,
+            )
+            self.assertEqual(named, plugin.resolve())
+
+    def test_duplicate_guard_guidance_sends_model_back_to_canonical_file(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "write_file",
+            {
+                "success": False,
+                "error_type": "duplicate_deliverable",
+                "canonical_path": "C:/project/KxkoRailBuilder.plugin.lua",
+            },
+        )
+        self.assertIn("canonical file", guidance)
+        self.assertIn("KxkoRailBuilder.plugin.lua", guidance)
+        self.assertIn("must not be retried", guidance)
 
 
 if __name__ == "__main__":

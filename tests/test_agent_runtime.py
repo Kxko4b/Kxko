@@ -1016,6 +1016,28 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.turns, 2)
         self.assertEqual(len(verified), 2)
 
+    def test_implementation_task_cannot_finish_without_a_real_change(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {
+                "message": {"role": "assistant", "content": "Implemented. Feature list attached."}
+            },
+            tools=[],
+            execute_tool=lambda name, args: None,
+        )
+        result = agent.run(
+            system_prompt="s",
+            task="Fix kxko_runtime/agent.py so the task completes correctly.",
+        )
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "concrete_implementation_missing")
+        self.assertEqual(result.turns, 2)
+        self.assertTrue(
+            any(
+                "concrete implementation" in str(message.get("content", "")).casefold()
+                for message in result.messages
+            )
+        )
+
     def test_action_adapter_runs_host_preflight_before_dispatch(self):
         order = []
         adapter = ActionToolAdapter(

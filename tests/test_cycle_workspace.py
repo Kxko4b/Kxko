@@ -57,6 +57,36 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertEqual(result["error_type"], "cycle_control_path")
         self.assertFalse((cycle.root / "files" / "repo" / "cycles").exists())
 
+    def test_staged_file_prefixes_are_rejected_without_nested_directories(self):
+        cycle = CycleWorkspace("guard-prefix", workspace_root=self.workspace, repo_root=self.repo)
+        for raw in (
+            "workspace/cycles/guard-prefix/files/repo/example.py",
+            "files/repo/workspace/roblox_studio/example.py",
+            "files/workspace/example.py",
+            "workspace/workspace/roblox_studio/example.py",
+        ):
+            result = cycle.execute(self.executor, "write_file", {
+                "path": raw, "content": "nested\n",
+            })
+            self.assertFalse(result["success"], raw)
+            self.assertEqual(result["error_type"], "cycle_control_path", raw)
+        self.assertFalse((self.workspace / "workspace").exists())
+        self.assertFalse((self.workspace / "files").exists())
+
+    def test_workspace_prefixed_new_file_uses_canonical_workspace_location(self):
+        cycle = CycleWorkspace("prefixed-path", workspace_root=self.workspace, repo_root=self.repo)
+        result = cycle.execute(self.executor, "write_file", {
+            "path": "workspace/roblox_studio/new_module.lua",
+            "content": "return 1\n",
+        })
+        self.assertTrue(result["success"])
+        expected = self.workspace / "roblox_studio" / "new_module.lua"
+        self.assertIn("workspace:roblox_studio/new_module.lua", cycle._files)
+        self.assertFalse((self.workspace / "workspace").exists())
+        committed = cycle.finalize()
+        self.assertTrue(committed["success"])
+        self.assertEqual(expected.read_text(encoding="utf-8"), "return 1\n")
+
     def test_workspace_file_is_classified_as_workspace_not_repo(self):
         cycle = CycleWorkspace("workspace-key-task", workspace_root=self.workspace, repo_root=self.repo)
         target = self.workspace / "notes" / "plan.md"
@@ -312,6 +342,86 @@ class CycleWorkspaceTests(unittest.TestCase):
         committed = cycle.finalize()
         self.assertTrue(committed["success"])
         self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 42\n")
+
+    def _implementation_cycle(self, task_text="Update the Rail Builder plugin"):
+        return CycleWorkspace(
+            "implementation-guard",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            implementation_task=True,
+            task_text=task_text,
+        )
+
+    def test_numbered_version_of_existing_file_is_blocked(self):
+        cycle = self._implementation_cycle()
+        target = self.repo / "roblox_studio" / "KxkoRailBuilder_v25.plugin.lua"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(target), "content": "-- v25 copy\n",
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "duplicate_deliverable")
+        self.assertEqual(Path(result["canonical_path"]), self.plugin.resolve())
+        self.assertFalse((self.workspace / next(iter(cycle._files), "missing")).exists())
+
+    def test_auxiliary_notes_and_verification_files_are_blocked(self):
+        cycle = self._implementation_cycle()
+        for name in (
+            "KxkoRailBuilder_notes1.txt",
+            "KxkoRailBuilder_V20_VERIFICATION.md",
+            "KxkoRailBuilder_checklist.md",
+            "KxkoRailBuilder.plugin.lua.new",
+        ):
+            result = cycle.execute(self.executor, "write_file", {
+                "path": str(self.repo / "roblox_studio" / name),
+                "content": "Feature list only.\n",
+            })
+            self.assertFalse(result["success"], name)
+            self.assertIn(
+                result["error_type"],
+                {"duplicate_deliverable", "auxiliary_artifact_not_deliverable"},
+                name,
+            )
+        self.assertEqual(cycle._files, {})
+        self.assertFalse(cycle.files_root.exists())
+
+    def test_owner_explicitly_requested_document_is_allowed(self):
+        cycle = self._implementation_cycle(
+            "Write KxkoRailBuilder_notes1.txt with the test results."
+        )
+        target = self.repo / "roblox_studio" / "KxkoRailBuilder_notes1.txt"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(target), "content": "real results\n",
+        })
+        self.assertTrue(result["success"])
+        committed = cycle.finalize()
+        self.assertTrue(committed["success"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "real results\n")
+
+    def test_renamed_identical_copy_is_blocked(self):
+        support = self.repo / "roblox_studio" / "support.lua"
+        support.write_text("local VALUE = 42\nreturn VALUE\n", encoding="utf-8")
+        cycle = self._implementation_cycle()
+        target = self.repo / "roblox_studio" / "renamed.lua"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(target), "content": support.read_text(encoding="utf-8"),
+        })
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_type"], "duplicate_file_content")
+        self.assertEqual(Path(result["canonical_path"]), support.resolve())
+
+    def test_research_task_can_still_write_documents(self):
+        cycle = CycleWorkspace(
+            "research-notes",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            implementation_task=False,
+            task_text="Research railway signalling and write notes.",
+        )
+        target = self.repo / "roblox_studio" / "KxkoRailBuilder_notes1.txt"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(target), "content": "research notes\n",
+        })
+        self.assertTrue(result["success"])
 
 
 if __name__ == "__main__":

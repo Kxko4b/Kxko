@@ -134,6 +134,9 @@ class ContinuousToolAgent:
         self._read_only_observation_streak = 0
         self._task_requires_concrete_action = False
         self._no_progress_completion_nudges = 0
+        self._concrete_progress_nudges = 0
+        self._requires_deliverable_change = False
+        self._successful_mutation_count = 0
         # Track recent call signatures so a model cannot repeat the same successful
         # observation or mutation forever without making progress. Entries are
         # (signature, mutating) tuples; a new mutation drops older read-only entries.
@@ -171,8 +174,8 @@ class ContinuousToolAgent:
         return any(re.search(r"\b" + re.escape(verb.strip()) + r"\b", text) for verb in action_verbs)
 
     @staticmethod
-    def _task_requests_single_file_output(task: str) -> bool:
-        """Detect an explicit one-file deliverable constraint in owner messages."""
+    def _task_owner_texts(task: str) -> list[str]:
+        """Extract only the owner's actual instruction, not the whole task payload."""
         source = str(task or "")
         try:
             payload = json.loads(source)
@@ -204,8 +207,12 @@ class ContinuousToolAgent:
                     )
         else:
             owner_texts.append(source)
+        return owner_texts
 
-        text = " ".join(owner_texts).casefold()
+    @staticmethod
+    def _task_requests_single_file_output(task: str) -> bool:
+        """Detect an explicit one-file deliverable constraint in owner messages."""
+        text = " ".join(ContinuousToolAgent._task_owner_texts(task)).casefold()
         patterns = (
             r"\bonly\s+(?:make|create|edit|modify|change|deliver|produce)\s+(?:exactly\s+)?one\s+file\b",
             r"\b(?:only|exactly)\s+(?:one|a\s+single)\s+(?:project\s+)?file\b",
@@ -217,6 +224,36 @@ class ContinuousToolAgent:
             r"\bno\s+(?:extra|additional|sidecar)\s+files\b",
         )
         return any(re.search(pattern, text) for pattern in patterns)
+
+    @classmethod
+    def _task_names_one_existing_deliverable(
+        cls, task: str, *, workspace_root: Path, repo_root: Path,
+    ) -> Path | None:
+        """Infer a single primary file when the owner names exactly one existing file."""
+        if not cls._task_requests_concrete_work(task):
+            return None
+        text = " ".join(cls._task_owner_texts(task))
+        pattern = re.compile(
+            r"(?<![\w/\\])([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*"
+            r"\.(?:py|pyw|lua|luau|js|mjs|cjs|ts|tsx|jsx|java|kt|kts|cs|c|cc|cpp|h|hpp|"
+            r"rb|go|rs|php|html|htm|css|scss|json|md|txt|rbxmx|rbxm|sh|ps1))",
+            re.IGNORECASE,
+        )
+        found: set[Path] = set()
+        for raw in pattern.findall(text):
+            cleaned = raw.strip(".,;:()[]{}'\"`")
+            if not cleaned:
+                continue
+            for root in (workspace_root, repo_root):
+                try:
+                    candidate = (root / cleaned).resolve()
+                    if candidate == root or root not in candidate.parents:
+                        continue
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if candidate.is_file():
+                    found.add(candidate)
+        return next(iter(found)) if len(found) == 1 else None
 
     @staticmethod
     def _json_text(value: Any, limit: int) -> str:
@@ -507,6 +544,21 @@ class ContinuousToolAgent:
         elif isinstance(result, str):
             detail = result[:1200]
 
+        if (
+            isinstance(result, Mapping)
+            and result.get("error_type") in {
+                "duplicate_deliverable",
+                "auxiliary_artifact_not_deliverable",
+                "duplicate_file_content",
+            }
+        ):
+            canonical = str(result.get("canonical_path") or "the existing canonical file")
+            return (
+                "Do not create another copy, version, notes file or status document. "
+                "Edit the canonical file at " + canonical + " with edit_file, then verify "
+                "the real behavior with an existing test or a one-off command. The rejected "
+                "path must not be retried under another name."
+            )
         if name == "read_file" and not failed:
             return (
                 "The preceding read_file call succeeded. Use the returned file contents "
@@ -657,6 +709,53 @@ class ContinuousToolAgent:
                     continue
                 streak += 1
         self._read_only_observation_streak = min(streak, 4)
+
+    def _has_successful_mutation_evidence(self, messages: list[dict[str, Any]]) -> bool:
+        """Return whether the transcript already contains a confirmed state change."""
+        results = {
+            str(message.get("tool_call_id")): message.get("content")
+            for message in messages
+            if isinstance(message, Mapping)
+            and message.get("role") == "tool"
+            and message.get("tool_call_id")
+        }
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                name = str(function.get("name") or "")
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        arguments = {}
+                else:
+                    arguments = raw_arguments
+                if not isinstance(arguments, Mapping):
+                    arguments = {}
+                operation = arguments.get("operation") if name == "roblox_studio" else None
+                if not self._is_mutating_call(name, operation, arguments):
+                    continue
+                raw_result = results.get(str(call.get("id") or ""))
+                if raw_result is None:
+                    continue
+                try:
+                    result = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
+                except (TypeError, ValueError):
+                    result = raw_result
+                try:
+                    failed = bool(self.is_tool_failure(result))
+                except Exception:
+                    failed = self._is_failure(result)
+                if not failed:
+                    return True
+        return False
 
     @staticmethod
     def _error_family_signature(name: str, arguments: Any, result: Any) -> str | None:
@@ -1213,6 +1312,7 @@ class ContinuousToolAgent:
                 # A successful state change makes earlier observations stale, but
                 # repeated identical mutations must still be detected as a loop.
                 self._mark_mutation_progress()
+                self._successful_mutation_count += 1
             if read_only_action:
                 self._read_only_observation_streak += 1
             if name == "discover_capabilities":
@@ -1705,22 +1805,36 @@ class ContinuousToolAgent:
         resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
-        single_file_output = self._task_requests_single_file_output(task)
+        repo_root = Path(__file__).resolve().parents[1]
+        workspace_root = repo_root / "workspace"
+        named_deliverable = self._task_names_one_existing_deliverable(
+            task, workspace_root=workspace_root, repo_root=repo_root,
+        )
+        explicit_single_file = self._task_requests_single_file_output(task)
+        single_file_output = explicit_single_file or named_deliverable is not None
         self._task_requires_concrete_action = (
             self._task_requests_concrete_work(task) or single_file_output
         )
+        self._requires_deliverable_change = bool(
+            single_file_output or named_deliverable is not None
+        )
+        # A named file means the completion check needs a real change, but it
+        # does not forbid supporting edits unless the owner asked for one file.
         self._no_progress_completion_nudges = 0
+        self._concrete_progress_nudges = 0
+        self._successful_mutation_count = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
         ])
-        repo_root = Path(__file__).resolve().parents[1]
         cycle_task_id = str(task_id or ("task-" + str(time.time_ns())))
         self._cycle_workspace = CycleWorkspace(
             cycle_task_id,
-            workspace_root=repo_root / "workspace",
+            workspace_root=workspace_root,
             repo_root=repo_root,
-            max_mutated_files=1 if single_file_output else None,
+            max_mutated_files=1 if explicit_single_file else None,
+            implementation_task=self._task_requires_concrete_action,
+            task_text=" ".join(self._task_owner_texts(task)),
         )
         if messages and messages[0].get("role") == "system":
             system_content = str(messages[0].get("content") or "")
@@ -2072,6 +2186,46 @@ class ContinuousToolAgent:
                     return AgentResult(
                         "paused", last_content, model, turns, tool_calls_total, messages, reason
                     )
+
+                if self._requires_deliverable_change:
+                    cycle_changed = bool(
+                        self._cycle_workspace is not None
+                        and getattr(self._cycle_workspace, "_mutated_file_keys", None)
+                    )
+                    has_mutation = (
+                        cycle_changed
+                        or self._successful_mutation_count > 0
+                        or self._has_successful_mutation_evidence(messages)
+                    )
+                    if not has_mutation:
+                        if self._concrete_progress_nudges < 1:
+                            self._concrete_progress_nudges += 1
+                            messages.append({
+                                "role": "system",
+                                "content": (
+                                    "The owner requested a concrete implementation, but this session "
+                                    "has not yet made a confirmed change to any project file or live "
+                                    "application state. Do not finish with a plan, feature list, notes, "
+                                    "status report or documentation file. Make the actual change in the "
+                                    "canonical target, then verify it with an existing test or a one-off "
+                                    "command. If a real blocker prevents this, state that exact blocker."
+                                ),
+                            })
+                            self._checkpoint(
+                                task_id=task_id, messages=messages, model=model, turns=turns,
+                                tool_calls=tool_calls_total, status="active",
+                                reason="concrete_implementation_required",
+                            )
+                            continue
+                        reason = "concrete_implementation_missing"
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="paused", reason=reason,
+                        )
+                        return AgentResult(
+                            "paused", last_content, model, turns, tool_calls_total,
+                            messages, reason,
+                        )
 
                 if self.verify_completion is not None:
                     try:
