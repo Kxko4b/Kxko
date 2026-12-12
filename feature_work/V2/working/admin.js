@@ -108,8 +108,11 @@
   async function loadPermissions() {
     const box = $('#kxko-permissions');
     try {
+      const modes = await api().call('/rest/v1/kxko_permission_mode?select=allow_forever,allow_until&limit=1');
+      const unlimited = modes[0]?.allow_forever === true;
+      const modeCard = `<article class="kxko-record"><strong>Approve all — ${unlimited ? 'UNLIMITED · ON' : 'OFF'}</strong><p>${unlimited ? 'Kxko automatically approves future requests covered by the existing automatic-approval policy. This stays on across restarts until you turn it off.' : 'Normal one-time approval is active. Enable unlimited approval to stop repeated prompts for actions covered by the existing automatic-approval policy.'}</p><button class="btn small ${unlimited ? 'danger' : 'primary'}" data-kxko-unlimited="${unlimited ? 'off' : 'on'}">${unlimited ? 'Turn unlimited approval off' : 'Enable unlimited approval'}</button></article>`;
       const rows = await api().call('/rest/v1/kxko_permission_requests?select=id,summary,reason,action,status,requested_at,expires_at,decided_at&order=requested_at.desc&limit=100');
-      box.innerHTML = rows.length ? rows.map((row) => `<article class="kxko-record"><strong>${esc(row.summary)}</strong><span class="muted small">${esc(row.status)} · requested ${fmt(row.requested_at)} · expires ${fmt(row.expires_at)}</span><p>${esc(row.reason)}</p><details><summary>Requested action</summary><pre>${esc(JSON.stringify(row.action, null, 2))}</pre></details>${row.status === 'pending' ? `<div class="kxko-actions"><button class="btn small primary" data-kxko-permission="${esc(row.id)}" data-decision="approved">Approve once</button><button class="btn small danger" data-kxko-permission="${esc(row.id)}" data-decision="rejected">Reject</button>` : ''}</article>`).join('') : '<p>No permission requests.</p>';
+      box.innerHTML = modeCard + (rows.length ? rows.map((row) => `<article class="kxko-record"><strong>${esc(row.summary)}</strong><span class="muted small">${esc(row.status)} · requested ${fmt(row.requested_at)} · expires ${fmt(row.expires_at)}</span><p>${esc(row.reason)}</p><details><summary>Requested action</summary><pre>${esc(JSON.stringify(row.action, null, 2))}</pre></details>${row.status === 'pending' ? `<div class="kxko-actions"><button class="btn small primary" data-kxko-permission="${esc(row.id)}" data-decision="approved">Approve once</button><button class="btn small danger" data-kxko-permission="${esc(row.id)}" data-decision="rejected">Reject</button>` : ''}</article>`).join('') : '<p>No permission requests.</p>');
       const audit = await api().call('/rest/v1/kxko_permission_audit?select=id,request_id,from_status,to_status,actor,created_at&order=created_at.desc&limit=100');
       $('#kxko-permission-audit').innerHTML = audit.length ? audit.map((row) => `<article class="kxko-record"><strong>${esc(row.from_status)} → ${esc(row.to_status)}</strong><span class="muted small">${esc(row.actor)} · ${fmt(row.created_at)}</span><p>Request ${esc(row.request_id)}</p></article>`).join('') : '<p>No permission decisions recorded.</p>';
     } catch (err) { box.textContent = `Could not load permission history: ${err.message}`; }
@@ -420,10 +423,26 @@
   });
 
   document.addEventListener('click', async (event) => {
-    const target = event.target.closest('[data-kxko-read], [data-kxko-dismiss], [data-kxko-permission]');
+    const target = event.target.closest('[data-kxko-read], [data-kxko-dismiss], [data-kxko-permission], [data-kxko-unlimited]');
     if (!target) return;
     try {
-      if (target.dataset.kxkoRead) {
+      if (target.dataset.kxkoUnlimited) {
+        const enable = target.dataset.kxkoUnlimited === 'on';
+        if (enable && !confirm('Enable unlimited approval? Kxko will automatically approve future requests covered by its existing automatic-approval policy until you turn this off. External interactions remain excluded.')) return;
+        const ownerId = api().session()?.user_id;
+        if (!ownerId) throw new Error('Your signed-in owner account could not be confirmed.');
+        const now = new Date();
+        await api().call('/rest/v1/kxko_permission_mode?on_conflict=owner_id', {
+          method: 'POST',
+          body: {
+            owner_id: ownerId,
+            allow_until: enable ? '9999-12-31T23:59:59.000Z' : now.toISOString(),
+            allow_forever: enable,
+            updated_at: now.toISOString(),
+          },
+          prefer: 'resolution=merge-duplicates,return=minimal',
+        });
+      } else if (target.dataset.kxkoRead) {
         await api().call(`/rest/v1/kxko_notifications?id=eq.${encodeURIComponent(target.dataset.kxkoRead)}&read_at=is.null`, {
           method: 'PATCH', body: { read_at: new Date().toISOString() }, prefer: 'return=minimal',
         });

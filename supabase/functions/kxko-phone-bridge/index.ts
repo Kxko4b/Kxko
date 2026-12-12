@@ -263,13 +263,15 @@ async function automaticPermissionReason(
   const now = Date.now();
   const nowFilter = encodeURIComponent(new Date(now).toISOString());
   const modes = await rest("GET", "kxko_permission_mode",
-    "?select=allow_until&owner_id=eq." + OWNER_ID +
-    "&allow_until=gt." + nowFilter + "&limit=1");
-  const expiresAt = modes?.[0]?.allow_until;
+    "?select=allow_until,allow_forever&owner_id=eq." + OWNER_ID + "&limit=1");
+  const modeRow = modes?.[0];
+  if (modeRow?.allow_forever === true) return { mode: "unlimited" };
+
+  const expiresAt = modeRow?.allow_until;
   const allowUntil = Date.parse(expiresAt || "");
   const remaining = allowUntil - now;
-  // Treat unexpectedly long/future-dated values as invalid rather than
-  // accidentally turning a temporary window into a permanent permission.
+  // Keep the legacy 10-hour window bounded; only the explicit owner-controlled
+  // allow_forever flag can activate persistent approval.
   if (remaining > 0 && remaining <= 10 * 60 * 60 * 1000 + 60_000) {
     return { mode: "temporary_10h", expiresAt: String(expiresAt) };
   }
@@ -289,14 +291,21 @@ async function automaticAuthorizationStillActive(envelope: any): Promise<boolean
     return (rules ?? []).length > 0;
   }
 
+  if (mode === "unlimited") {
+    const modes = await rest("GET", "kxko_permission_mode",
+      "?select=allow_forever&owner_id=eq." + OWNER_ID + "&limit=1");
+    return modes?.[0]?.allow_forever === true;
+  }
+
   if (mode === "temporary_10h") {
     const authorisedUntil = Date.parse(envelope.authorization_expires_at || "");
     if (!Number.isFinite(authorisedUntil) || authorisedUntil <= Date.now()) return false;
     const nowFilter = encodeURIComponent(new Date().toISOString());
     const modes = await rest("GET", "kxko_permission_mode",
-      "?select=allow_until&owner_id=eq." + OWNER_ID +
+      "?select=allow_until,allow_forever&owner_id=eq." + OWNER_ID +
       "&allow_until=gt." + nowFilter + "&limit=1");
-    return Boolean(modes?.[0]?.allow_until) &&
+    return modes?.[0]?.allow_forever !== true &&
+      Boolean(modes?.[0]?.allow_until) &&
       Date.parse(modes[0].allow_until) === authorisedUntil;
   }
 
