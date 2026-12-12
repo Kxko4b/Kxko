@@ -2,7 +2,6 @@
 import json
 import math
 import sys
-import traceback
 from pathlib import Path
 
 import bpy
@@ -50,7 +49,7 @@ def mesh_edit(item, operation):
             elif item.get("mode") == "LAST":
                 merge_co = verts[-1].co.copy()
             else:
-                merge_co = sum((v.co for v in verts), Vector()) / len(verts)
+                merge_co = sum((v.co for v in verts), Vector((0.0, 0.0, 0.0))) / len(verts)
             bmesh.ops.pointmerge(bm, verts=verts, merge_co=merge_co)
         elif op == "create_face":
             verts = [bm.verts[i] for i in item["indices"]]
