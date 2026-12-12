@@ -953,6 +953,112 @@ class ContinuousToolAgent:
         if self.checkpoint is not None:
             self.checkpoint(snapshot)
 
+    _TASK_MEMORY_START = "<!-- KXKO TASK MEMORY START -->"
+    _TASK_MEMORY_END = "<!-- KXKO TASK MEMORY END -->"
+    _TASK_MEMORY_LIMIT = 40
+
+    def _remember_task_fact(self, fact: str) -> None:
+        """Record one durable, bounded fact about this task's real progress."""
+        text = " ".join(str(fact or "").split()).strip()
+        if not text:
+            return
+        if len(text) > 360:
+            text = text[:357] + "..."
+        lowered = text.casefold()
+        if any(existing.casefold() == lowered for existing in self._task_memory):
+            return
+        self._task_memory.append(text)
+        if len(self._task_memory) > self._TASK_MEMORY_LIMIT:
+            # Keep the earliest established facts (scope, goals) and the most
+            # recent state changes so neither end of the task is forgotten.
+            self._task_memory = self._task_memory[:10] + self._task_memory[-30:]
+
+    def _task_memory_block(self) -> str:
+        if not self._task_memory:
+            return ""
+        lines = [
+            self._TASK_MEMORY_START,
+            (
+                "TASK MEMORY (durable facts already established in this task; trust these "
+                "results, do not repeat the same inspections or failed operations, and build "
+                "on them with new concrete work):"
+            ),
+            *["- " + item for item in self._task_memory],
+            self._TASK_MEMORY_END,
+        ]
+        return "\n".join(lines)
+
+    def _sync_task_memory_prompt(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the durable memory block current in the system prompt.
+
+        The system message survives context compaction verbatim, so this is the
+        only place a fact can live without being summarised away.
+        """
+        if not messages or messages[0].get("role") != "system":
+            return messages
+        block = self._task_memory_block()
+        if not block:
+            return messages
+        content = str(messages[0].get("content") or "")
+        start = content.find(self._TASK_MEMORY_START)
+        end = content.find(self._TASK_MEMORY_END)
+        if start != -1 and end > start:
+            content = content[:start] + block + content[end + len(self._TASK_MEMORY_END):]
+        else:
+            content = content.rstrip() + "\n\n" + block
+        messages[0] = {**messages[0], "content": content}
+        return messages
+
+    def _record_task_memory(
+        self,
+        name: str,
+        arguments: Any,
+        operation: Any,
+        result: Any,
+        failed: bool,
+    ) -> None:
+        """Turn a tool result into a short fact the model can reuse later."""
+        try:
+            outcome = result if isinstance(result, Mapping) else {}
+            label = name + ("." + str(operation) if operation else "")
+            if failed:
+                error_type = str(outcome.get("error_type") or "failure")
+                error = str(outcome.get("error") or outcome.get("message") or "")[:180]
+                self._remember_task_fact(
+                    "Already failed; do not repeat unchanged: " + label + " -> "
+                    + error_type + (": " + error if error else "")
+                )
+                return
+            details: list[str] = []
+            for key in ("message", "summary", "path", "render_file", "scene", "name", "count"):
+                value = outcome.get(key)
+                if (
+                    isinstance(value, (str, int, float))
+                    and not isinstance(value, bool)
+                    and str(value).strip()
+                ):
+                    details.append(key + "=" + str(value)[:120])
+            for key in ("created", "updated", "instances", "objects", "results", "items"):
+                value = outcome.get(key)
+                if isinstance(value, list):
+                    names = []
+                    for entry in value[:8]:
+                        if isinstance(entry, Mapping):
+                            names.append(
+                                str(entry.get("name") or entry.get("path") or entry.get("id") or "?")[:60]
+                            )
+                        elif isinstance(entry, (str, int, float)) and not isinstance(entry, bool):
+                            names.append(str(entry)[:60])
+                    if names:
+                        details.append(key + "=[" + ", ".join(names) + "]")
+            if details:
+                self._remember_task_fact("Completed " + label + ": " + "; ".join(details)[:320])
+            elif self._is_mutating_call(name, operation, arguments):
+                self._remember_task_fact("Completed a " + label + " action successfully.")
+        except Exception:
+            # Memory capture must never interfere with tool execution.
+            pass
+
     def _compact_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Keep the original instruction and complete recent tool turns within a size budget."""
         def encoded_size(items: list[dict[str, Any]]) -> int:
@@ -1347,6 +1453,7 @@ class ContinuousToolAgent:
                 # A successful edit makes the next Explorer/read observation fresh.
                 self._observation_signatures.clear()
                 self._observation_results.clear()
+        self._record_task_memory(name, arguments, operation, result, failed)
         if failed:
             signature_arguments = call["arguments"]
             if (
