@@ -1,0 +1,314 @@
+"""Trusted Blender editor. Reads only validated operation JSON; never executes model code."""
+import json
+import math
+import sys
+import traceback
+from pathlib import Path
+
+import bpy
+import bmesh
+from mathutils import Vector
+
+
+def obj(name):
+    value = bpy.data.objects.get(name)
+    if value is None:
+        raise ValueError("Object not found: " + name)
+    return value
+
+
+def mesh_edit(item, operation):
+    target = obj(item["object"])
+    if target.type != "MESH":
+        raise ValueError("Topology operations require a mesh object: " + target.name)
+    bm = bmesh.new()
+    bm.from_mesh(target.data)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.verts.index_update()
+    bm.edges.index_update()
+    bm.faces.index_update()
+    op = item["op"]
+    try:
+        if op == "move_vertex":
+            vertex = bm.verts[item["index"]]
+            vertex.co = Vector(item["position"])
+        elif op == "merge_vertices":
+            verts = [bm.verts[i] for i in item["indices"]]
+            if item.get("mode", "CENTER") == "FIRST":
+                merge_co = verts[0].co.copy()
+            elif item.get("mode") == "LAST":
+                merge_co = verts[-1].co.copy()
+            else:
+                merge_co = sum((v.co for v in verts), Vector()) / len(verts)
+            bmesh.ops.pointmerge(bm, verts=verts, merge_co=merge_co)
+        elif op == "create_face":
+            verts = [bm.verts[i] for i in item["indices"]]
+            bm.faces.new(verts)
+        elif op == "extrude_vertices":
+            selected = [bm.verts[i] for i in item["indices"]]
+            result = bmesh.ops.extrude_vert_indiv(bm, verts=selected)
+            new_verts = [g for g in result["verts"] if isinstance(g, bmesh.types.BMVert)]
+            bmesh.ops.translate(bm, verts=new_verts, vec=Vector(item["offset"]))
+        elif op == "extrude_edges":
+            selected = [bm.edges[i] for i in item["indices"]]
+            result = bmesh.ops.extrude_edge_only(bm, edges=selected)
+            new_verts = [g for g in result["geom"] if isinstance(g, bmesh.types.BMVert)]
+            bmesh.ops.translate(bm, verts=new_verts, vec=Vector(item["offset"]))
+        elif op == "extrude_faces":
+            selected = [bm.faces[i] for i in item["indices"]]
+            result = bmesh.ops.extrude_face_region(bm, geom=selected)
+            new_verts = [g for g in result["geom"] if isinstance(g, bmesh.types.BMVert)]
+            bmesh.ops.translate(bm, verts=new_verts, vec=Vector(item["offset"]))
+        elif op == "inset_faces":
+            faces = [bm.faces[i] for i in item["indices"]]
+            bmesh.ops.inset_individual(
+                bm, faces=faces, thickness=item["thickness"], depth=item.get("depth", 0),
+                use_even_offset=True,
+            )
+        elif op == "bevel_edges":
+            edges = [bm.edges[i] for i in item["indices"]]
+            bmesh.ops.bevel(
+                bm, geom=edges, offset=item["width"], segments=item["segments"],
+                profile=item.get("profile", 0.5), affect="EDGES", clamp_overlap=True,
+            )
+        elif op == "bevel_vertices":
+            verts = [bm.verts[i] for i in item["indices"]]
+            bmesh.ops.bevel(
+                bm, geom=verts, offset=item["width"], segments=item["segments"],
+                profile=item.get("profile", 0.5), affect="VERTICES", clamp_overlap=True,
+            )
+        elif op == "subdivide_edges":
+            edges = [bm.edges[i] for i in item["indices"]]
+            bmesh.ops.subdivide_edges(
+                bm, edges=edges, cuts=item["cuts"], smooth=item.get("smoothness", 0),
+                use_grid_fill=True,
+            )
+        elif op == "dissolve_vertices":
+            verts = [bm.verts[i] for i in item["indices"]]
+            bmesh.ops.dissolve_verts(bm, verts=verts, use_face_split=False, use_boundary_tear=False)
+        elif op == "delete_vertices":
+            geom = [bm.verts[i] for i in item["indices"]]
+            bmesh.ops.delete(bm, geom=geom, context="VERTS")
+        elif op == "delete_edges":
+            geom = [bm.edges[i] for i in item["indices"]]
+            bmesh.ops.delete(bm, geom=geom, context="EDGES")
+        elif op == "delete_faces":
+            geom = [bm.faces[i] for i in item["indices"]]
+            bmesh.ops.delete(bm, geom=geom, context="FACES")
+        elif op == "triangulate_faces":
+            faces = [bm.faces[i] for i in item["indices"]]
+            bmesh.ops.triangulate(bm, faces=faces, quad_method="BEAUTY", ngon_method="BEAUTY")
+        elif op == "recalculate_normals":
+            faces = [bm.faces[i] for i in item["indices"]]
+            bmesh.ops.recalc_face_normals(bm, faces=faces)
+        bm.normal_update()
+        bm.to_mesh(target.data)
+        target.data.update()
+    finally:
+        bm.free()
+
+
+def material_named(name):
+    material = bpy.data.materials.get(name)
+    if material is None:
+        raise ValueError("Material not found: " + name)
+    if not material.use_nodes:
+        material.use_nodes = True
+    return material
+
+
+def run(item):
+    op = item["op"]
+    if op in {
+        "move_vertex", "merge_vertices", "create_face", "extrude_vertices",
+        "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
+        "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
+        "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
+    }:
+        mesh_edit(item, op)
+        return {"op": op, "object": item["object"], "success": True}
+
+    if op == "move_object":
+        obj(item["object"]).location = item["location"]
+    elif op == "rotate_object":
+        obj(item["object"]).rotation_euler = [math.radians(v) for v in item["rotation"]]
+    elif op == "scale_object":
+        obj(item["object"]).scale = item["scale"]
+    elif op == "duplicate_object":
+        source = obj(item["object"])
+        copy = source.copy()
+        if source.data:
+            copy.data = source.data.copy()
+        copy.name = item["new_name"]
+        bpy.context.scene.collection.objects.link(copy)
+        copy.matrix_world = source.matrix_world.copy()
+        copy.location += Vector(item.get("offset", [0, 0, 0]))
+    elif op == "rename_object":
+        obj(item["object"]).name = item["new_name"]
+    elif op == "delete_object":
+        target = obj(item["object"])
+        bpy.data.objects.remove(target, do_unlink=True)
+    elif op == "join_objects":
+        targets = [obj(name) for name in item["objects"]]
+        if any(o.type != targets[0].type for o in targets):
+            raise ValueError("Joined objects must have the same object type.")
+        bpy.ops.object.select_all(action="DESELECT")
+        for target in targets:
+            target.select_set(True)
+        bpy.context.view_layer.objects.active = targets[0]
+        bpy.ops.object.join()
+        if item.get("name"):
+            bpy.context.object.name = item["name"]
+    elif op == "shade_smooth":
+        target = obj(item["object"])
+        for polygon in getattr(target.data, "polygons", []):
+            polygon.use_smooth = item.get("smooth", True)
+    elif op == "set_origin":
+        target = obj(item["object"])
+        bpy.ops.object.select_all(action="DESELECT")
+        target.select_set(True)
+        bpy.context.view_layer.objects.active = target
+        bpy.ops.object.origin_set(type=item.get("mode", "ORIGIN_GEOMETRY"))
+    elif op == "add_bevel_modifier":
+        target = obj(item["object"])
+        mod = target.modifiers.new("Kxko Bevel", "BEVEL")
+        mod.width = item["width"]
+        mod.segments = item.get("segments", 3)
+        mod.limit_method = item.get("limit_method", "ANGLE")
+        mod.angle_limit = item.get("angle", math.radians(30))
+    elif op == "add_subdivision_modifier":
+        target = obj(item["object"])
+        mod = target.modifiers.new("Kxko Subdivision", "SUBSURF")
+        mod.subdivision_type = item.get("method", "CATMULL_CLARK")
+        mod.levels = item.get("levels", 2)
+        mod.render_levels = item.get("render_levels", mod.levels)
+    elif op == "apply_modifier":
+        target = obj(item["object"])
+        modifier = target.modifiers.get(item["modifier"])
+        if modifier is None:
+            raise ValueError("Modifier not found: " + item["modifier"])
+        bpy.ops.object.select_all(action="DESELECT")
+        target.select_set(True)
+        bpy.context.view_layer.objects.active = target
+        bpy.ops.object.modifier_apply(modifier=modifier.name)
+    elif op == "create_material":
+        if bpy.data.materials.get(item["name"]):
+            raise ValueError("Material already exists: " + item["name"])
+        material = bpy.data.materials.new(item["name"])
+        material.use_nodes = True
+        material.diffuse_color = item["color"]
+        bsdf = material.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = item["color"]
+            bsdf.inputs["Metallic"].default_value = item["metallic"]
+            bsdf.inputs["Roughness"].default_value = item["roughness"]
+    elif op == "assign_material":
+        target = obj(item["object"])
+        material = material_named(item["material"])
+        if target.data and hasattr(target.data, "materials"):
+            target.data.materials.append(material)
+        else:
+            raise ValueError("Target object cannot hold materials.")
+    elif op == "set_material_properties":
+        material = material_named(item["material"])
+        bsdf = material.node_tree.nodes.get("Principled BSDF")
+        if bsdf is None:
+            raise ValueError("Material has no Principled BSDF node.")
+        if "color" in item:
+            bsdf.inputs["Base Color"].default_value = item["color"]
+            material.diffuse_color = item["color"]
+        if "metallic" in item: bsdf.inputs["Metallic"].default_value = item["metallic"]
+        if "roughness" in item: bsdf.inputs["Roughness"].default_value = item["roughness"]
+        if "alpha" in item: bsdf.inputs["Alpha"].default_value = item["alpha"]
+    elif op == "add_node":
+        material = material_named(item["material"])
+        node = material.node_tree.nodes.new(item["node_type"])
+        node.name = item.get("node_name", node.name)
+        node.label = item.get("label", "")
+        if "location" in item:
+            node.location = item["location"]
+    elif op == "set_node_input":
+        material = material_named(item["material"])
+        node = material.node_tree.nodes.get(item["node"])
+        if node is None:
+            raise ValueError("Node not found: " + item["node"])
+        socket = node.inputs.get(item["socket"])
+        if socket is None:
+            raise ValueError("Input socket not found: " + item["socket"])
+        value = item["value"]
+        if isinstance(value, list):
+            value = tuple(value)
+        socket.default_value = value
+    elif op == "connect_nodes":
+        material = material_named(item["material"])
+        nodes = material.node_tree.nodes
+        source = nodes.get(item["from_node"])
+        target = nodes.get(item["to_node"])
+        if source is None or target is None:
+            raise ValueError("Source or destination node not found.")
+        output = source.outputs.get(item["from_socket"])
+        input_socket = target.inputs.get(item["to_socket"])
+        if output is None or input_socket is None:
+            raise ValueError("Requested node socket was not found.")
+        material.node_tree.links.new(output, input_socket)
+    elif op == "remove_node":
+        material = material_named(item["material"])
+        node = material.node_tree.nodes.get(item["node"])
+        if node is None:
+            raise ValueError("Node not found: " + item["node"])
+        material.node_tree.nodes.remove(node)
+    elif op == "load_image_texture":
+        material = material_named(item["material"])
+        image_path = Path(item["image_path"]).resolve()
+        image = bpy.data.images.load(str(image_path), check_existing=True)
+        node = material.node_tree.nodes.get(item["node"])
+        if node is None:
+            node = material.node_tree.nodes.new("ShaderNodeTexImage")
+            node.name = item["node"]
+        if node.bl_idname != "ShaderNodeTexImage":
+            raise ValueError("The target node is not an Image Texture node.")
+        node.image = image
+        image.colorspace_settings.name = item.get("color_space", "sRGB")
+    else:
+        raise ValueError("Unsupported Blender edit operation: " + op)
+    return {"op": op, "success": True}
+
+
+def main():
+    args = sys.argv[sys.argv.index("--") + 1:]
+    if len(args) != 4:
+        raise RuntimeError("Expected operations, blend, preview and result paths.")
+    operations_path, blend_path, render_path, result_path = map(Path, args)
+    operations = json.loads(operations_path.read_text(encoding="utf-8"))
+    results = []
+    for index, item in enumerate(operations):
+        try:
+            results.append(run(item))
+        except Exception as error:
+            raise RuntimeError(
+                "Operation " + str(index + 1) + " (" + item.get("op", "unknown") +
+                ") failed: " + str(error)
+            ) from error
+
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+    preview_created = False
+    if bpy.context.scene.camera:
+        try:
+            bpy.context.scene.render.image_settings.file_format = "PNG"
+            bpy.context.scene.render.filepath = str(render_path)
+            bpy.ops.render.render(write_still=True)
+            preview_created = render_path.is_file()
+        except Exception:
+            preview_created = False
+    result_path.write_text(json.dumps({
+        "operations_completed": len(results),
+        "results": results,
+        "object_count": len(bpy.context.scene.objects),
+        "preview_created": preview_created,
+    }), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
