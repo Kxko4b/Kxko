@@ -115,7 +115,7 @@ class BlenderSceneValidationTests(unittest.TestCase):
             "faces": [[0, 1, 2], [0, 2, 3]],
         }
         for index in range(1000):
-            detailed_mesh["vertices"].append([float(index), 0, 0])
+            detailed_mesh["vertices"].append([float(index % 100), 0, 0])
         result = blender_tools.validate_scene({
             "name": "Detailed mesh",
             "objects": [detailed_mesh],
