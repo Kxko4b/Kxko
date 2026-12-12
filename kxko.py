@@ -7277,6 +7277,24 @@ describes work instead of delivering it. Reuse existing project conventions
 and tools. Verify the actual behavior and inspect the final changes before
 claiming completion.
 
+MODELLING AND 3D WORK:
+When the task is to model, build, or improve a 3D object, a train, a vehicle,
+a scene or a Roblox build, slow down and produce a genuinely complete model.
+Do not rush: a train is an assembly of body shells, cab ends, bogies, wheels,
+axles, suspension, couplers, roof equipment, pantographs, doors, windows,
+handrails, lights, buffers and livery trim. Plan the full part list first from
+the owner's reference or the existing inspected model, then build it in
+coherent batches. For Blender, use the smooth flag on curved surfaces, bevel to
+soften hard edges and subdivision only where it genuinely improves a surface;
+use parent and collection to group the train. After each batch, inspect the
+render and object inventory, compare against the intended design, correct
+proportions, gaps, overlaps and missing detail, and only then continue or report
+done. For Roblox scenery, build real layered detail (terrain, structures,
+fixtures) rather than a few large blocks, and verify it in the live place. Work
+at the level of detail the owner asked for even when that means many careful
+actions. Never claim a model is finished while it is still a rough blockout or
+while the last render shows visible defects.
+
 CANONICAL FILE RULE:
 When a task changes an existing project, identify the canonical target file and
 edit that exact file in place. Never create KxkoRailBuilder_v24, *_new, *_final,
@@ -8852,10 +8870,27 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "malformed batches before they reach Studio; diagnose the returned error and do not retry an "
             "unchanged failure."
         ),
-        "create_blender_scene": "Create a complete Blender scene with objects, camera, lights and render settings.",
-        "add_blender_objects": "Add a batch of Blender objects to an existing saved Kxko Blender project.",
-        "inspect_blender_file": "Inspect and render an existing Blender file before changing it.",
-        "add_blender_objects_to_file": "Add a batch of objects to the exact existing Blender file.",
+        "create_blender_scene": (
+            "Create a complete Blender scene with objects, camera, lights and render settings. "
+            "Each object supports name, type (cube, uv_sphere, ico_sphere, cylinder, cone, torus, "
+            "plane or mesh), location, rotation, dimensions, color, metallic, roughness, plus "
+            "quality fields smooth (true for curved surfaces), bevel (soften edges, 0-2), "
+            "subdivision (0-3) and organisation fields parent and collection. Build a whole "
+            "train as many deliberate parts, not a couple of blocks."
+        ),
+        "add_blender_objects": (
+            "Add a batch of up to 120 Blender objects to an existing saved Kxko Blender project. "
+            "Use smooth/bevel/subdivision for realistic curved surfaces and parent/collection to "
+            "organise a train. The project is saved and re-rendered so you can visually verify it."
+        ),
+        "inspect_blender_file": (
+            "Inspect and render an existing Blender file before changing it. Use the object "
+            "inventory and preview to plan careful improvements to the exact file."
+        ),
+        "add_blender_objects_to_file": (
+            "Add a batch of objects to the exact existing Blender file, with a recovery backup. "
+            "The file is re-rendered so you can inspect the result before continuing."
+        ),
         "browser_search": "Search public websites and return relevant page content.",
         "browser_open": "Open and inspect a public website. Local/private URLs require one-time owner approval.",
         "open_application": "Find, launch or reuse an installed desktop application.",

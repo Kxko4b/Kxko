@@ -90,10 +90,10 @@ def add_item(item):
     if parent_name:
         parent = bpy.data.objects.get(parent_name)
         if parent is not None and parent is not obj:
-            world_matrix = obj.matrix_world.copy()
+            # Keep the part where it was placed in world space while linking it
+            # to its parent.
             obj.parent = parent
             obj.matrix_parent_inverse = parent.matrix_world.inverted()
-            obj.matrix_world = world_matrix
 
 
 def main():

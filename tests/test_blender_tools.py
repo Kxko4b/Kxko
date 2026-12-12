@@ -52,6 +52,76 @@ class BlenderSceneValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             blender_tools.validate_scene(invalid)
 
+    def test_accepts_quality_and_organisation_fields(self):
+        detailed = {
+            "name": "Train",
+            "objects": [{
+                "name": "Nose",
+                "type": "mesh",
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "smooth": True,
+                "bevel": 0.05,
+                "subdivision": 2,
+                "parent": "Body",
+                "collection": "ICMm3",
+            }],
+        }
+        result = blender_tools.validate_scene(detailed)
+        obj = result["objects"][0]
+        self.assertTrue(obj["smooth"])
+        self.assertEqual(obj["bevel"], 0.05)
+        self.assertEqual(obj["subdivision"], 2)
+        self.assertEqual(obj["parent"], "Body")
+        self.assertEqual(obj["collection"], "ICMm3")
+
+    def test_quality_fields_are_optional_and_defaulted(self):
+        result = blender_tools.validate_scene(scene())
+        obj = result["objects"][0]
+        self.assertFalse(obj["smooth"])
+        self.assertEqual(obj["bevel"], 0)
+        self.assertEqual(obj["subdivision"], 0)
+        self.assertIsNone(obj["parent"])
+        self.assertIsNone(obj["collection"])
+
+    def test_rejects_invalid_quality_field_values(self):
+        cases = {
+            "smooth": "yes",
+            "bevel": -1,
+            "subdivision": 4,
+            "parent": "",
+            "collection": 5,
+        }
+        for field, value in cases.items():
+            invalid = scene()
+            invalid["objects"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                blender_tools.validate_scene(invalid)
+
+    def test_limits_support_a_complete_train(self):
+        objects = [
+            {"name": f"Part {i}", "type": "cube"}
+            for i in range(60)
+        ]
+        result = blender_tools.validate_scene({"name": "Full train", "objects": objects})
+        self.assertEqual(len(result["objects"]), 60)
+        self.assertGreaterEqual(blender_tools.MAX_OBJECTS, 100)
+        self.assertGreaterEqual(blender_tools.MAX_MESH_VERTICES, 2000)
+
+        detailed_mesh = {
+            "name": "Shell",
+            "type": "mesh",
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            "faces": [[0, 1, 2], [0, 2, 3]],
+        }
+        for index in range(1000):
+            detailed_mesh["vertices"].append([float(index), 0, 0])
+        result = blender_tools.validate_scene({
+            "name": "Detailed mesh",
+            "objects": [detailed_mesh],
+        })
+        self.assertEqual(result["objects"][0]["type"], "mesh")
+
 
 class BlenderExecutionTests(unittest.TestCase):
     def _fake_run(self, command, **kwargs):
