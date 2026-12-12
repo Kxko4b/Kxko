@@ -12,9 +12,9 @@ from PIL import ImageGrab
 VISION_MODEL = "qwen2.5vl:3b"
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 
-MAX_IMAGE_BYTES = 8_000_000
+MAX_IMAGE_BYTES = 100_000_000_000
 MAX_IMAGE_SIZE = (1280, 720)
-REQUEST_TIMEOUT = 180
+REQUEST_TIMEOUT = 30
 
 
 def validate_ollama_url(url):
