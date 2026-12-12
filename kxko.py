@@ -4921,6 +4921,16 @@ def enforce_persistent_blender_goal_action(action, decision, context):
             ),
         }
 
+    if kind == "blender_edit" and isinstance(action.get("operations"), list) and action["operations"]:
+        corrected = {"type": "blender_edit", "path": relative_path, "operations": action["operations"]}
+        try:
+            blender_edit_tools.validate_operations(corrected["operations"])
+            if action != corrected:
+                decision["summary"] = "Apply the validated modeling operations to the exact inspected Blender file."
+            return corrected
+        except (TypeError, ValueError):
+            pass
+
     if kind == "add_blender_objects_to_file" and isinstance(action.get("objects"), list) and action["objects"]:
         corrected = {
             "type": "add_blender_objects_to_file",
