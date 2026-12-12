@@ -55,6 +55,46 @@ def add_item(item):
         principled.inputs["Roughness"].default_value = item["roughness"]
     obj.data.materials.append(material)
 
+    # Quality controls: smooth curved surfaces, soften hard edges and add
+    # controlled surface detail instead of leaving blocky primitives.
+    if item.get("smooth"):
+        for polygon in obj.data.polygons:
+            polygon.use_smooth = True
+
+    bevel = float(item.get("bevel") or 0)
+    if bevel > 0:
+        modifier = obj.modifiers.new(name="Bevel", type="BEVEL")
+        modifier.width = bevel
+        modifier.segments = 2
+        modifier.limit_method = "ANGLE"
+
+    subdivision = int(item.get("subdivision") or 0)
+    if subdivision > 0:
+        modifier = obj.modifiers.new(name="Subdivision", type="SUBSURF")
+        modifier.levels = subdivision
+        modifier.render_levels = subdivision
+
+    # Optional organisation: place the part in a named collection and parent it
+    # to an existing part so a train can move as a unit.
+    collection_name = item.get("collection")
+    if collection_name:
+        collection = bpy.data.collections.get(collection_name)
+        if collection is None:
+            collection = bpy.data.collections.new(collection_name)
+            bpy.context.scene.collection.children.link(collection)
+        for owner in list(obj.users_collection):
+            owner.objects.unlink(obj)
+        collection.objects.link(obj)
+
+    parent_name = item.get("parent")
+    if parent_name:
+        parent = bpy.data.objects.get(parent_name)
+        if parent is not None and parent is not obj:
+            world_matrix = obj.matrix_world.copy()
+            obj.parent = parent
+            obj.matrix_parent_inverse = parent.matrix_world.inverted()
+            obj.matrix_world = world_matrix
+
 
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]

@@ -15,13 +15,24 @@ from pathlib import Path
 
 BLENDER_EXECUTABLE = Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
 RUNNER_FILENAME = "blender_scene_runner.py"
-MAX_SCENE_BYTES = 120_000
-MAX_OBJECTS = 40
+# A whole train is many separate parts (body shells, bogies, wheels, pantograph,
+# doors, windows, livery trim, ...). These limits are sized so one coherent
+# project can hold a complete train, while still bounding an untrusted payload.
+MAX_SCENE_BYTES = 1_000_000
+MAX_OBJECTS = 120
+MAX_MESH_VERTICES = 5_000
+MAX_MESH_FACES = 5_000
 MAX_LIGHTS = 8
 MAX_SCENE_SECONDS = 180
 
 OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh"}
 LIGHT_TYPES = {"POINT", "AREA", "SUN", "SPOT"}
+OBJECT_FIELDS = {
+    "name", "type", "location", "rotation", "dimensions", "color",
+    "metallic", "roughness", "vertices", "faces",
+    # Quality and organisation controls for deliberate modelling.
+    "smooth", "bevel", "subdivision", "parent", "collection",
+}
 
 
 def _number(value, label, low, high):
@@ -49,6 +60,20 @@ def _color(value, label):
     return result
 
 
+def _boolean(value, label):
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} must be true or false.")
+    return value
+
+
+def _optional_name(value, label):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 80:
+        raise ValueError(f"{label} must be a non-empty string up to 80 characters.")
+    return value.strip()
+
+
 def validate_scene(scene):
     if not isinstance(scene, dict):
         raise ValueError("scene must be a JSON object.")
@@ -63,7 +88,7 @@ def validate_scene(scene):
     clean_objects = []
     for i, obj in enumerate(objects):
         label = f"objects[{i}]"
-        if not isinstance(obj, dict) or set(obj) - {"name", "type", "location", "rotation", "dimensions", "color", "metallic", "roughness", "vertices", "faces"}:
+        if not isinstance(obj, dict) or set(obj) - OBJECT_FIELDS:
             raise ValueError(f"{label} has an invalid structure.")
         if not isinstance(obj.get("type"), str) or obj["type"] not in OBJECT_TYPES:
             raise ValueError(f"{label}.type is unsupported.")
@@ -79,15 +104,24 @@ def validate_scene(scene):
             "color": _color(obj.get("color", [0.65, 0.25, 0.08, 1]), label + ".color"),
             "metallic": _number(obj.get("metallic", 0), label + ".metallic", 0, 1),
             "roughness": _number(obj.get("roughness", 0.5), label + ".roughness", 0, 1),
+            "smooth": _boolean(obj.get("smooth", False), label + ".smooth"),
+            "bevel": _number(obj.get("bevel", 0), label + ".bevel", 0, 2),
+            "subdivision": int(_number(obj.get("subdivision", 0), label + ".subdivision", 0, 3)),
+            "parent": _optional_name(obj.get("parent"), label + ".parent"),
+            "collection": _optional_name(obj.get("collection"), label + ".collection"),
         }
 
         if obj["type"] == "mesh":
             vertices = obj.get("vertices")
             faces = obj.get("faces")
-            if not isinstance(vertices, list) or not 3 <= len(vertices) <= 500:
-                raise ValueError(label + ".vertices must contain 3 to 500 vertices.")
-            if not isinstance(faces, list) or not 1 <= len(faces) <= 500:
-                raise ValueError(label + ".faces must contain 1 to 500 faces.")
+            if not isinstance(vertices, list) or not 3 <= len(vertices) <= MAX_MESH_VERTICES:
+                raise ValueError(
+                    label + f".vertices must contain 3 to {MAX_MESH_VERTICES} vertices."
+                )
+            if not isinstance(faces, list) or not 1 <= len(faces) <= MAX_MESH_FACES:
+                raise ValueError(
+                    label + f".faces must contain 1 to {MAX_MESH_FACES} faces."
+                )
 
             clean_vertices = []
             for vi, vertex in enumerate(vertices):
