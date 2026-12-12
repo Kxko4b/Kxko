@@ -108,7 +108,6 @@
   async function loadPermissions() {
     const box = $('#kxko-permissions');
     try {
-      const ownerId = api().session()?.user_id;
       const modes = await api().call('/rest/v1/kxko_permission_mode?select=allow_forever,allow_until&limit=1');
       const unlimited = modes[0]?.allow_forever === true;
       const modeCard = `<article class="kxko-record"><strong>Approve all — ${unlimited ? 'UNLIMITED · ON' : 'OFF'}</strong><p>${unlimited ? 'Kxko automatically approves future requests covered by the existing automatic-approval policy. This stays on across restarts until you turn it off.' : 'Normal one-time approval is active. Enable unlimited approval to stop repeated prompts for actions covered by the existing automatic-approval policy.'}</p><button class="btn small ${unlimited ? 'danger' : 'primary'}" data-kxko-unlimited="${unlimited ? 'off' : 'on'}">${unlimited ? 'Turn unlimited approval off' : 'Enable unlimited approval'}</button></article>`;
