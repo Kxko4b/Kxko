@@ -4955,13 +4955,22 @@ def enforce_persistent_blender_goal_action(action, decision, context):
             "objects": generated_objects,
         }
 
-    if kind == "add_blender_objects_to_file" and isinstance(action.get("objects"), list):
-        corrected = {
-            "type": "add_blender_objects_to_file",
-            "path": relative_path,
-            "objects": action["objects"],
+    if kind == "add_blender_objects_to_file":
+        # The file is already inspected and no safe wheel geometry can be derived.
+        # Re-inspecting would loop forever, so record the blocker instead.
+        decision["summary"] = (
+            "The existing file is already inspected, but no safe wheel placement could be derived "
+            "and no valid new geometry was supplied. Record the blocker rather than looping."
+        )
+        return {
+            "type": "diary",
+            "content": (
+                "The existing Blender file is already inspected. It already contains wheel-like "
+                "geometry or its body bounds could not be resolved safely, so no duplicate wheels "
+                "were added. No geometry was changed. Identify the main car-body mesh and its "
+                "orientation before making a targeted update."
+            ),
         }
-        return corrected
 
     decision["summary"] = (
         "The inspection did not identify a safe long body mesh for automatic wheel placement. "
