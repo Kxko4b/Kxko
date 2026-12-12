@@ -18,13 +18,13 @@ ALLOWED_OPERATIONS = {
     "move_object", "rotate_object", "scale_object", "duplicate_object",
     "rename_object", "delete_object", "join_objects", "shade_smooth",
     "set_origin", "add_bevel_modifier", "add_subdivision_modifier", "apply_modifier",
-    "move_vertex", "merge_vertices", "create_face", "extrude_vertices",
+    "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
     "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
     "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
     "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
     "create_material", "assign_material", "set_material_properties",
     "add_node", "set_node_input", "connect_nodes", "remove_node",
-    "load_image_texture",
+    "load_image_texture", "smart_uv_project", "unwrap_uv", "pack_uv",
 }
 NODE_TYPES = {
     "ShaderNodeBsdfPrincipled", "ShaderNodeOutputMaterial", "ShaderNodeTexImage",
@@ -49,6 +49,11 @@ FIELDS = {
     "add_subdivision_modifier": {"object", "levels", "render_levels", "method"},
     "apply_modifier": {"object", "modifier"},
     "move_vertex": {"object", "index", "position"},
+    "move_vertices": {"object", "indices", "offset"}, "move_edge": {"object", "index", "offset"},
+    "move_face": {"object", "index", "offset"},
+    "move_vertices": {"object", "indices", "offset"},
+    "move_edge": {"object", "index", "offset"},
+    "move_face": {"object", "index", "offset"},
     "merge_vertices": {"object", "indices", "mode"},
     "create_face": {"object", "indices"},
     "extrude_vertices": {"object", "indices", "offset"},
@@ -72,6 +77,9 @@ FIELDS = {
     "connect_nodes": {"material", "from_node", "from_socket", "to_node", "to_socket"},
     "remove_node": {"material", "node"},
     "load_image_texture": {"material", "node", "url", "color_space"},
+    "smart_uv_project": {"object", "angle_limit", "island_margin"},
+    "unwrap_uv": {"object", "method", "margin"},
+    "pack_uv": {"object", "margin"},
 }
 REQUIRED = {
     "move_object": {"object", "location"}, "rotate_object": {"object", "rotation"},
@@ -92,10 +100,11 @@ REQUIRED = {
     "add_node": {"material", "node_type"}, "set_node_input": {"material", "node", "socket", "value"},
     "connect_nodes": {"material", "from_node", "from_socket", "to_node", "to_socket"},
     "remove_node": {"material", "node"}, "load_image_texture": {"material", "node", "url"},
+    "smart_uv_project": {"object"}, "unwrap_uv": {"object"}, "pack_uv": {"object"},
 }
 
 MESH_OPERATIONS = {
-    "move_vertex", "merge_vertices", "create_face", "extrude_vertices",
+    "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
     "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
     "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
     "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
@@ -162,17 +171,20 @@ def validate_operations(operations):
             item["scale"] = _vec(item.get("scale"), f"operations[{n}].scale", positive=True)
         if op == "duplicate_object":
             item["offset"] = _vec(item.get("offset", [0, 0, 0]), f"operations[{n}].offset")
-        if op in {"move_vertex"}:
+        if op in {"move_vertex", "move_edge", "move_face"}:
             if isinstance(item.get("index"), bool) or not isinstance(item.get("index"), int) or item["index"] < 0:
                 raise ValueError("move_vertex requires a non-negative vertex index.")
-            item["position"] = _vec(item.get("position"), "vertex position")
-        if op in {"merge_vertices", "create_face", "extrude_vertices", "extrude_edges",
+            if op == "move_vertex":
+                item["position"] = _vec(item.get("position"), "vertex position")
+            else:
+                item["offset"] = _vec(item.get("offset"), "topology offset")
+        if op in {"move_vertices", "merge_vertices", "create_face", "extrude_vertices", "extrude_edges",
                   "extrude_faces", "inset_faces", "bevel_edges", "bevel_vertices",
                   "subdivide_edges", "dissolve_vertices", "delete_vertices", "delete_edges",
                   "delete_faces", "triangulate_faces", "recalculate_normals"}:
             item["indices"] = _indices(item.get("indices"), f"operations[{n}].indices",
                                        minimum=3 if op == "create_face" else 1)
-        if op in {"extrude_vertices", "extrude_edges", "extrude_faces"}:
+        if op in {"move_vertices", "extrude_vertices", "extrude_edges", "extrude_faces"}:
             item["offset"] = _vec(item.get("offset", [0, 0, 1]), "extrusion offset")
         if op == "inset_faces":
             item["thickness"] = _number(item.get("thickness", 0.1), "inset thickness", 0, 100)
