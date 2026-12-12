@@ -18,11 +18,11 @@ RUNNER_FILENAME = "blender_scene_runner.py"
 # A whole train is many separate parts (body shells, bogies, wheels, pantograph,
 # doors, windows, livery trim, ...). These limits are sized so one coherent
 # project can hold a complete train, while still bounding an untrusted payload.
-MAX_SCENE_BYTES = 4_000_000
-MAX_OBJECTS = 120
-MAX_MESH_VERTICES = 5_000
-MAX_MESH_FACES = 5_000
-MAX_LIGHTS = 8
+MAX_SCENE_BYTES = 100_000_000
+MAX_OBJECTS = 500
+MAX_MESH_VERTICES = 100_000_000
+MAX_MESH_FACES = 100_000_000
+MAX_LIGHTS = 50
 MAX_SCENE_SECONDS = 180
 
 OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh"}
