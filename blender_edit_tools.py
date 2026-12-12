@@ -73,6 +73,27 @@ FIELDS = {
     "remove_node": {"material", "node"},
     "load_image_texture": {"material", "node", "url", "color_space"},
 }
+REQUIRED = {
+    "move_object": {"object", "location"}, "rotate_object": {"object", "rotation"},
+    "scale_object": {"object", "scale"}, "duplicate_object": {"object", "new_name"},
+    "rename_object": {"object", "new_name"}, "delete_object": {"object"},
+    "join_objects": {"objects"}, "shade_smooth": {"object"}, "set_origin": {"object"},
+    "add_bevel_modifier": {"object", "width"}, "add_subdivision_modifier": {"object"},
+    "apply_modifier": {"object", "modifier"}, "move_vertex": {"object", "index", "position"},
+    "merge_vertices": {"object", "indices"}, "create_face": {"object", "indices"},
+    "extrude_vertices": {"object", "indices"}, "extrude_edges": {"object", "indices"},
+    "extrude_faces": {"object", "indices"}, "inset_faces": {"object", "indices"},
+    "bevel_edges": {"object", "indices", "width"}, "bevel_vertices": {"object", "indices", "width"},
+    "subdivide_edges": {"object", "indices"}, "dissolve_vertices": {"object", "indices"},
+    "delete_vertices": {"object", "indices"}, "delete_edges": {"object", "indices"},
+    "delete_faces": {"object", "indices"}, "triangulate_faces": {"object", "indices"},
+    "recalculate_normals": {"object", "indices"}, "create_material": {"name"},
+    "assign_material": {"object", "material"}, "set_material_properties": {"material"},
+    "add_node": {"material", "node_type"}, "set_node_input": {"material", "node", "socket", "value"},
+    "connect_nodes": {"material", "from_node", "from_socket", "to_node", "to_socket"},
+    "remove_node": {"material", "node"}, "load_image_texture": {"material", "node", "url"},
+}
+
 MESH_OPERATIONS = {
     "move_vertex", "merge_vertices", "create_face", "extrude_vertices",
     "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
@@ -117,6 +138,9 @@ def validate_operations(operations):
         op = raw["op"]
         if set(raw) - (FIELDS[op] | {"op"}):
             raise ValueError(f"operations[{n}] contains unsupported fields.")
+        missing = REQUIRED.get(op, set()) - set(raw)
+        if missing:
+            raise ValueError(f"operations[{n}] is missing required fields: {\", \".join(sorted(missing))}.")
         item = dict(raw)
         if op not in {"create_material"} and op not in {"set_material_properties"}:
             if op not in {"create_material"} and op not in {"set_material_properties"}:
@@ -204,6 +228,10 @@ def validate_operations(operations):
             raise ValueError("assign_material requires object and material.")
         if op == "add_node" and item.get("node_type") not in NODE_TYPES:
             raise ValueError("Node type is not in the supported Blender node allow-list.")
+        if op == "add_node" and "location" in item:
+            loc = item["location"]
+            if not isinstance(loc, list) or len(loc) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or abs(float(v)) > 100000 for v in loc):
+                raise ValueError("Node location must contain two finite numbers.")
         if op == "set_node_input":
             if "value" not in item or not isinstance(item.get("value"), (str, int, float, bool, list)):
                 raise ValueError("Node input value must be a JSON scalar or array.")
