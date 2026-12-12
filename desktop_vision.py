@@ -103,6 +103,41 @@ def get_foreground_application():
         kernel32.CloseHandle(handle)
 
 
+def _image_is_nearly_blank(image):
+    """Return True when a capture has no usable visual information.
+
+    Hardware-accelerated windows (terminals, browsers, Blender, Roblox) often
+    return an all-black bitmap through the window-only capture path. Feeding
+    that to the vision model produces a confident but useless "the screen is
+    black" answer, so it must be detected and replaced with a real fallback.
+    """
+    try:
+        gray = image.convert("L")
+        gray.thumbnail((64, 36))
+        values = list(gray.getdata())
+    except Exception:
+        return True
+    if not values:
+        return True
+    spread = max(values) - min(values)
+    mean = sum(values) / len(values)
+    # A uniform (or almost uniform) capture is a failed capture, not content.
+    return spread < 8 and (mean < 12 or mean > 243)
+
+
+def _window_rectangle(hwnd_value):
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(int(hwnd_value)), ctypes.byref(rect)):
+            return None
+        if rect.right <= rect.left or rect.bottom <= rect.top:
+            return None
+        return (rect.left, rect.top, rect.right, rect.bottom)
+    except Exception:
+        return None
+
+
 def capture_screen(window_handle=None):
     if os.name != "nt":
         raise RuntimeError("Application-window screenshots are only available on Windows.")
@@ -119,8 +154,42 @@ def capture_screen(window_handle=None):
     hwnd_value = getattr(hwnd, "value", hwnd)
     if not hwnd_value:
         raise RuntimeError("No target application window is available.")
-    # Capture only the selected application window, never the entire desktop.
-    image = ImageGrab.grab(window=int(hwnd_value))
+
+    # Capture only the selected application window first, never the entire
+    # desktop. If that path yields a blank bitmap (common for accelerated
+    # windows), widen to the window's screen rectangle and finally the desktop.
+    image = None
+    try:
+        candidate = ImageGrab.grab(window=int(hwnd_value))
+        if not _image_is_nearly_blank(candidate):
+            image = candidate
+    except Exception:
+        image = None
+
+    if image is None:
+        rectangle = _window_rectangle(hwnd_value)
+        if rectangle is not None:
+            try:
+                candidate = ImageGrab.grab(bbox=rectangle, all_screens=True)
+                if not _image_is_nearly_blank(candidate):
+                    image = candidate
+            except Exception:
+                image = None
+
+    if image is None:
+        try:
+            candidate = ImageGrab.grab(all_screens=True)
+            if not _image_is_nearly_blank(candidate):
+                image = candidate
+        except Exception:
+            image = None
+
+    if image is None:
+        raise RuntimeError(
+            "Screenshot capture returned a blank or locked image. The screen may be "
+            "locked, the window minimised, or the application blocks capture."
+        )
+
     image.thumbnail(MAX_IMAGE_SIZE)
 
     buffer = io.BytesIO()
