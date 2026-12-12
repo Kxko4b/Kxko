@@ -140,12 +140,9 @@ def validate_operations(operations):
             raise ValueError(f"operations[{n}] contains unsupported fields.")
         missing = REQUIRED.get(op, set()) - set(raw)
         if missing:
-            raise ValueError(f"operations[{n}] is missing required fields: {\", \".join(sorted(missing))}.")
+            missing_text = ", ".join(sorted(missing))
+            raise ValueError(f"operations[{n}] is missing required fields: {missing_text}.")
         item = dict(raw)
-        if op not in {"create_material"} and op not in {"set_material_properties"}:
-            if op not in {"create_material"} and op not in {"set_material_properties"}:
-                if op not in {"create_material"} and op not in {"set_material_properties"}:
-                    pass
         for key in ("object", "material", "name", "new_name", "modifier", "node",
                     "node_name", "label", "from_node", "to_node", "from_socket",
                     "to_socket", "socket", "url", "color_space"):
