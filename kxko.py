@@ -9459,6 +9459,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "failure_counts": dict(snapshot.get("failure_counts") or {}),
             "recent_call_signatures": list(snapshot.get("recent_call_signatures") or []),
             "in_flight_calls": _v2_redact_value(list(snapshot.get("in_flight_calls") or [])),
+            "task_memory": [str(item)[:360] for item in (snapshot.get("task_memory") or [])][-40:],
             "status": snapshot.get("status"),
             "reason": snapshot.get("reason"),
             "updated_at": snapshot.get("updated_at"),
@@ -10447,6 +10448,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         resume_failure_counts=resume_failure_counts,
         resume_recent_call_signatures=resume_recent_call_signatures,
         resume_in_flight_calls=resume_in_flight_calls,
+        resume_task_memory=(
+            saved_session.get("task_memory")
+            if isinstance(saved_session, dict) and isinstance(saved_session.get("task_memory"), list)
+            else None
+        ),
     )
     runtime_journal.set_status(
         runtime_task_id,

@@ -943,6 +943,7 @@ class ContinuousToolAgent:
                 for signature, mutating in self._recent_call_signatures
             ],
             "in_flight_calls": [dict(item) for item in self._in_flight_calls.values()],
+            "task_memory": list(self._task_memory),
             "updated_at": time.time(),
         }
         if self._cycle_workspace is not None:
@@ -1915,6 +1916,7 @@ class ContinuousToolAgent:
         resume_failure_counts: Mapping[str, int] | None = None,
         resume_recent_call_signatures: Iterable[Mapping[str, Any]] | None = None,
         resume_in_flight_calls: Iterable[Mapping[str, Any]] | None = None,
+        resume_task_memory: Iterable[str] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
         repo_root = Path(__file__).resolve().parents[1]
@@ -1967,6 +1969,12 @@ class ContinuousToolAgent:
         }
         self._restore_recent_call_signatures(messages)
         self._restore_read_only_observation_streak(messages)
+        self._task_memory = [
+            " ".join(str(item).split()).strip()[:360]
+            for item in (resume_task_memory or [])
+            if str(item or "").strip()
+        ][-self._TASK_MEMORY_LIMIT:]
+        messages = self._sync_task_memory_prompt(messages)
         restored_signatures = [
             (str(item.get("signature")), bool(item.get("mutating")))
             for item in (resume_recent_call_signatures or [])
@@ -2087,6 +2095,7 @@ class ContinuousToolAgent:
                 return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
 
             try:
+                messages = self._sync_task_memory_prompt(messages)
                 messages = self._compact_messages(messages)
                 response = self._transport_with_owner_poll(messages, tools, model)
                 assistant, returned_model, finish_reason = self._extract_message(response)
