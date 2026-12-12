@@ -162,6 +162,11 @@ class ContinuousToolAgent:
         self._in_flight_calls: dict[str, dict[str, Any]] = {}
         self._failure_lock = __import__("threading").Lock()
         self._total_tool_calls = 0
+        # Durable, bounded working memory. It records what this task has already
+        # inspected, built, or had blocked so the model does not rediscover the
+        # same facts after context compaction or in a later cycle.
+        self._task_memory: list[str] = []
+        self._base_system_prompt = ""
 
     @staticmethod
     def _task_requests_concrete_work(task: str) -> bool:
