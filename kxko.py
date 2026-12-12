@@ -29,6 +29,7 @@ import traceback
 from contextlib import closing, contextmanager
 from browser_tools import browser_action
 import blender_tools
+import blender_edit_tools
 import vision_tools
 import desktop_vision
 from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT, launch_tracked_shortcut, TRACKED_PROCESS_IDS
@@ -4920,6 +4921,16 @@ def enforce_persistent_blender_goal_action(action, decision, context):
             ),
         }
 
+    if kind == "blender_edit" and isinstance(action.get("operations"), list) and action["operations"]:
+        corrected = {"type": "blender_edit", "path": relative_path, "operations": action["operations"]}
+        try:
+            blender_edit_tools.validate_operations(corrected["operations"])
+            if action != corrected:
+                decision["summary"] = "Apply the validated modeling operations to the exact inspected Blender file."
+            return corrected
+        except (TypeError, ValueError):
+            pass
+
     if kind == "add_blender_objects_to_file" and isinstance(action.get("objects"), list) and action["objects"]:
         corrected = {
             "type": "add_blender_objects_to_file",
@@ -5870,6 +5881,9 @@ def validate_action(action):
     if kind == "create_blender_scene":
         blender_tools.validate_scene(action["scene"])
 
+    if kind == "blender_edit":
+        blender_edit_tools.validate_operations(action["operations"])
+
     if kind == "list_blender_projects":
         return
 
@@ -6039,6 +6053,24 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 print("ROBLOX VISUAL QA: analysed with", visual.get("provider", "unknown"), "/", visual.get("model", "unknown"))
             else:
                 print("ROBLOX VISUAL QA unavailable:", visual.get("reason", "unknown"))
+        return json.dumps(result, ensure_ascii=False)
+
+    if kind == "blender_edit":
+        remaining = budget.check_time() if budget is not None else blender_edit_tools.MAX_SECONDS
+        print("BLENDER: Applying structured topology, transform and material operations...")
+        result = blender_edit_tools.edit_file(
+            action["path"], action["operations"], WORKSPACE,
+            timeout_seconds=min(blender_edit_tools.MAX_SECONDS, remaining),
+        )
+        if result.get("preview_file"):
+            result["visual_inspection"] = vision_tools.inspect_render(
+                result["preview_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            )
+            result["artifact_upload"] = upload_kxko_artifact(
+                result["preview_file"],
+                title="Blender modeling competition progress",
+                description="Preview after Kxko topology, transform or material edits.",
+            )
         return json.dumps(result, ensure_ascii=False)
 
     if kind == "inspect_blender_file":
@@ -7213,6 +7245,7 @@ For Roblox work requested by the current owner, use the live Roblox Studio integ
 - add_blender_objects: {"type":"add_blender_objects","project_id":"scene_0123456789ab","objects":[{"name":"Part","type":"cube","location":[0,0,0],"dimensions":[1,1,1],"color":[0.8,0.2,0.08,1]}]}
 - inspect_blender_file: {"type":"inspect_blender_file","path":"existing-model.blend"} (inspect a .blend file inside the workspace and render a preview)
 - add_blender_objects_to_file: {"type":"add_blender_objects_to_file","path":"existing-model.blend","objects":[{"name":"Part","type":"cube","location":[0,0,0],"dimensions":[1,1,1],"color":[0.8,0.2,0.08,1]}]} (safely back up, append geometry to, and save an existing workspace .blend file)
+- blender_edit: {"type":"blender_edit","path":"existing-model.blend","operations":[{"op":"move_object","object":"Body","location":[0,0,1]},{"op":"add_bevel_modifier","object":"Body","width":0.04,"segments":4}]}. Use one or more operations from: move_object, rotate_object, scale_object, duplicate_object, rename_object, delete_object, join_objects, move_vertex, move_vertices, move_edge, move_face, merge_vertices, create_face, extrude_vertices, extrude_edges, extrude_faces, inset_faces, bevel_edges, bevel_vertices, subdivide_edges, dissolve_vertices, delete_vertices, delete_edges, delete_faces, triangulate_faces, recalculate_normals, smart_uv_project, unwrap_uv, pack_uv, shade_smooth, set_origin, add_bevel_modifier, add_subdivision_modifier, apply_modifier, create_material, assign_material, set_material_properties, add_node, set_node_input, connect_nodes, remove_node, load_image_texture. Node IDs and socket names must come from the inspected material node tree; mesh indices must come from the latest mesh inventory.
 For an owner request to continue an existing .blend file, inspect that exact file first, use its object inventory and visual inspection to plan improvements, then add meaningful geometry to the same file. Do not create a replacement scene.
 Blender objects accept quality fields smooth (true), bevel (0-2), subdivision (0-3) and organisation fields parent and collection in addition to the example fields. A whole train is many parts; build and verify it in coherent batches instead of a rough blockout.
 - browser_search: {"type":"browser_search","query":"..."}
@@ -8900,6 +8933,17 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "add_blender_objects_to_file": (
             "Add a batch of objects to the exact existing Blender file, with a recovery backup. "
             "The file is re-rendered so you can inspect the result before continuing."
+        ),
+        "blender_edit": (
+            "Edit an existing .blend file using up to 100 structured, validated operations in one batch. "
+            "Available operations: move/rotate/scale/duplicate/rename/delete/join objects; move single or grouped "
+            "vertices, edges and faces; merge vertices; extrude vertices/edges/faces; create faces; inset faces; "
+            "bevel edges or vertices; subdivide edges; dissolve/delete vertices, edges or faces; triangulate "
+            "and recalculate normals; smart-project, unwrap and pack UVs; shade smooth; set origins; "
+            "add/apply bevel and subdivision modifiers; create/assign/edit materials; "
+            "add, configure, connect and remove allow-listed shader nodes; download HTTPS image textures "
+            "into the workspace and load them into Image Texture nodes. Use exact existing object, "
+            "material, node and topology indices from the latest inspection. A recovery backup is kept."
         ),
         "browser_search": "Search public websites and return relevant page content.",
         "browser_open": "Open and inspect a public website. Local/private URLs require one-time owner approval.",
