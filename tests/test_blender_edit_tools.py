@@ -113,10 +113,10 @@ class BlenderEditValidationTests(unittest.TestCase):
             blender_edit_tools.validate_operations([
                 {"op": "move_vertices", "object": "Body", "offset": [0, 0, 1]},
             ])
-        with self.assertRaises(ValueError):
-            blender_edit_tools.validate_operations([
-                {"op": "move_vertices", "object": "Body", "near": [0, 0, 0], "offset": [0, 0, 1]},
-            ])
+        defaulted = blender_edit_tools.validate_operations([
+            {"op": "move_vertices", "object": "Body", "near": [0, 0, 0], "offset": [0, 0, 1]},
+        ])
+        self.assertEqual(defaulted[0]["radius"], 0.5)
         with self.assertRaises(ValueError):
             blender_edit_tools.validate_operations([
                 {"op": "move_vertices", "object": "Body", "indices": [0], "positions": [[0, 0, 0], [1, 1, 1]]},
