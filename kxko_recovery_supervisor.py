@@ -319,13 +319,13 @@ def summarize_tool_transcript(evidence: Any) -> str:
             + (("\nRepeated calls: " + "; ".join(repeated[:8])) if repeated else ""))
 
 
-def _compact_local_prompt(prompt: str, limit: int = 20000) -> str:
-    """Keep the instructions and the incident while trimming middle log bulk."""
+def _compact_local_prompt(prompt: str, limit: int) -> str:
+    """Keep the role instructions and the incident; trim bulky log tails."""
     if len(prompt) <= limit:
         return prompt
-    head = limit // 3
-    tail = limit - head - 80
-    return prompt[:head] + "\n\n[... log context trimmed for the local model ...]\n\n" + prompt[-tail:]
+    head = int(limit * 0.7)
+    tail = limit - head - 60
+    return prompt[:head] + "\n\n[... trimmed for the local model ...]\n\n" + prompt[-tail:]
 
 
 def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
@@ -333,9 +333,11 @@ def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
 
     The generated diagnosis/patch still passes the same deterministic validation
     and isolated tests, so this only restores availability; it does not widen
-    what the supervisor is allowed to change.
+    what the supervisor is allowed to change. Small CPU-only models are slow on
+    long prompts, so the prompt and output are tightly bounded here.
     """
-    prompt = _compact_local_prompt(prompt)
+    is_patch = purpose == "repair patch"
+    prompt = _compact_local_prompt(prompt, 7000 if is_patch else 5000)
     payload = {
         "model": LOCAL_REPAIR_MODEL,
         "stream": False,
@@ -344,7 +346,7 @@ def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
         "options": {
             "temperature": 0.1,
             "num_ctx": 8192,
-            "num_predict": 1200 if purpose != "repair patch" else 2200,
+            "num_predict": 700 if is_patch else 260,
         },
     }
     request = urllib.request.Request(
