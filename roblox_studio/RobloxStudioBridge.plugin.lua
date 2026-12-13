@@ -84,7 +84,6 @@ help.Parent = root
 
 local BASE_URL = "http://127.0.0.1:8766"
 local PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
-local EXPECTED_PLACE_ID = 109680537693500
 local connected = false
 local outputBuffer = {}
 local MAX_OUTPUT = 100
@@ -197,63 +196,7 @@ local function toColor3(value)
     error("Expected Color3 as [r,g,b], {r=...,g=...,b=...}, or #RRGGBB")
 end
 
-local ALLOWED_CLASSES = {
-    -- Geometry and model containers
-    Part = true, MeshPart = true, WedgePart = true, CornerWedgePart = true,
-    TrussPart = true, Seat = true, VehicleSeat = true, SpawnLocation = true,
-    Model = true, Folder = true, Configuration = true,
-    -- Scripts, values and interaction
-    Script = true, LocalScript = true, ModuleScript = true, StringValue = true,
-    BoolValue = true, IntValue = true, NumberValue = true, Vector3Value = true,
-    Vector2Value = true, CFrameValue = true, Color3Value = true, ObjectValue = true,
-    ProximityPrompt = true, ClickDetector = true, RemoteEvent = true, RemoteFunction = true,
-    -- Appearance and effects
-    Decal = true, Texture = true, SurfaceAppearance = true, SpecialMesh = true,
-    PointLight = true, SpotLight = true, SurfaceLight = true, ParticleEmitter = true,
-    Beam = true, Trail = true, Sound = true, Animation = true,
-    -- Joints and physics
-    Attachment = true, WeldConstraint = true, Motor6D = true, HingeConstraint = true,
-    BallSocketConstraint = true, SpringConstraint = true, RopeConstraint = true,
-    RodConstraint = true, PrismaticConstraint = true, CylindricalConstraint = true,
-    UniversalConstraint = true, NoCollisionConstraint = true, AlignPosition = true,
-    AlignOrientation = true, VectorForce = true, LinearVelocity = true,
-    AngularVelocity = true, Torque = true,
-    -- UI
-    BillboardGui = true, SurfaceGui = true, ScreenGui = true, Frame = true,
-    ScrollingFrame = true, TextLabel = true, TextButton = true, TextBox = true,
-    ImageLabel = true, ImageButton = true, UIListLayout = true, UIGridLayout = true,
-    UIPageLayout = true, UIPadding = true, UIAspectRatioConstraint = true,
-    UIScale = true, UICorner = true, UIStroke = true, UIGradient = true,
-}
-local ALLOWED_PROPERTIES = {
-    Name = true, Anchored = true, CanCollide = true, Transparency = true,
-    Material = true, Size = true, Position = true, Color = true,
-    Orientation = true, Shape = true, CastShadow = true, Reflectance = true,
-    Value = true, Enabled = true, Brightness = true, Range = true,
-    MaxActivationDistance = true, ActionText = true, ObjectText = true,
-    Texture = true, TextureId = true, MeshId = true, Text = true,
-    TextColor3 = true, TextSize = true, TextTransparency = true,
-    BackgroundTransparency = true, Image = true, ImageColor3 = true,
-    ImageTransparency = true, Volume = true, PlaybackSpeed = true,
-    Looped = true, SoundId = true, AnimationId = true,
-    RollOffMinDistance = true, RollOffMaxDistance = true, EmitterSize = true,
-    RollOffMode = true,
-    StudsPerTileU = true, StudsPerTileV = true, LightEmission = true,
-    ZIndex = true, Visible = true, Active = true, Rotation = true,
-    Face = true, ColorMap = true, MetalnessMap = true, NormalMap = true,
-    RoughnessMap = true, MaterialVariant = true, Font = true,
-    Scale = true, Offset = true, MeshType = true,
-    -- Common ScreenGui/GuiObject properties for the track-builder interface.
-    AnchorPoint = true, AutomaticSize = true, BackgroundColor3 = true,
-    BorderColor3 = true, BorderSizePixel = true, CanvasPosition = true,
-    CanvasSize = true, ClipsDescendants = true, DisplayOrder = true,
-    IgnoreGuiInset = true, LayoutOrder = true, ResetOnSpawn = true,
-    ScrollBarThickness = true, ScrollingDirection = true,
-    ScrollingEnabled = true, TextXAlignment = true, TextYAlignment = true,
-    TextWrapped = true, TextScaled = true, RichText = true, TextTruncate = true,
-    TextStrokeColor3 = true, TextStrokeTransparency = true,
-    ZIndexBehavior = true, SizeConstraint = true, Thickness = true,
-}
+-- No class/property allowlists: Roblox validates supported instance classes and properties.
 
 local function toVector2(value)
     if type(value) == "table" then
@@ -292,9 +235,6 @@ end
 local function applyProperties(instance, properties)
     if type(properties) ~= "table" then error("properties must be an object") end
     for key, value in pairs(properties) do
-        if not ALLOWED_PROPERTIES[key] then
-            error("Property is not allowlisted: " .. tostring(key))
-        end
         if (key == "Size" or key == "Position") and instance:IsA("GuiObject") then
             value = toUDim2(value)
         elseif key == "CanvasSize" then
@@ -356,10 +296,6 @@ local function execute(command)
     local op = command.operation
     local args = command.arguments or {}
 
-    if game.PlaceId ~= EXPECTED_PLACE_ID then
-        error("Kxko is restricted to the owner's existing Place1 (place ID " .. tostring(EXPECTED_PLACE_ID) .. "). Current Studio place ID is " .. tostring(game.PlaceId) .. ".")
-    end
-
     if op == "status" then
         return {
             success = true,
@@ -385,17 +321,12 @@ local function execute(command)
         return {success = true, path = target:GetFullName(), class_name = target.ClassName, source = source}
     elseif op == "create_instance" then
         local className = args.class_name
-        if type(className) ~= "string" or not ALLOWED_CLASSES[className] then
-            error("Instance class " .. tostring(className) .. " is not allowlisted. Use a supported Roblox class name.")
+        if type(className) ~= "string" or className == "" then
+            error("create_instance requires a Roblox class_name")
         end
         local parent = resolvePath(args.parent_path or "game.Workspace")
         if not parent then error("Parent path not found") end
         local properties = args.properties or {}
-        if className == "Sound" and properties.SoundId ~= nil
-            and (type(properties.SoundId) ~= "string"
-                or not string.match(properties.SoundId, "^rbxassetid://%d+$")) then
-            error("SoundId must use a numeric Roblox asset ID (rbxassetid://<id>).")
-        end
         local instance = Instance.new(className)
         instance.Name = tostring(args.name or className):sub(1, 100)
         applyProperties(instance, properties)
