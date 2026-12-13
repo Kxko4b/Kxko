@@ -1130,7 +1130,7 @@ def process_incidents() -> None:
             break
 
 
-SUPERVISOR_CYCLE_TIMEOUT_SECONDS = 900
+SUPERVISOR_CYCLE_TIMEOUT_SECONDS = 1800
 
 
 def run_supervisor_cycle_with_watchdog() -> None:
