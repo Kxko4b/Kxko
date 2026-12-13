@@ -64,9 +64,10 @@ FIELDS = {
     "set_origin": {"object", "mode"},
     "add_bevel_modifier": {"object", "width", "segments", "limit_method", "angle"},
     "add_subdivision_modifier": {"object", "levels", "render_levels", "method"},
+    "add_modifier": {"object", "type", "settings", "name", "apply"},
     "apply_modifier": {"object", "modifier"},
     "move_vertex": {"object", "index", "position"},
-    "move_vertices": {"object", "indices", "offset"},
+    "move_vertices": {"object", "indices", "positions", "offset", "near", "radius"},
     "move_edge": {"object", "index", "offset"},
     "move_face": {"object", "index", "offset"},
     "merge_vertices": {"object", "indices", "mode"},
@@ -76,17 +77,17 @@ FIELDS = {
     "extrude_faces": {"object", "indices", "offset"},
     "inset_faces": {"object", "indices", "thickness", "depth"},
     "bevel_edges": {"object", "indices", "width", "segments", "profile"},
-    "bevel_vertices": {"object", "indices", "width", "segments", "profile"},
+    "bevel_vertices": {"object", "indices", "near", "radius", "width", "segments", "profile"},
     "subdivide_edges": {"object", "indices", "cuts", "smoothness"},
-    "dissolve_vertices": {"object", "indices"},
-    "delete_vertices": {"object", "indices"},
+    "dissolve_vertices": {"object", "indices", "near", "radius"},
+    "delete_vertices": {"object", "indices", "near", "radius"},
     "delete_edges": {"object", "indices"},
     "delete_faces": {"object", "indices"},
     "triangulate_faces": {"object", "indices"},
     "recalculate_normals": {"object", "indices"},
-    "create_material": {"name", "color", "metallic", "roughness"},
+    "create_material": {"name", "color", "metallic", "roughness", "emission_color", "emission_strength"},
     "assign_material": {"object", "material"},
-    "set_material_properties": {"material", "color", "metallic", "roughness", "alpha"},
+    "set_material_properties": {"material", "color", "metallic", "roughness", "alpha", "emission_color", "emission_strength"},
     "add_node": {"material", "node_type", "node_name", "label", "location"},
     "set_node_input": {"material", "node", "socket", "value"},
     "connect_nodes": {"material", "from_node", "from_socket", "to_node", "to_socket"},
@@ -102,14 +103,15 @@ REQUIRED = {
     "rename_object": {"object", "new_name"}, "delete_object": {"object"},
     "join_objects": {"objects"}, "shade_smooth": {"object"}, "set_origin": {"object"},
     "add_bevel_modifier": {"object", "width"}, "add_subdivision_modifier": {"object"},
+    "add_modifier": {"object", "type"},
     "apply_modifier": {"object", "modifier"}, "move_vertex": {"object", "index", "position"},
-    "move_vertices": {"object", "indices", "offset"}, "move_edge": {"object", "index", "offset"},
+    "move_vertices": {"object"}, "move_edge": {"object", "index", "offset"},
     "move_face": {"object", "index", "offset"}, "merge_vertices": {"object", "indices"}, "create_face": {"object", "indices"},
     "extrude_vertices": {"object", "indices"}, "extrude_edges": {"object", "indices"},
     "extrude_faces": {"object", "indices"}, "inset_faces": {"object", "indices"},
-    "bevel_edges": {"object", "indices", "width"}, "bevel_vertices": {"object", "indices", "width"},
-    "subdivide_edges": {"object", "indices"}, "dissolve_vertices": {"object", "indices"},
-    "delete_vertices": {"object", "indices"}, "delete_edges": {"object", "indices"},
+    "bevel_edges": {"object", "indices", "width"}, "bevel_vertices": {"object", "width"},
+    "subdivide_edges": {"object", "indices"}, "dissolve_vertices": {"object"},
+    "delete_vertices": {"object"}, "delete_edges": {"object", "indices"},
     "delete_faces": {"object", "indices"}, "triangulate_faces": {"object", "indices"},
     "recalculate_normals": {"object", "indices"}, "create_material": {"name"},
     "assign_material": {"object", "material"}, "set_material_properties": {"material"},
@@ -170,7 +172,7 @@ def validate_operations(operations):
         item = dict(raw)
         for key in ("object", "material", "name", "new_name", "modifier", "node",
                     "node_name", "label", "from_node", "to_node", "from_socket",
-                    "to_socket", "socket", "url", "color_space"):
+                    "to_socket", "socket", "url", "color_space", "type"):
             if key in item and (not isinstance(item[key], str) or not item[key].strip() or len(item[key]) > 500):
                 raise ValueError(f"operations[{n}].{key} must be non-empty text up to 500 characters.")
         if op in MESH_OPERATIONS or op in {
@@ -198,9 +200,33 @@ def validate_operations(operations):
                   "extrude_faces", "inset_faces", "bevel_edges", "bevel_vertices",
                   "subdivide_edges", "dissolve_vertices", "delete_vertices", "delete_edges",
                   "delete_faces", "triangulate_faces", "recalculate_normals"}:
-            item["indices"] = _indices(item.get("indices"), f"operations[{n}].indices",
-                                       minimum=3 if op == "create_face" else 1)
-        if op in {"move_vertices", "extrude_vertices", "extrude_edges", "extrude_faces"}:
+            selectable = op in {"move_vertices", "bevel_vertices", "dissolve_vertices", "delete_vertices"}
+            if selectable and "indices" not in item and "near" in item:
+                item["near"] = _vec(item["near"], f"operations[{n}].near")
+                item["radius"] = _number(
+                    item.get("radius", 0.5), f"operations[{n}].radius", 0.0001, 1000
+                )
+            elif selectable and "indices" not in item:
+                raise ValueError(
+                    f"operations[{n}] requires indices or a near+radius vertex selection."
+                )
+            else:
+                item["indices"] = _indices(item.get("indices"), f"operations[{n}].indices",
+                                           minimum=3 if op == "create_face" else 1)
+            if op == "move_vertices" and "positions" in item:
+                if "indices" not in item:
+                    raise ValueError("move_vertices positions require matching indices.")
+                positions = item["positions"]
+                if not isinstance(positions, list) or len(positions) != len(item["indices"]):
+                    raise ValueError("move_vertices positions must match the indices length.")
+                item["positions"] = [
+                    _vec(value, f"operations[{n}].positions[{i}]")
+                    for i, value in enumerate(positions)
+                ]
+        if op == "move_vertices":
+            if "positions" not in item:
+                item["offset"] = _vec(item.get("offset", [0, 0, 1]), "extrusion offset")
+        if op in {"extrude_vertices", "extrude_edges", "extrude_faces"}:
             item["offset"] = _vec(item.get("offset", [0, 0, 1]), "extrusion offset")
         if op == "inset_faces":
             item["thickness"] = _number(item.get("thickness", 0.1), "inset thickness", 0, 100)
@@ -236,12 +262,44 @@ def validate_operations(operations):
             item["render_levels"] = _integer(item.get("render_levels", item["levels"]), "render levels", 1, 6)
             if item.get("method", "CATMULL_CLARK") not in {"CATMULL_CLARK", "SIMPLE", "LINEAR"}:
                 raise ValueError("Unsupported subdivision method.")
+        if op == "add_modifier":
+            if item.get("type") not in MODIFIER_TYPES:
+                raise ValueError("Unsupported modifier type.")
+            settings = item.get("settings", {})
+            if not isinstance(settings, dict) or len(settings) > 40:
+                raise ValueError("add_modifier settings must be an object with at most 40 keys.")
+            unsupported = set(settings) - MODIFIER_SETTINGS
+            if unsupported:
+                raise ValueError("Unsupported modifier settings: " + ", ".join(sorted(unsupported)))
+            for key, value in settings.items():
+                if isinstance(value, bool):
+                    continue
+                if isinstance(value, (int, float)):
+                    if not math.isfinite(float(value)):
+                        raise ValueError(f"Modifier setting {key} must be finite.")
+                    continue
+                if isinstance(value, str):
+                    if len(value) > 200:
+                        raise ValueError(f"Modifier setting {key} is too long.")
+                    continue
+                if isinstance(value, list) and len(value) == 3 and all(
+                    isinstance(part, (int, float)) and not isinstance(part, bool)
+                    and math.isfinite(float(part)) for part in value
+                ):
+                    continue
+                raise ValueError(f"Modifier setting {key} must be a scalar, boolean or 3-number vector.")
+            item["settings"] = settings
+            item["apply"] = _booleanish(item.get("apply", False), "apply modifier")
         if op == "create_material":
             if "name" not in item:
                 raise ValueError("create_material requires a name.")
             item["color"] = _color(item.get("color", [0.8, 0.8, 0.8, 1]), "material color")
             item["metallic"] = _number(item.get("metallic", 0), "metallic", 0, 1)
             item["roughness"] = _number(item.get("roughness", 0.5), "roughness", 0, 1)
+            if "emission_color" in item:
+                item["emission_color"] = _color(item["emission_color"], "emission color")
+            if "emission_strength" in item:
+                item["emission_strength"] = _number(item["emission_strength"], "emission strength", 0, 1000)
         if op == "set_material_properties":
             if "material" not in item:
                 raise ValueError("set_material_properties requires a material name.")
@@ -249,6 +307,10 @@ def validate_operations(operations):
             if "metallic" in item: item["metallic"] = _number(item["metallic"], "metallic", 0, 1)
             if "roughness" in item: item["roughness"] = _number(item["roughness"], "roughness", 0, 1)
             if "alpha" in item: item["alpha"] = _number(item["alpha"], "alpha", 0, 1)
+            if "emission_color" in item:
+                item["emission_color"] = _color(item["emission_color"], "emission color")
+            if "emission_strength" in item:
+                item["emission_strength"] = _number(item["emission_strength"], "emission strength", 0, 1000)
         if op == "assign_material" and not all(item.get(k) for k in ("object", "material")):
             raise ValueError("assign_material requires object and material.")
         if op == "add_node" and item.get("node_type") not in NODE_TYPES:
