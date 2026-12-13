@@ -319,6 +319,15 @@ def summarize_tool_transcript(evidence: Any) -> str:
             + (("\nRepeated calls: " + "; ".join(repeated[:8])) if repeated else ""))
 
 
+def _compact_local_prompt(prompt: str, limit: int = 20000) -> str:
+    """Keep the instructions and the incident while trimming middle log bulk."""
+    if len(prompt) <= limit:
+        return prompt
+    head = limit // 3
+    tail = limit - head - 80
+    return prompt[:head] + "\n\n[... log context trimmed for the local model ...]\n\n" + prompt[-tail:]
+
+
 def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
     """Use the local Ollama model when every hosted recovery provider is exhausted.
 
@@ -326,14 +335,16 @@ def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
     and isolated tests, so this only restores availability; it does not widen
     what the supervisor is allowed to change.
     """
+    prompt = _compact_local_prompt(prompt)
     payload = {
         "model": LOCAL_REPAIR_MODEL,
         "stream": False,
+        "keep_alive": "30m",
         "messages": [{"role": "user", "content": prompt}],
         "options": {
             "temperature": 0.1,
-            "num_ctx": 16384,
-            "num_predict": 3000,
+            "num_ctx": 8192,
+            "num_predict": 1200 if purpose != "repair patch" else 2200,
         },
     }
     request = urllib.request.Request(
@@ -342,7 +353,7 @@ def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=300) as response:
+    with urllib.request.urlopen(request, timeout=420) as response:
         result = json.loads(response.read().decode("utf-8", errors="replace"))
     content = result.get("message", {}).get("content")
     if not isinstance(content, str) or not content.strip():
