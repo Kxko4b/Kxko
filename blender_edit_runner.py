@@ -41,7 +41,10 @@ def mesh_edit(item, operation):
     try:
         if op == "move_vertex":
             vertex = bm.verts[item["index"]]
-            vertex.co = Vector(item["position"])
+            if "offset" in item:
+                vertex.co += Vector(item["offset"])
+            else:
+                vertex.co = Vector(item["position"])
         elif op == "move_vertices":
             verts = selected_verts(bm, item)
             if not verts:
@@ -112,6 +115,15 @@ def mesh_edit(item, operation):
                 bm, edges=edges, cuts=item["cuts"], smooth=item.get("smoothness", 0),
                 use_grid_fill=True,
             )
+        elif op == "smooth_vertices":
+            verts = selected_verts(bm, item)
+            if not verts:
+                raise ValueError("No vertices matched the selection.")
+            for _ in range(item["iterations"]):
+                bmesh.ops.smooth_vert(
+                    bm, verts=verts, factor=item["factor"], use_axis_x=True,
+                    use_axis_y=True, use_axis_z=True,
+                )
         elif op == "dissolve_vertices":
             verts = selected_verts(bm, item)
             if not verts:
@@ -177,7 +189,7 @@ def run(item):
     if op in {
         "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face", "extrude_vertices",
         "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
-        "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
+        "bevel_vertices", "subdivide_edges", "smooth_vertices", "dissolve_vertices", "delete_vertices",
         "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
     }:
         mesh_edit(item, op)
@@ -267,6 +279,19 @@ def run(item):
         target.select_set(True)
         bpy.context.view_layer.objects.active = target
         bpy.ops.object.modifier_apply(modifier=modifier.name)
+    elif op == "apply_transform":
+        target = obj(item["object"])
+        bpy.ops.object.select_all(action="DESELECT")
+        target.select_set(True)
+        bpy.context.view_layer.objects.active = target
+        bpy.ops.object.transform_apply(
+            location=item.get("location", True),
+            rotation=item.get("rotation", True),
+            scale=item.get("scale", True),
+        )
+    elif op == "set_object_dimensions":
+        target = obj(item["object"])
+        target.dimensions = item["dimensions"]
     elif op == "create_material":
         if bpy.data.materials.get(item["name"]):
             raise ValueError("Material already exists: " + item["name"])
@@ -289,6 +314,23 @@ def run(item):
             target.data.materials.append(material)
         else:
             raise ValueError("Target object cannot hold materials.")
+    elif op == "set_material_faces":
+        target = obj(item["object"])
+        material = material_named(item["material"])
+        if not target.data or not hasattr(target.data, "materials"):
+            raise ValueError("Target object cannot hold materials.")
+        material_index = None
+        for index, existing in enumerate(target.data.materials):
+            if existing is not None and existing.name == material.name:
+                material_index = index
+                break
+        if material_index is None:
+            target.data.materials.append(material)
+            material_index = len(target.data.materials) - 1
+        for face_index in item["faces"]:
+            if face_index >= len(target.data.polygons):
+                raise ValueError("Face index out of range: " + str(face_index))
+            target.data.polygons[face_index].material_index = material_index
     elif op == "set_material_properties":
         material = material_named(item["material"])
         bsdf = material.node_tree.nodes.get("Principled BSDF")
