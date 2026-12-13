@@ -458,7 +458,10 @@ class RobloxStudioBridgeTests(unittest.TestCase):
                     pending["result"] = {"success": True, "class_name": class_name}
                     pending["event"].set()
                 with patch.object(self.bridge.commands, "put", side_effect=complete):
-                    result = self.bridge.execute("create_instance", {"class_name": class_name})
+                    arguments = {"class_name": class_name}
+                    if class_name in {"Script", "ModuleScript"}:
+                        arguments["source"] = "return true"
+                    result = self.bridge.execute("create_instance", arguments)
                 self.assertTrue(result["success"])
 
     def test_instance_class_rejection_names_the_actual_class(self):
