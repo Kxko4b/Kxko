@@ -370,3 +370,46 @@ class RecoverySupervisorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_diagnosis_falls_back_to_local_model_when_hosted_providers_fail(self):
+        item = {"task_id": "task-local", "reason": "repeated_identical_tool_failure", "evidence": "{}"}
+        local_text = json.dumps({
+            "root_cause": "repeated inspection",
+            "confidence": "medium",
+            "confidence_score": 50,
+            "safe_repair_plan": ["switch strategy"],
+            "verification_plan": ["rerun"],
+            "requires_owner_approval": False,
+            "code_change_required": False,
+            "do_not_resume_until": "plan used",
+        })
+        with (
+            patch.object(supervisor, "load_agent_secret", return_value="test-secret"),
+            patch.object(supervisor.urllib.request, "urlopen", side_effect=OSError("providers down")),
+            patch.object(
+                supervisor, "_ask_local_ollama",
+                return_value={"text": local_text, "provider": "ollama-local",
+                              "model": "qwen2.5-coder:3b", "cycle_id": "local-1"},
+            ) as local,
+        ):
+            result = supervisor.ask_nvidia(item, "recent log")
+        local.assert_called_once()
+        self.assertEqual(result["provider"], "ollama-local")
+        self.assertEqual(result["analysis"]["root_cause"], "repeated inspection")
+
+    def test_patch_request_falls_back_to_local_model_when_hosted_providers_fail(self):
+        item = {"task_id": "task-local-patch", "reason": "repeated_identical_tool_failure"}
+        with (
+            patch.object(supervisor, "load_agent_secret", return_value="test-secret"),
+            patch.object(supervisor, "relevant_source_context", return_value="source"),
+            patch.object(supervisor.urllib.request, "urlopen", side_effect=OSError("providers down")),
+            patch.object(
+                supervisor, "_ask_local_ollama",
+                return_value={"text": json.dumps({"unified_diff": ""}), "provider": "ollama-local",
+                              "model": "qwen2.5-coder:3b", "cycle_id": "local-2"},
+            ) as local,
+        ):
+            result = supervisor.ask_nvidia_patch(item, {"analysis": {}}, "log")
+        local.assert_called_once()
+        self.assertEqual(result["provider"], "ollama-local")
+        self.assertIn("unified_diff", result["text"])

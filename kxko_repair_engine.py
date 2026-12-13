@@ -581,6 +581,18 @@ def apply_nvidia_repair(
         _run(["git", "diff", "--check"], repo, 30)
         verification = _validate_and_test(repo, paths)
         _run(["git", "diff", "--check"], repo, 30)
+        if dry_run:
+            # Validation and isolated tests passed, but the caller asked not to
+            # write to main. This is the same gate the real push goes through.
+            return {
+                "status": "verified_dry_run",
+                "branch": "main",
+                "pushed_to_main": False,
+                "changed_files": paths,
+                "verification": verification,
+                "force_pushed": False,
+                "deployed": False,
+            }
         _run(["git", "add", "--", *paths], repo, 30)
         _run(["git", "commit", "-m", f"Apply NVIDIA-verified repair for {safe_task}"], repo, 60)
         _run(["git", "push", "origin", "HEAD:main"], repo, 180)
