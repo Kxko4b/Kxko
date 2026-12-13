@@ -460,6 +460,7 @@ def relevant_source_context(item: dict[str, Any], limit: int = 18000) -> str:
     candidates = [
         ROOT / "kxko.py",
         ROOT / "roblox_studio_bridge.py",
+        ROOT / "lua_check.py",
         ROOT / "roblox_visual_loop.py",
         ROOT / "kxko_runtime" / "agent.py",
         ROOT / "kxko_runtime" / "agent_gateway.py",

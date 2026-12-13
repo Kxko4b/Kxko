@@ -22,7 +22,7 @@ MAX_CHANGED_FILES = 12
 ALLOWED_SUFFIXES = {".py", ".ts", ".js", ".md", ".sql"}
 ALLOWED_ROOT_FILES = {
     "kxko.py", "sync_service.py", "kxko_recovery_supervisor.py",
-    "roblox_studio_bridge.py", "roblox_visual_loop.py", "kxko_repair_engine.py",
+    "roblox_studio_bridge.py", "roblox_visual_loop.py", "kxko_repair_engine.py", "lua_check.py",
     "application_manager.py", "blender_file_inspector.py",
     "blender_scene_runner.py", "blender_tools.py", "browser_tools.py",
     "blender_edit_tools.py", "blender_edit_runner.py",
