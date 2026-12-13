@@ -1,7 +1,91 @@
-"""Read-only inspection and render preview for an existing Blender file."""
+"""Read-only inspection and render preview for an existing Blender file.
+
+The report deliberately includes bounded mesh topology and material node data so
+Kxko can request precise edits (move a named vertex, bevel specific edges, wire a
+texture node) instead of guessing indices. Everything is capped to keep the JSON
+small enough for a model context.
+"""
 import json
 import sys
+
 import bpy
+
+MAX_OBJECTS = 150
+MAX_MESH_OBJECTS = 80
+MAX_VERTICES_PER_MESH = 400
+MAX_FACES_PER_MESH = 250
+MAX_EDGES_PER_MESH = 250
+MAX_MATERIALS = 30
+MAX_NODES_PER_MATERIAL = 40
+MAX_LINKS_PER_MATERIAL = 80
+
+
+def _rounded(values):
+    return [round(float(value), 4) for value in values]
+
+
+def _mesh_inventory(mesh):
+    vertices = list(mesh.vertices)
+    polygons = list(mesh.polygons)
+    edges = list(mesh.edges)
+    report = {
+        "vertex_count": len(vertices),
+        "edge_count": len(edges),
+        "face_count": len(polygons),
+        "vertices": [
+            [vertex.index, *_rounded(vertex.co)] for vertex in vertices[:MAX_VERTICES_PER_MESH]
+        ],
+        "faces": [
+            [polygon.index, *list(polygon.vertices)] for polygon in polygons[:MAX_FACES_PER_MESH]
+        ],
+        "edges": [
+            [edge.index, edge.vertices[0], edge.vertices[1]] for edge in edges[:MAX_EDGES_PER_MESH]
+        ],
+        "vertices_truncated": len(vertices) > MAX_VERTICES_PER_MESH,
+        "faces_truncated": len(polygons) > MAX_FACES_PER_MESH,
+        "edges_truncated": len(edges) > MAX_EDGES_PER_MESH,
+    }
+    if vertices:
+        xs = [float(vertex.co[0]) for vertex in vertices]
+        ys = [float(vertex.co[1]) for vertex in vertices]
+        zs = [float(vertex.co[2]) for vertex in vertices]
+        report["bounds_min"] = [round(min(xs), 4), round(min(ys), 4), round(min(zs), 4)]
+        report["bounds_max"] = [round(max(xs), 4), round(max(ys), 4), round(max(zs), 4)]
+    return report
+
+
+def _material_inventory(material, seen):
+    if material is None or material.name in seen or len(seen) >= MAX_MATERIALS:
+        return None
+    seen.add(material.name)
+    report = {
+        "name": material.name[:100],
+        "use_nodes": bool(material.use_nodes),
+        "diffuse_color": _rounded(material.diffuse_color),
+        "nodes": [],
+        "links": [],
+    }
+    if material.use_nodes and material.node_tree is not None:
+        for node in list(material.node_tree.nodes)[:MAX_NODES_PER_MATERIAL]:
+            report["nodes"].append({
+                "name": node.name[:100],
+                "type": node.bl_idname,
+                "label": (node.label or "")[:100],
+                "inputs": [
+                    socket.name[:80] for socket in list(getattr(node, "inputs", []))[:20]
+                ],
+                "outputs": [
+                    socket.name[:80] for socket in list(getattr(node, "outputs", []))[:20]
+                ],
+            })
+        for link in list(material.node_tree.links)[:MAX_LINKS_PER_MATERIAL]:
+            report["links"].append({
+                "from_node": link.from_node.name[:100],
+                "from_socket": link.from_socket.name[:80],
+                "to_node": link.to_node.name[:100],
+                "to_socket": link.to_socket.name[:80],
+            })
+    return report
 
 
 def main():
@@ -12,21 +96,37 @@ def main():
     scene = bpy.context.scene
 
     objects = []
-    for obj in list(scene.objects)[:150]:
+    materials = []
+    seen_materials = set()
+    mesh_objects = 0
+    for obj in list(scene.objects)[:MAX_OBJECTS]:
         item = {
             "name": obj.name[:120],
             "type": obj.type,
-            "location": [round(float(v), 4) for v in obj.location],
-            "dimensions": [round(float(v), 4) for v in obj.dimensions],
+            "location": _rounded(obj.location),
+            "dimensions": _rounded(obj.dimensions),
             "rotation_degrees": [round(float(v) * 57.295779513, 2) for v in obj.rotation_euler],
         }
+        if getattr(obj, "parent", None) is not None:
+            item["parent"] = obj.parent.name[:120]
         if obj.type == "MESH":
-            item["vertices"] = len(obj.data.vertices)
-            item["polygons"] = len(obj.data.polygons)
+            if mesh_objects < MAX_MESH_OBJECTS:
+                item["mesh"] = _mesh_inventory(obj.data)
+                mesh_objects += 1
+            else:
+                item["mesh"] = {
+                    "vertex_count": len(obj.data.vertices),
+                    "edge_count": len(obj.data.edges),
+                    "face_count": len(obj.data.polygons),
+                    "detail_omitted": True,
+                }
         if obj.data and hasattr(obj.data, "materials"):
-            item["materials"] = [
-                material.name[:100] for material in obj.data.materials if material
-            ][:12]
+            names = [material.name[:100] for material in obj.data.materials if material]
+            item["materials"] = names[:12]
+            for material in obj.data.materials:
+                inventory = _material_inventory(material, seen_materials)
+                if inventory is not None:
+                    materials.append(inventory)
         objects.append(item)
 
     output = {
@@ -34,6 +134,13 @@ def main():
         "object_count": len(scene.objects),
         "objects": objects,
         "objects_truncated": len(scene.objects) > len(objects),
+        "materials": materials,
+        "materials_truncated": len(seen_materials) >= MAX_MATERIALS,
+        "inspection_notes": (
+            "Mesh vertices are [index,x,y,z], faces are [index,vertex...], edges are "
+            "[index,vertexA,vertexB]. Use these exact indices in blender_edit operations. "
+            "If a list is truncated, use a near+radius vertex selection instead of indices."
+        ),
         "camera": scene.camera.name if scene.camera else None,
         "render_file": None,
         "render_error": None,

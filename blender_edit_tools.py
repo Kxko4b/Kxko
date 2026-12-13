@@ -17,7 +17,8 @@ VECTOR_LIMIT = 10000
 ALLOWED_OPERATIONS = {
     "move_object", "rotate_object", "scale_object", "duplicate_object",
     "rename_object", "delete_object", "join_objects", "shade_smooth",
-    "set_origin", "add_bevel_modifier", "add_subdivision_modifier", "apply_modifier",
+    "set_origin", "add_bevel_modifier", "add_subdivision_modifier", "add_modifier",
+    "apply_modifier",
     "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
     "extrude_vertices", "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
     "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
@@ -25,6 +26,22 @@ ALLOWED_OPERATIONS = {
     "create_material", "assign_material", "set_material_properties",
     "add_node", "set_node_input", "connect_nodes", "remove_node",
     "load_image_texture", "smart_uv_project", "unwrap_uv", "pack_uv",
+}
+MODIFIER_TYPES = {
+    "BEVEL", "SUBSURF", "MIRROR", "ARRAY", "SOLIDIFY", "BOOLEAN",
+    "WIREFRAME", "DECIMATE", "DISPLACE", "SIMPLE_DEFORM", "TRIANGULATE",
+    "EDGE_SPLIT", "REMESH", "SCREW", "CURVE", "LATTICE",
+}
+MODIFIER_SETTINGS = {
+    "width", "segments", "levels", "render_levels", "thickness", "offset",
+    "count", "factor", "merge_threshold", "angle_limit", "limit_method",
+    "profile", "subdivisions", "operation", "target_object", "use_self",
+    "solid_mode", "deformation_method", "strength", "mid_level", "iterations",
+    "ratio", "scale", "use_even_offset", "use_rim", "use_rim_only",
+    "use_merge_vertices", "relative_offset_displace", "constant_offset_displace",
+    "fit_type", "curve_type", "screw_offset", "axis", "steps", "render_steps",
+    "invert_vertex_group", "vertex_group", "use_apply_on_spline", "show_viewport",
+    "use_axis_x", "use_axis_y", "use_axis_z", "use_clip", "use_mirror_merge",
 }
 NODE_TYPES = {
     "ShaderNodeBsdfPrincipled", "ShaderNodeOutputMaterial", "ShaderNodeTexImage",
