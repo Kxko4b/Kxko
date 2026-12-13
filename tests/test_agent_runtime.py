@@ -184,6 +184,35 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertTrue(second["duplicate_suppressed"])
         self.assertIn("successful result", second["note"])
 
+    def test_duplicate_call_guard_is_recovery_signal_not_tool_failure(self):
+        calls = []
+        escalations = []
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
+            tools=[tool("inspect_blender_file")],
+            execute_tool=lambda name, args: calls.append((name, args)) or {
+                "success": True, "scene": "Scene", "object_count": 189,
+            },
+            escalate_problem=lambda problem: escalations.append(problem),
+        )
+        call = {
+            "id": "inspect",
+            "name": "inspect_blender_file",
+            "arguments": {"path": "Koploper.ICMm3.REAL.blend"},
+        }
+
+        agent._execute_one(call)
+        agent._execute_one({**call, "id": "inspect-again"})
+        _, blocked = agent._execute_one({**call, "id": "inspect-third"})
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(blocked.get("error_type"), "repeated_tool_call_no_progress")
+        self.assertEqual(agent._failure_counts, {})
+        self.assertEqual(escalations, [])
+        guidance = agent._tool_result_guidance("inspect_blender_file", blocked)
+        self.assertIn("underlying Blender", guidance)
+        self.assertIn("earlier successful inspection result", guidance)
+
     def test_default_session_has_no_arbitrary_call_turn_or_wall_clock_ceiling(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {"message": {"role": "assistant", "content": "Done."}},
