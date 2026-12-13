@@ -355,6 +355,12 @@ def _integer(value, label, low, high):
     return value
 
 
+def _booleanish(value, label):
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} must be true or false.")
+    return value
+
+
 def _color(value, label):
     if not isinstance(value, list) or len(value) not in (3, 4):
         raise ValueError(f"{label} must have 3 or 4 components.")

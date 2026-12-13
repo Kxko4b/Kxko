@@ -16,6 +16,15 @@ def obj(name):
     return value
 
 
+def selected_verts(bm, item):
+    """Resolve vertices from explicit indices or a spatial near+radius selection."""
+    if item.get("indices") is not None:
+        return [bm.verts[index] for index in item["indices"]]
+    near = Vector(item["near"])
+    radius = float(item["radius"])
+    return [vertex for vertex in bm.verts if (vertex.co - near).length <= radius]
+
+
 def mesh_edit(item, operation):
     target = obj(item["object"])
     if target.type != "MESH":
@@ -34,8 +43,16 @@ def mesh_edit(item, operation):
             vertex = bm.verts[item["index"]]
             vertex.co = Vector(item["position"])
         elif op == "move_vertices":
-            verts = [bm.verts[i] for i in item["indices"]]
-            bmesh.ops.translate(bm, verts=verts, vec=Vector(item["offset"]))
+            verts = selected_verts(bm, item)
+            if not verts:
+                raise ValueError("No vertices matched the selection.")
+            if item.get("positions"):
+                if len(item["positions"]) != len(verts):
+                    raise ValueError("positions must match the selected vertex count.")
+                for vertex, position in zip(verts, item["positions"]):
+                    vertex.co = Vector(position)
+            else:
+                bmesh.ops.translate(bm, verts=verts, vec=Vector(item["offset"]))
         elif op == "move_edge":
             edge = bm.edges[item["index"]]
             bmesh.ops.translate(bm, verts=list(edge.verts), vec=Vector(item["offset"]))
@@ -82,7 +99,9 @@ def mesh_edit(item, operation):
                 profile=item.get("profile", 0.5), affect="EDGES", clamp_overlap=True,
             )
         elif op == "bevel_vertices":
-            verts = [bm.verts[i] for i in item["indices"]]
+            verts = selected_verts(bm, item)
+            if not verts:
+                raise ValueError("No vertices matched the selection.")
             bmesh.ops.bevel(
                 bm, geom=verts, offset=item["width"], segments=item["segments"],
                 profile=item.get("profile", 0.5), affect="VERTICES", clamp_overlap=True,
@@ -94,10 +113,14 @@ def mesh_edit(item, operation):
                 use_grid_fill=True,
             )
         elif op == "dissolve_vertices":
-            verts = [bm.verts[i] for i in item["indices"]]
+            verts = selected_verts(bm, item)
+            if not verts:
+                raise ValueError("No vertices matched the selection.")
             bmesh.ops.dissolve_verts(bm, verts=verts, use_face_split=False, use_boundary_tear=False)
         elif op == "delete_vertices":
-            geom = [bm.verts[i] for i in item["indices"]]
+            geom = selected_verts(bm, item)
+            if not geom:
+                raise ValueError("No vertices matched the selection.")
             bmesh.ops.delete(bm, geom=geom, context="VERTS")
         elif op == "delete_edges":
             geom = [bm.edges[i] for i in item["indices"]]
@@ -214,6 +237,27 @@ def run(item):
         mod.subdivision_type = item.get("method", "CATMULL_CLARK")
         mod.levels = item.get("levels", 2)
         mod.render_levels = item.get("render_levels", mod.levels)
+    elif op == "add_modifier":
+        target = obj(item["object"])
+        kind = item["type"]
+        modifier = target.modifiers.new(item.get("name") or ("Kxko " + kind.title()), kind)
+        for key, value in (item.get("settings") or {}).items():
+            if key == "target_object":
+                other = bpy.data.objects.get(value)
+                if other is None:
+                    raise ValueError("Modifier target object not found: " + value)
+                setattr(modifier, "object", other)
+                continue
+            if not hasattr(modifier, key):
+                continue
+            if key == "axis" and isinstance(value, str):
+                value = {"X": 0, "Y": 1, "Z": 2}.get(value.upper(), value)
+            setattr(modifier, key, tuple(value) if isinstance(value, list) else value)
+        if item.get("apply"):
+            bpy.ops.object.select_all(action="DESELECT")
+            target.select_set(True)
+            bpy.context.view_layer.objects.active = target
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
     elif op == "apply_modifier":
         target = obj(item["object"])
         modifier = target.modifiers.get(item["modifier"])
@@ -234,6 +278,10 @@ def run(item):
             bsdf.inputs["Base Color"].default_value = item["color"]
             bsdf.inputs["Metallic"].default_value = item["metallic"]
             bsdf.inputs["Roughness"].default_value = item["roughness"]
+            if "emission_color" in item and "Emission Color" in bsdf.inputs:
+                bsdf.inputs["Emission Color"].default_value = item["emission_color"]
+            if "emission_strength" in item and "Emission Strength" in bsdf.inputs:
+                bsdf.inputs["Emission Strength"].default_value = item["emission_strength"]
     elif op == "assign_material":
         target = obj(item["object"])
         material = material_named(item["material"])
