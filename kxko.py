@@ -112,7 +112,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "provider_order": ["ollama"],
         "timeout_seconds": 45,
-        "local_timeout_seconds": 60,
+        "local_timeout_seconds": 180,
         "openai_model": "gpt-6.2-sol",
         "anthropic_model": "claude-sonnet-4-6",
         "openrouter_assist_model": "openrouter/free",
@@ -195,11 +195,10 @@ def load_config(path=None):
         raise ValueError("ai_fallback must be a JSON object.")
     fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
     config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
-    # Local decision calls must be bounded; the gateway is the primary provider
-    # and a local timeout should not stall an autonomous cycle for minutes.
-    # Migrate the previous built-in 120/240-second defaults to 60 seconds.
-    if ai_fallback.get("local_timeout_seconds") in (120, 240):
-        config["ai_fallback"]["local_timeout_seconds"] = 60
+    # Local Ollama requests get a three-minute default. Migrate the previous
+    # built-in 60/120/240-second values so existing installations receive it too.
+    if ai_fallback.get("local_timeout_seconds") in (60, 120, 240):
+        config["ai_fallback"]["local_timeout_seconds"] = 180
     # Migrate the previous built-in provider orders to the new secured OpenRouter
     # proxy. Explicitly customised orders remain untouched.
     if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
@@ -3471,6 +3470,48 @@ class AIProvider:
                 message += ": " + detail[:24000]
             raise RuntimeError(message) from error
 
+    def _request_ollama_json_with_deadline(self, url, payload, headers, timeout, model):
+        """Bound a local inference by wall-clock time, not just socket inactivity."""
+        completed = threading.Event()
+        outcome = []
+
+        def perform_request():
+            try:
+                outcome.append((True, self._request_json(url, payload, headers, timeout)))
+            except BaseException as error:
+                outcome.append((False, error))
+            finally:
+                completed.set()
+
+        started = time.monotonic()
+        worker = threading.Thread(
+            target=perform_request,
+            name="kxko-ollama-request",
+            daemon=True,
+        )
+        worker.start()
+        if not completed.wait(timeout=max(1, float(timeout))):
+            elapsed = time.monotonic() - started
+            print(
+                "OLLAMA REQUEST TIMEOUT:",
+                "provider=ollama",
+                "model=" + str(model),
+                "elapsed_seconds=" + str(round(elapsed, 2)),
+                "timeout_seconds=" + str(timeout),
+                "request_abandoned=True",
+            )
+            # The worker is daemonized and cannot hold up Kxko's fallback path.
+            # urllib also has the same socket timeout, so a stalled connection
+            # is released when its underlying read/connect operation times out.
+            raise TimeoutError(
+                "Ollama inference exceeded its " + str(timeout) + "-second wall-clock deadline."
+            )
+
+        succeeded, value = outcome[0]
+        if not succeeded:
+            raise value
+        return value
+
     def _unload_competing_ollama_models(self, selected_model):
         """Keep only the model needed for this inference resident in Ollama."""
         endpoint = self.endpoint.rstrip("/")
@@ -3588,9 +3629,9 @@ class AIProvider:
                     "context_window=8192",
                 )
             try:
-                result = self._request_json(
+                result = self._request_ollama_json_with_deadline(
                     self.endpoint + "/api/chat", payload,
-                    {"Content-Type": "application/json"}, timeout
+                    {"Content-Type": "application/json"}, timeout, selected_model
                 )
                 response_content = result["message"]["content"]
                 return self._validate_result(json.loads(response_content), required_fields)
