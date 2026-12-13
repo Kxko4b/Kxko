@@ -6432,6 +6432,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 + ". Use edit_file to update this existing workspace file; "
                   "write_file is only for creating new files."
             )
+        if path.suffix.casefold() == ".lua":
+            lua_problem = lua_check_error(content, label=str(action["path"]))
+            if lua_problem:
+                raise ValueError(lua_problem)
         with path.open("x", encoding="utf-8") as file:
             file.write(content)
         return "Successfully wrote " + str(action["path"])
@@ -6474,6 +6478,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         content = action["content"]
         if len(content.encode("utf-8")) > MAX_FILE_SIZE:
             raise ValueError("Updated file exceeds the editing size limit.")
+        if path.suffix.casefold() == ".lua":
+            lua_problem = lua_check_error(content, label=str(action["path"]))
+            if lua_problem:
+                raise ValueError(lua_problem)
         current_content = path.read_text(encoding="utf-8")
         if current_content == content:
             return {
@@ -6771,6 +6779,10 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                     "improvement to the existing file based on the latest owner request."
                 ),
             }
+        if path.suffix.casefold() == ".lua":
+            lua_problem = lua_check_error(updated, label=str(action["path"]))
+            if lua_problem:
+                return {"success": False, "status": "blocked", "error": lua_problem}
         backup = _verified_source_backup(path)
         _atomic_write_text(path, updated)
         return {
