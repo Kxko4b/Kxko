@@ -549,6 +549,16 @@ class ContinuousToolAgent:
         elif isinstance(result, str):
             detail = result[:1200]
 
+        if isinstance(result, Mapping) and result.get("error_type") == "repeated_tool_call_no_progress":
+            return (
+                "This request was blocked by the duplicate-call guard; the underlying Blender "
+                "or inspection tool did NOT fail and no new inspection was performed. Do not "
+                "retry this exact call or vary cosmetic arguments. Reuse the earlier successful "
+                "inspection result already present in the conversation, identify what it proves, "
+                "and continue with a different useful action. If the earlier result is insufficient, "
+                "choose a genuinely different supported inspection target or report the precise "
+                "missing evidence."
+            )
         if (
             isinstance(result, Mapping)
             and result.get("error_type") in {
@@ -1410,16 +1420,23 @@ class ContinuousToolAgent:
                     "error_type": "tool_exception",
                 }
 
+        guard_blocked = (
+            isinstance(result, Mapping)
+            and result.get("error_type") == "repeated_tool_call_no_progress"
+        )
         try:
             failed = bool(self.is_tool_failure(result))
         except Exception:
             failed = self._is_failure(result)
+        # A duplicate-call guard is an intentional control-flow block, not a
+        # failure of Blender or the underlying inspection capability. Keep it
+        # visible as blocked activity, but do not feed it into failure learning.
         try:
-            record_tool_activity(name, arguments, result, failed=failed)
+            record_tool_activity(name, arguments, result, failed=failed and not guard_blocked)
         except Exception:
             # Activity is best-effort and must never interfere with tool execution.
             pass
-        if not failed:
+        if not failed and not guard_blocked:
             if mutating_action:
                 # A successful state change makes earlier observations stale, but
                 # repeated identical mutations must still be detected as a loop.
@@ -1454,8 +1471,8 @@ class ContinuousToolAgent:
                 # A successful edit makes the next Explorer/read observation fresh.
                 self._observation_signatures.clear()
                 self._observation_results.clear()
-        self._record_task_memory(name, arguments, operation, result, failed)
-        if failed:
+        self._record_task_memory(name, arguments, operation, result, failed or guard_blocked)
+        if failed and not guard_blocked:
             signature_arguments = call["arguments"]
             if (
                 call["name"] == "roblox_studio"
