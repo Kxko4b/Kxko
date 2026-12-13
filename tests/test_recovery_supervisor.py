@@ -413,3 +413,14 @@ if __name__ == "__main__":
         local.assert_called_once()
         self.assertEqual(result["provider"], "ollama-local")
         self.assertIn("unified_diff", result["text"])
+
+    def test_local_prompt_is_compacted_to_a_cpu_friendly_size(self):
+        prompt = "INSTRUCTIONS\n" + ("I" * 4000) + "\nINCIDENT:\n" + ("X" * 12000)
+        compact = supervisor._compact_local_prompt(prompt, 5000)
+        self.assertLessEqual(len(compact), 5000)
+        self.assertTrue(compact.startswith("INSTRUCTIONS"))
+        self.assertIn("trimmed for the local model", compact)
+
+    def test_local_prompt_under_limit_is_unchanged(self):
+        prompt = "short prompt"
+        self.assertEqual(supervisor._compact_local_prompt(prompt, 5000), prompt)
