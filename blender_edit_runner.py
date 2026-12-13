@@ -300,6 +300,10 @@ def run(item):
         if "metallic" in item: bsdf.inputs["Metallic"].default_value = item["metallic"]
         if "roughness" in item: bsdf.inputs["Roughness"].default_value = item["roughness"]
         if "alpha" in item: bsdf.inputs["Alpha"].default_value = item["alpha"]
+        if "emission_color" in item and "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = item["emission_color"]
+        if "emission_strength" in item and "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = item["emission_strength"]
     elif op == "add_node":
         material = material_named(item["material"])
         node = material.node_tree.nodes.new(item["node_type"])

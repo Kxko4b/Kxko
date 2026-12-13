@@ -21,6 +21,7 @@ def sample_operations():
         {"op": "set_origin", "object": "Body"},
         {"op": "add_bevel_modifier", "object": "Body", "width": 0.03},
         {"op": "add_subdivision_modifier", "object": "Body", "levels": 2},
+        {"op": "add_modifier", "object": "Body", "type": "MIRROR", "settings": {"use_axis_x": True, "merge_threshold": 0.01}},
         {"op": "apply_modifier", "object": "Body", "modifier": "Bevel"},
         {"op": "move_vertex", "object": "Body", "index": 0, "position": [0, 0, 1]},
         {"op": "move_vertices", "object": "Body", "indices": [0, 1], "offset": [0, 0, 1]},
@@ -96,6 +97,47 @@ class BlenderEditValidationTests(unittest.TestCase):
         self.assertIn("ShaderNodeTexVoronoi", blender_edit_tools.NODE_TYPES)
         self.assertIn("ShaderNodeTexImage", blender_edit_tools.NODE_TYPES)
         self.assertIn("ShaderNodeBump", blender_edit_tools.NODE_TYPES)
+
+    def test_vertex_edits_support_indices_positions_and_spatial_selection(self):
+        cleaned = blender_edit_tools.validate_operations([
+            {"op": "move_vertices", "object": "Body", "indices": [0, 1], "positions": [[0, 0, 0], [1, 1, 1]]},
+            {"op": "move_vertices", "object": "Body", "near": [0.1, 0.2, 0.3], "radius": 0.25, "offset": [0, 0, 0.1]},
+            {"op": "bevel_vertices", "object": "Body", "near": [0, 0, 0], "radius": 0.5, "width": 0.02},
+            {"op": "delete_vertices", "object": "Body", "near": [0, 0, 0], "radius": 0.1},
+        ])
+        self.assertEqual(cleaned[1]["radius"], 0.25)
+        self.assertEqual(cleaned[0]["positions"][1], [1.0, 1.0, 1.0])
+
+    def test_vertex_selection_requires_indices_or_near_radius(self):
+        with self.assertRaises(ValueError):
+            blender_edit_tools.validate_operations([
+                {"op": "move_vertices", "object": "Body", "offset": [0, 0, 1]},
+            ])
+        with self.assertRaises(ValueError):
+            blender_edit_tools.validate_operations([
+                {"op": "move_vertices", "object": "Body", "near": [0, 0, 0], "offset": [0, 0, 1]},
+            ])
+        with self.assertRaises(ValueError):
+            blender_edit_tools.validate_operations([
+                {"op": "move_vertices", "object": "Body", "indices": [0], "positions": [[0, 0, 0], [1, 1, 1]]},
+            ])
+
+    def test_generic_modifiers_and_emission_are_validated(self):
+        cleaned = blender_edit_tools.validate_operations([
+            {"op": "add_modifier", "object": "Body", "type": "ARRAY", "settings": {"count": 4, "relative_offset_displace": [1, 0, 0]}},
+            {"op": "add_modifier", "object": "Body", "type": "BOOLEAN", "settings": {"operation": "DIFFERENCE", "target_object": "Cutter"}},
+            {"op": "create_material", "name": "Lamp", "emission_color": [1, 0.8, 0.4], "emission_strength": 12},
+        ])
+        self.assertTrue(cleaned[0]["apply"] is False)
+        self.assertEqual(cleaned[1]["settings"]["target_object"], "Cutter")
+        self.assertEqual(cleaned[2]["emission_strength"], 12.0)
+        for bad in (
+            [{"op": "add_modifier", "object": "Body", "type": "RUN_PYTHON"}],
+            [{"op": "add_modifier", "object": "Body", "type": "ARRAY", "settings": {"python": "x"}}],
+            [{"op": "add_modifier", "object": "Body", "type": "ARRAY", "settings": {"count": float("nan")}}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations(bad)
 
 
 class BlenderEditExecutionTests(unittest.TestCase):
