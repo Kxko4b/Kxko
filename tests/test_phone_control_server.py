@@ -62,54 +62,44 @@ class PhoneControlServerTests(unittest.TestCase):
             self.assertTrue(server.Handler.host_local(Request("localhost:8765", "127.0.0.1")))
             self.assertFalse(server.Handler.host_local(Request("localhost:8765", "192.168.1.44")))
 
-    def test_activity_journal_records_only_status_changes_and_bounds_history(self):
+    def test_activity_journal_ignores_status_timeline(self):
         with tempfile.TemporaryDirectory() as directory:
-            journal = server.ActivityJournal(Path(directory) / "activity.json")
+            status_path = Path(directory) / "activity.json"
+            journal = server.ActivityJournal(status_path)
             status = {"agent": "running", "mode": "full", "last_action": "manager started", "updated_at": "2026-12-09T18:00:00+01:00"}
             self.assertTrue(journal.observe(status))
             self.assertFalse(journal.observe(status))
-            changed = dict(status, last_action="Roblox Studio · explorer — Completed")
-            self.assertTrue(journal.observe(changed))
-            items = journal.recent()
-            self.assertEqual(len(items), 2)
-            self.assertEqual(items[0]["summary"], changed["last_action"])
-            self.assertEqual(json.loads((Path(directory) / "activity.json").read_text(encoding="utf-8")), list(reversed(items)))
+            self.assertEqual(journal.recent(), [])
+            self.assertTrue(status_path.exists())
 
-    def test_activity_journal_merges_tool_and_supervisor_events_without_console_logs(self):
-        import sqlite3
+    def test_activity_journal_returns_only_tool_events_and_excludes_phone_replies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             events_file = root / "activity_events.jsonl"
-            events_file.write_text(json.dumps({
-                "id": "tool-1", "time": "2026-12-09T18:02:00+01:00",
-                "state": "tool", "outcome": "completed",
-                "summary": "Wrote a file — Completed",
-            }) + "\n", encoding="utf-8")
-            incident_db = root / "recovery_incidents.sqlite3"
-            with sqlite3.connect(incident_db) as con:
-                con.execute(
-                    "CREATE TABLE incidents (task_id TEXT, reason TEXT, status TEXT, updated_at REAL)"
-                )
-                con.execute(
-                    "INSERT INTO incidents VALUES (?, ?, ?, ?)",
-                    ("task-1", "repeated_tool_failure", "diagnosis_completed", 1796835720.0),
-                )
+            events_file.write_text("\n".join([
+                json.dumps({
+                    "id": "tool-1", "time": "2026-12-09T18:02:00+01:00",
+                    "state": "tool", "outcome": "completed", "tool_name": "write_file",
+                    "summary": "Wrote a file — Completed",
+                    "details": {"arguments": {"path": "result.txt"}, "result": {"success": True}},
+                }),
+                json.dumps({
+                    "id": "reply-1", "time": "2026-12-09T18:03:00+01:00",
+                    "state": "tool", "tool_name": "send_phone_reply", "summary": "Phone reply",
+                }),
+                json.dumps({
+                    "id": "status-1", "time": "2026-12-09T18:04:00+01:00",
+                    "state": "running", "summary": "Kxko started",
+                }),
+            ]) + "\n", encoding="utf-8")
             journal = server.ActivityJournal(root / "activity.json")
-            with patch.object(server, "TOOL_ACTIVITY_FILE", events_file), patch.object(
-                server, "SUPERVISOR_DB", incident_db
-            ):
-                journal.observe({
-                    "agent": "running", "mode": "full", "last_action": "manager started",
-                    "updated_at": "2026-12-09T18:01:00+01:00",
-                })
+            with patch.object(server, "TOOL_ACTIVITY_FILE", events_file):
                 items = journal.recent()
-            summaries = [item["summary"] for item in items]
-            self.assertIn("Wrote a file — Completed", summaries)
-            self.assertTrue(any("NVIDIA supervisor" in value for value in summaries))
-            self.assertTrue(any("manager started" in value for value in summaries))
-            self.assertFalse(any("powershell_console" in value for value in summaries))
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["tool_name"], "write_file")
+            self.assertEqual(items[0]["details"]["arguments"]["path"], "result.txt")
 
-    def test_tool_activity_journal_does_not_store_arguments_or_raw_results(self):
+    def test_tool_activity_journal_stores_arguments_and_results_safely(self):
         import kxko_runtime.activity as activity
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -119,16 +109,19 @@ class PhoneControlServerTests(unittest.TestCase):
             ):
                 activity.record_tool_activity(
                     "run_shell",
-                    {"shell": "powershell", "command": "echo PRIVATE_COMMAND"},
-                    {"success": False, "error_type": "tool_exception", "output": "PRIVATE_OUTPUT"},
-                    failed=True,
+                    {"shell": "powershell", "command": "Get-Location", "api_key": "do-not-store"},
+                    {"exit_code": 0, "output": "C:/Kxko"},
+                    failed=False,
                 )
-            event = json.loads(journal_file.read_text(encoding="utf-8").splitlines()[0])
+            raw = journal_file.read_text(encoding="utf-8")
+            event = json.loads(raw.splitlines()[0])
             self.assertEqual(event["state"], "tool")
-            self.assertEqual(event["outcome"], "failed")
-            self.assertIn("Ran a shell command", event["summary"])
-            self.assertNotIn("PRIVATE_COMMAND", journal_file.read_text(encoding="utf-8"))
-            self.assertNotIn("PRIVATE_OUTPUT", journal_file.read_text(encoding="utf-8"))
+            self.assertEqual(event["outcome"], "completed")
+            self.assertEqual(event["tool_name"], "run_shell")
+            self.assertEqual(event["details"]["arguments"]["command"], "Get-Location")
+            self.assertEqual(event["details"]["arguments"]["api_key"], "[REDACTED]")
+            self.assertEqual(event["details"]["result"]["output"], "C:/Kxko")
+            self.assertNotIn("do-not-store", raw)
 
     def test_media_session_selection_only_accepts_amazon(self):
         class Session:
