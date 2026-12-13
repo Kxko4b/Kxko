@@ -139,6 +139,39 @@ class BlenderEditValidationTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 blender_edit_tools.validate_operations(bad)
 
+    def test_single_vertex_move_accepts_position_or_offset(self):
+        cleaned = blender_edit_tools.validate_operations([
+            {"op": "move_vertex", "object": "Body", "index": 3, "offset": [0, 0, 0.25]},
+            {"op": "move_vertex", "object": "Body", "index": 3, "position": [1, 2, 3]},
+        ])
+        self.assertEqual(cleaned[0]["offset"], [0.0, 0.0, 0.25])
+        self.assertEqual(cleaned[1]["position"], [1.0, 2.0, 3.0])
+        for bad in (
+            {"op": "move_vertex", "object": "Body", "index": 3},
+            {"op": "move_vertex", "object": "Body", "index": 3, "position": [0, 0, 0], "offset": [0, 0, 1]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations([bad])
+
+    def test_smoothing_face_materials_dimensions_and_transform_are_validated(self):
+        cleaned = blender_edit_tools.validate_operations([
+            {"op": "smooth_vertices", "object": "Body", "near": [0, 0, 0], "radius": 0.4, "factor": 0.6, "iterations": 3},
+            {"op": "set_material_faces", "object": "Body", "material": "Paint", "faces": [0, 2, 5]},
+            {"op": "set_object_dimensions", "object": "Body", "dimensions": [2, 1, 3]},
+            {"op": "apply_transform", "object": "Body", "location": False},
+        ])
+        self.assertEqual(cleaned[0]["iterations"], 3)
+        self.assertEqual(cleaned[1]["faces"], [0, 2, 5])
+        self.assertEqual(cleaned[2]["dimensions"], [2.0, 1.0, 3.0])
+        self.assertFalse(cleaned[3]["location"])
+        for bad in (
+            {"op": "set_object_dimensions", "object": "Body", "dimensions": [0, 1, 1]},
+            {"op": "set_material_faces", "object": "Body", "material": "Paint", "faces": []},
+            {"op": "apply_transform", "object": "Body", "scale": "yes"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                blender_edit_tools.validate_operations([bad])
+
 
 class BlenderEditExecutionTests(unittest.TestCase):
     def setUp(self):
