@@ -12,6 +12,7 @@ for _stream in (sys.stdout, sys.stderr):
             pass
 import webbrowser
 import urllib.request
+import http.client
 import urllib.error
 import argparse
 import time
@@ -3471,16 +3472,46 @@ class AIProvider:
             raise RuntimeError(message) from error
 
     def _request_ollama_json_with_deadline(self, url, payload, headers, timeout, model):
-        """Bound a local inference by wall-clock time, not just socket inactivity."""
+        """Run one local Ollama request with a wall-clock deadline and socket cancellation."""
         completed = threading.Event()
         outcome = []
+        connection_holder = []
+        connection_lock = threading.Lock()
 
         def perform_request():
+            connection = None
             try:
-                outcome.append((True, self._request_json(url, payload, headers, timeout)))
+                parsed = urlparse(url)
+                if parsed.scheme != "http" or parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+                    raise ValueError("Ollama request must use the configured local HTTP endpoint.")
+                connection = http.client.HTTPConnection(
+                    parsed.hostname,
+                    parsed.port or 80,
+                    timeout=max(1, float(timeout)),
+                )
+                with connection_lock:
+                    connection_holder.append(connection)
+                body = json.dumps(payload).encode("utf-8")
+                request_headers = dict(headers)
+                request_headers.setdefault("Content-Length", str(len(body)))
+                connection.request(
+                    "POST",
+                    (parsed.path or "/") + (("?" + parsed.query) if parsed.query else ""),
+                    body=body,
+                    headers=request_headers,
+                )
+                response = connection.getresponse()
+                response_body = response.read().decode("utf-8")
+                if response.status >= 400:
+                    raise RuntimeError(
+                        "HTTP " + str(response.status) + ": " + response_body[:24000]
+                    )
+                outcome.append((True, json.loads(response_body)))
             except BaseException as error:
                 outcome.append((False, error))
             finally:
+                if connection is not None:
+                    connection.close()
                 completed.set()
 
         started = time.monotonic()
@@ -3492,17 +3523,20 @@ class AIProvider:
         worker.start()
         if not completed.wait(timeout=max(1, float(timeout))):
             elapsed = time.monotonic() - started
+            # Closing the underlying HTTP connection aborts the pending local
+            # request so Ollama can observe the disconnected client.
+            with connection_lock:
+                pending_connection = connection_holder[0] if connection_holder else None
+            if pending_connection is not None:
+                pending_connection.close()
             print(
                 "OLLAMA REQUEST TIMEOUT:",
                 "provider=ollama",
                 "model=" + str(model),
                 "elapsed_seconds=" + str(round(elapsed, 2)),
                 "timeout_seconds=" + str(timeout),
-                "request_abandoned=True",
+                "request_cancelled=True",
             )
-            # The worker is daemonized and cannot hold up Kxko's fallback path.
-            # urllib also has the same socket timeout, so a stalled connection
-            # is released when its underlying read/connect operation times out.
             raise TimeoutError(
                 "Ollama inference exceeded its " + str(timeout) + "-second wall-clock deadline."
             )
