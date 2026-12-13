@@ -8,10 +8,10 @@ _STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 _ACTIVITY_FILE = _STATE_DIR / "activity_events.jsonl"
 _LOCK = threading.Lock()
 _SECRET_PATTERNS = (
-    (re.compile(r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+"), r"\\1[REDACTED]"),
-    (re.compile(r"(?i)((?:api[_-]?key|secret|password|access[_-]?token|refresh[_-]?token)\\s*[:=]\\s*)[^\\s,;]+"), r"\\1[REDACTED]"),
-    (re.compile(r"\\b(?:gsk_|sk-)[A-Za-z0-9_-]{12,}\\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\\beyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b"), "[REDACTED_JWT]"),
+    (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:api[_-]?key|secret|password|access[_-]?token|refresh[_-]?token)\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
+    (re.compile(r"\b(?:gsk_|sk-)[A-Za-z0-9_-]{12,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
 )
 _SECRET_KEYS = re.compile(r"(?i)(api.?key|secret|password|token|credential|authorization)")
 _PHONE_REPLY_TOOLS = {"phone_reply", "send_phone_reply", "reply_to_phone", "send_phone_message"}
@@ -50,10 +50,10 @@ def record_tool_activity(name: str, arguments, result, *, failed: bool) -> None:
     try:
         _STATE_DIR.mkdir(parents=True,exist_ok=True)
         with _LOCK:
-            with _ACTIVITY_FILE.open("a",encoding="utf-8") as stream: stream.write(json.dumps(item,ensure_ascii=False)+"\\n")
+            with _ACTIVITY_FILE.open("a",encoding="utf-8") as stream: stream.write(json.dumps(item,ensure_ascii=False)+"\n")
             if _ACTIVITY_FILE.stat().st_size > 1_000_000:
                 lines=_ACTIVITY_FILE.read_text(encoding="utf-8").splitlines()[-1000:]
                 temporary=_ACTIVITY_FILE.with_suffix(".tmp")
-                temporary.write_text("\\n".join(lines)+"\\n",encoding="utf-8")
+                temporary.write_text("\n".join(lines)+"\n",encoding="utf-8")
                 os.replace(temporary,_ACTIVITY_FILE)
     except OSError: return
