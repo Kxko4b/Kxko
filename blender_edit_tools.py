@@ -117,21 +117,23 @@ REQUIRED = {
     "extrude_vertices": {"object", "indices"}, "extrude_edges": {"object", "indices"},
     "extrude_faces": {"object", "indices"}, "inset_faces": {"object", "indices"},
     "bevel_edges": {"object", "indices", "width"}, "bevel_vertices": {"object", "width"},
-    "subdivide_edges": {"object", "indices"}, "dissolve_vertices": {"object"},
+    "subdivide_edges": {"object", "indices"}, "smooth_vertices": {"object"}, "dissolve_vertices": {"object"},
     "delete_vertices": {"object"}, "delete_edges": {"object", "indices"},
     "delete_faces": {"object", "indices"}, "triangulate_faces": {"object", "indices"},
     "recalculate_normals": {"object", "indices"}, "create_material": {"name"},
     "assign_material": {"object", "material"}, "set_material_properties": {"material"},
+    "set_material_faces": {"object", "material", "faces"},
     "add_node": {"material", "node_type"}, "set_node_input": {"material", "node", "socket", "value"},
     "connect_nodes": {"material", "from_node", "from_socket", "to_node", "to_socket"},
     "remove_node": {"material", "node"}, "load_image_texture": {"material", "node", "url"},
     "smart_uv_project": {"object"}, "unwrap_uv": {"object"}, "pack_uv": {"object"},
+    "set_object_dimensions": {"object", "dimensions"},
 }
 
 MESH_OPERATIONS = {
     "move_vertex", "move_vertices", "move_edge", "move_face", "merge_vertices", "create_face",
     "extrude_vertices", "extrude_edges", "extrude_faces", "inset_faces", "bevel_edges",
-    "bevel_vertices", "subdivide_edges", "dissolve_vertices", "delete_vertices",
+    "bevel_vertices", "subdivide_edges", "smooth_vertices", "dissolve_vertices", "delete_vertices",
     "delete_edges", "delete_faces", "triangulate_faces", "recalculate_normals",
 }
 
@@ -200,14 +202,22 @@ def validate_operations(operations):
             if isinstance(item.get("index"), bool) or not isinstance(item.get("index"), int) or item["index"] < 0:
                 raise ValueError("move_vertex requires a non-negative vertex index.")
             if op == "move_vertex":
-                item["position"] = _vec(item.get("position"), "vertex position")
+                if "position" in item and "offset" in item:
+                    raise ValueError("move_vertex accepts either position or offset, not both.")
+                if "position" in item:
+                    item["position"] = _vec(item["position"], "vertex position")
+                elif "offset" in item:
+                    item["offset"] = _vec(item["offset"], "vertex offset")
+                else:
+                    raise ValueError("move_vertex requires a position or an offset.")
             else:
                 item["offset"] = _vec(item.get("offset"), "topology offset")
         if op in {"move_vertices", "merge_vertices", "create_face", "extrude_vertices", "extrude_edges",
                   "extrude_faces", "inset_faces", "bevel_edges", "bevel_vertices",
-                  "subdivide_edges", "dissolve_vertices", "delete_vertices", "delete_edges",
+                  "subdivide_edges", "smooth_vertices", "dissolve_vertices", "delete_vertices", "delete_edges",
                   "delete_faces", "triangulate_faces", "recalculate_normals"}:
-            selectable = op in {"move_vertices", "bevel_vertices", "dissolve_vertices", "delete_vertices"}
+            selectable = op in {"move_vertices", "bevel_vertices", "smooth_vertices",
+                                "dissolve_vertices", "delete_vertices"}
             if selectable and "indices" not in item and "near" in item:
                 item["near"] = _vec(item["near"], f"operations[{n}].near")
                 item["radius"] = _number(
@@ -245,6 +255,19 @@ def validate_operations(operations):
         if op == "subdivide_edges":
             item["cuts"] = _integer(item.get("cuts", 1), "subdivision cuts", 1, 100)
             item["smoothness"] = _number(item.get("smoothness", 0), "subdivision smoothness", 0, 1)
+        if op == "smooth_vertices":
+            item["factor"] = _number(item.get("factor", 0.5), "smooth factor", 0, 1)
+            item["iterations"] = _integer(item.get("iterations", 1), "smooth iterations", 1, 50)
+        if op == "apply_transform":
+            for key in ("location", "rotation", "scale"):
+                if key in item and not isinstance(item[key], bool):
+                    raise ValueError(f"apply_transform {key} must be true or false.")
+        if op == "set_object_dimensions":
+            item["dimensions"] = _vec(item.get("dimensions"), "object dimensions", positive=True)
+        if op == "set_material_faces":
+            item["faces"] = _indices(item.get("faces"), f"operations[{n}].faces", minimum=1)
+            if "material" not in item:
+                raise ValueError("set_material_faces requires a material name.")
         if op == "merge_vertices" and item.get("mode", "CENTER") not in {"CENTER", "FIRST", "LAST"}:
             raise ValueError("merge_vertices mode must be CENTER, FIRST or LAST.")
         if op == "join_objects":
