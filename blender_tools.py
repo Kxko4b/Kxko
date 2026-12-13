@@ -22,7 +22,7 @@ MAX_SCENE_BYTES = 100_000_000
 MAX_OBJECTS = 500
 MAX_MESH_VERTICES = 100_000_000
 MAX_MESH_FACES = 100_000_000
-MAX_LIGHTS = 50
+MAX_LIGHTS = 60
 MAX_SCENE_SECONDS = 180
 
 OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh"}
