@@ -39,6 +39,7 @@ from phone_bridge import PhoneBridge, PhoneBridgeError
 from roblox_studio_bridge import RobloxStudioBridge, normalize_scenery_batch_arguments, validate_scenery_batch_arguments
 from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
+from lua_check import lua_check_error
 from pathlib import Path
 from datetime import datetime, timedelta
 from urllib.parse import urlparse

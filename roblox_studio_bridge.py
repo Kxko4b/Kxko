@@ -17,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from lua_check import lua_check_error
+
 
 MAX_BODY = 1_000_000
 PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
@@ -538,6 +540,11 @@ class RobloxStudioBridge:
                     )
                 if len(arguments["source"].encode("utf-8")) > 50000:
                     raise ValueError("New script source must be no larger than 50 KB.")
+                lua_problem = lua_check_error(
+                    arguments["source"], label="New " + class_name + " source"
+                )
+                if lua_problem:
+                    raise ValueError(lua_problem)
         if operation in {"read_script", "write_script", "update_instance", "delete_instance"}:
             path = arguments.get("path")
             # Models sometimes omit the conventional "game." prefix. Accept
@@ -594,6 +601,9 @@ class RobloxStudioBridge:
                 )
             if len(source.encode("utf-8")) > 50000:
                 raise ValueError("Script source must be no larger than 50 KB.")
+            lua_problem = lua_check_error(source, label="write_script source")
+            if lua_problem:
+                raise ValueError(lua_problem)
         if operation == "update_instance":
             properties = arguments.get("properties", {})
             if not isinstance(properties, dict):
