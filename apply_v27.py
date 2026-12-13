@@ -186,12 +186,12 @@ def main() -> int:
 
     source = replace(
         source,
-        "\tpanel.BackgroundTransparency = 1\n\tpanel.Parent = widget\n",
-        "\tpanel.BackgroundTransparency = 1\n"
-        "\tpanel.ScrollBarThickness = 6\n"
-        "\tpanel.AutomaticCanvasSize = Enum.AutomaticSize.Y\n"
-        "\tpanel.CanvasSize = UDim2.new(0, 0, 0, 0)\n"
-        "\tpanel.Parent = widget\n",
+        "panel.BackgroundTransparency = 1\n\tpanel.Parent = widget\n",
+        "panel.BackgroundTransparency = 1\n"
+        "panel.ScrollBarThickness = 6\n"
+        "panel.AutomaticCanvasSize = Enum.AutomaticSize.Y\n"
+        "panel.CanvasSize = UDim2.new(0, 0, 0, 0)\n"
+        "panel.Parent = widget\n",
         "panel scrolling",
     )
 
