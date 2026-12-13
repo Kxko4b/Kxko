@@ -11316,8 +11316,27 @@ def autonomous_cycle(run_deadline=None):
         )
     else:
         context["instruction"] = (
-            "There is no active owner task. Choose a useful next step only if one is justified "
-            "by the owner's latest messages and existing project context."
+            "IDLE AUTONOMOUS WORK MODE — there is currently no active owner task. Do not "
+            "invent a random project or sit idle. First review the owner's recent messages, "
+            "active_and_previous_goals, previous evaluations, recent activity, project records, "
+            "and the current workspace state. Select the highest-value, evidence-backed piece "
+            "of work from this order: (1) resume or repair a previously paused/blocked owner "
+            "task when its blocker is now resolvable; (2) improve an existing owner project or "
+            "deliverable that has a concrete quality gap, unfinished feature, failing test, "
+            "missing verification, or useful maintenance opportunity; (3) revisit a completed "
+            "task only to make a clearly demonstrable improvement, such as fixing a known defect, "
+            "adding missing tests, improving reliability, or completing omitted acceptance "
+            "criteria; (4) if no existing work has a justified improvement, choose a modest, "
+            "useful capability improvement or research task that fits the owner's established "
+            "interests and available tools. Prefer improving existing files/projects over creating "
+            "duplicates. Use previous evaluations and failure records to avoid repeating failed "
+            "approaches. Make one coherent, concrete improvement, verify it, and record what "
+            "changed and what remains. Do not mark historical owner goals active again merely "
+            "because you are improving their deliverable. Do not overwrite or delete valuable "
+            "work, change security/account settings, spend money, publish externally, or perform "
+            "other consequential actions without the normal focused approval. If there is no "
+            "safe, evidence-backed improvement to make, explain why and wait for the owner rather "
+            "than manufacturing busywork."
         )
 
     print("\n" + "=" * 58)
