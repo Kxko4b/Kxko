@@ -646,17 +646,21 @@ class RobloxStudioBridge:
             "success": False, "error": "Plugin returned an invalid result."
         }
         if operation == "playtest" and result.get("success") is True:
-            # The plugin's playtest operation reads Output and RunService state;
-            # it does not start Play mode. Make that distinction explicit so a
-            # successful query cannot be mistaken for a verified running test.
             running = result.get("is_playing") is True
-            result["verification_status"] = "verified" if running else "not_running"
+            starting = result.get("start_requested") is True
+            result["verification_status"] = (
+                "verified" if running else "starting" if starting else "not_running"
+            )
             result["verified"] = running
-            if not running:
+            if starting:
                 result["next_step"] = (
-                    "The Studio query succeeded, but Play mode is not running. "
-                    "Start a Play test in the existing Roblox Studio window, then "
-                    "run this check once more. Do not retry complete_goal meanwhile."
+                    "Kxko requested StudioTestService to start Play mode asynchronously. "
+                    "Wait briefly, then call playtest again and only continue once verified is true."
+                )
+            elif not running:
+                result["next_step"] = (
+                    "Play mode is not running and no launch was requested. Check the Studio Output "
+                    "for a Kxko playtest-start error before retrying."
                 )
         if result.get("success") is True:
             self._record_evidence(operation, result)
