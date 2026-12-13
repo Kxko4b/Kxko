@@ -481,6 +481,45 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a class_name field"):
             self.bridge.execute("create_instance", {"name": "NewPart", "parent_path": "game.Workspace"})
 
+    def test_truncated_lua_is_rejected_before_reaching_studio(self):
+        with patch.object(self.bridge, "start", lambda: None), \
+             patch.object(self.bridge.commands, "put") as put:
+            with self.assertRaisesRegex(ValueError, "Lua syntax validation"):
+                self.bridge.execute(
+                    "write_script",
+                    {
+                        "path": "game.ServerScriptService.Main",
+                        "source": "local function broken()\n  if true then\n",
+                    },
+                )
+            put.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Lua syntax validation"):
+                self.bridge.execute(
+                    "create_instance",
+                    {
+                        "class_name": "Script",
+                        "name": "Main",
+                        "parent_path": "game.ServerScriptService",
+                        "source": "local x = {1, 2, 3",
+                    },
+                )
+            put.assert_not_called()
+
+    def test_valid_lua_script_still_reaches_studio(self):
+        def complete(command, timeout=2):
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "path": "game.ServerScriptService.Main"}
+            pending["event"].set()
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            result = self.bridge.execute(
+                "write_script",
+                {
+                    "path": "game.ServerScriptService.Main",
+                    "source": "local function f(x: number): number\n  if x > 0 then\n    return x\n  end\n  return 0\nend\nprint(f(1))",
+                },
+            )
+        self.assertTrue(result["success"])
+
     def test_authenticated_plugin_poll_returns_empty_timeout(self):
         request = urllib.request.Request(
             self.base + "/v1/plugin/poll",
