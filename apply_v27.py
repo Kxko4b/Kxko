@@ -186,7 +186,7 @@ def main() -> int:
 
     source = replace(
         source,
-        "panel.BackgroundTransparency = 1\n\tpanel.Parent = widget\n",
+        "panel.BackgroundTransparency = 1\npanel.Parent = widget\n",
         "panel.BackgroundTransparency = 1\n"
         "panel.ScrollBarThickness = 6\n"
         "panel.AutomaticCanvasSize = Enum.AutomaticSize.Y\n"
