@@ -47,6 +47,8 @@ def sample_operations():
         {"op": "create_material", "name": "Paint", "color": [0.2, 0.3, 0.4]},
         {"op": "assign_material", "object": "Body", "material": "Paint"},
         {"op": "set_material_properties", "material": "Paint", "metallic": 0.8, "roughness": 0.2},
+        {"op": "set_material_faces", "object": "Body", "material": "Paint", "faces": [0, 1]},
+        {"op": "set_object_dimensions", "object": "Body", "dimensions": [2, 1, 4]},
         {"op": "add_node", "material": "Paint", "node_type": "ShaderNodeTexNoise", "node_name": "Noise"},
         {"op": "set_node_input", "material": "Paint", "node": "Noise", "socket": "Scale", "value": 8},
         {"op": "connect_nodes", "material": "Paint", "from_node": "Noise", "from_socket": "Fac", "to_node": "Principled BSDF", "to_socket": "Roughness"},
