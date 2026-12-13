@@ -25,6 +25,7 @@ ALLOWED_ROOT_FILES = {
     "roblox_studio_bridge.py", "roblox_visual_loop.py", "kxko_repair_engine.py",
     "application_manager.py", "blender_file_inspector.py",
     "blender_scene_runner.py", "blender_tools.py", "browser_tools.py",
+    "blender_edit_tools.py", "blender_edit_runner.py",
     "desktop_output.py", "desktop_tools.py", "desktop_vision.py",
     "internet_image_tools.py", "kxko_desktop.py",
     "kxko_extra_capabilities.py", "phone_bridge.py",
@@ -528,6 +529,7 @@ def apply_nvidia_repair(
     request_patch: Any,
     *,
     owner_approval_active: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Request, validate, test, and push one NVIDIA patch; deploy verified Supabase changes."""
     analysis = diagnosis.get("analysis", {})

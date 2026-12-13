@@ -319,6 +319,42 @@ def summarize_tool_transcript(evidence: Any) -> str:
             + (("\nRepeated calls: " + "; ".join(repeated[:8])) if repeated else ""))
 
 
+def _ask_local_ollama(prompt: str, *, purpose: str) -> dict[str, Any]:
+    """Use the local Ollama model when every hosted recovery provider is exhausted.
+
+    The generated diagnosis/patch still passes the same deterministic validation
+    and isolated tests, so this only restores availability; it does not widen
+    what the supervisor is allowed to change.
+    """
+    payload = {
+        "model": LOCAL_REPAIR_MODEL,
+        "stream": False,
+        "messages": [{"role": "user", "content": prompt}],
+        "options": {
+            "temperature": 0.1,
+            "num_ctx": 16384,
+            "num_predict": 3000,
+        },
+    }
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=300) as response:
+        result = json.loads(response.read().decode("utf-8", errors="replace"))
+    content = result.get("message", {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Local Ollama " + purpose + " returned an empty response.")
+    return {
+        "provider": "ollama-local",
+        "model": LOCAL_REPAIR_MODEL,
+        "cycle_id": "local-" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:12],
+        "text": content,
+    }
+
+
 def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
     secret = load_agent_secret()
     if not secret:
@@ -345,7 +381,8 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
         "INCIDENT:\n" + json.dumps(item, ensure_ascii=False) +
         "\n\nDETERMINISTIC TRANSCRIPT AUDIT:\n" +
         summarize_tool_transcript(item.get("evidence", "")) +
-        "\nThis audit is matched by tool_call_id. A successful read_file result containing source text is NOT a tool outage or blocked read. If the same successful call repeats, diagnose the agent's failure to use returned content as an action-selection/no-progress loop. Do not claim a tool was unavailable unless its matched result explicitly reports an error.\n\nREDACTED RECENT LOG CONTEXT:\n" + log_context[-12000:]
+        "\nThis audit is matched by tool_call_id. A successful read_file result containing source text is NOT a tool outage or blocked read. If the same successful call repeats, diagnose the agent's failure to use returned content as an action-selection/no-progress loop. Do not claim a tool was unavailable unless its matched result explicitly reports an error.\n\nREDACTED RECENT LOG CONTEXT:\n" + log_context[-12000:] +
+        "\n\nReturn ONLY the JSON object described above."
     )
     body = json.dumps({
         "task": "problem_escalation",
@@ -361,14 +398,42 @@ def ask_nvidia(item: dict[str, Any], log_context: str) -> dict[str, Any]:
         },
         method="POST",
     )
+    payload = None
+    hosted_error = None
     try:
         with urllib.request.urlopen(request, timeout=100) as response:
             payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
+            hosted_error = "Escalation endpoint did not confirm an approved recovery provider."
+            payload = None
     except urllib.error.HTTPError as error:
         detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
-        raise RuntimeError(f"NVIDIA escalation HTTP {error.code}: {detail}") from error
-    if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
-        raise RuntimeError("Escalation endpoint did not confirm an approved recovery provider.")
+        hosted_error = f"NVIDIA escalation HTTP {error.code}: {detail}"
+    except Exception as error:
+        hosted_error = "NVIDIA escalation failed: " + type(error).__name__ + ": " + str(error)[:500]
+
+    if payload is None:
+        LOG.warning("Hosted recovery diagnosis unavailable (%s); trying local Ollama model %s.", hosted_error, LOCAL_REPAIR_MODEL)
+        try:
+            local = _ask_local_ollama(prompt, purpose="diagnosis")
+        except Exception as local_error:
+            raise RuntimeError(
+                str(hosted_error or "Hosted diagnosis failed")
+                + " | local fallback failed: " + type(local_error).__name__ + ": " + str(local_error)[:500]
+            ) from local_error
+        raw = local["text"]
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = {"analysis_text": str(raw)[:12000]}
+        return {
+            "provider": "ollama-local",
+            "model": local["model"],
+            "cycle_id": local["cycle_id"],
+            "analysis": parsed,
+            "attempts": [],
+        }
+
     raw = payload.get("text", "")
     try:
         parsed = json.loads(raw)
@@ -400,6 +465,11 @@ def relevant_source_context(item: dict[str, Any], limit: int = 18000) -> str:
         ROOT / "kxko_runtime" / "agent_gateway.py",
         ROOT / "kxko_recovery_supervisor.py",
         ROOT / "kxko_repair_engine.py",
+        ROOT / "blender_tools.py",
+        ROOT / "blender_edit_tools.py",
+        ROOT / "blender_edit_runner.py",
+        ROOT / "blender_file_inspector.py",
+        ROOT / "blender_scene_runner.py",
         ROOT / "supabase" / "functions" / "kxko-ai-assist" / "index.ts",
         ROOT / "supabase" / "functions" / "kxko-agent-v2" / "index.ts",
     ]
@@ -499,14 +569,31 @@ def ask_nvidia_patch(item: dict[str, Any], diagnosis: dict[str, Any], log_contex
                  "x-kxko-agent-key": secret},
         method="POST",
     )
+    payload = None
+    hosted_error = None
     try:
         with urllib.request.urlopen(request, timeout=100) as response:
             payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
+            hosted_error = "Repair endpoint did not confirm an approved recovery provider."
+            payload = None
     except urllib.error.HTTPError as error:
         detail = redact(error.read().decode("utf-8", errors="replace"))[:2000]
-        raise RuntimeError(f"NVIDIA repair request HTTP {error.code}: {detail}") from error
-    if not isinstance(payload, dict) or payload.get("provider") not in {"nvidia", "groq", "gemini", "cloudflare", "requesty", "openrouter", "novita", "sambanova"}:
-        raise RuntimeError("Repair endpoint did not confirm an approved recovery provider.")
+        hosted_error = f"NVIDIA repair request HTTP {error.code}: {detail}"
+    except Exception as error:
+        hosted_error = "NVIDIA repair request failed: " + type(error).__name__ + ": " + str(error)[:500]
+    if payload is None:
+        LOG.warning("Hosted repair patch unavailable (%s); trying local Ollama model %s.", hosted_error, LOCAL_REPAIR_MODEL)
+        try:
+            return _ask_local_ollama(
+                prompt + "\n\nReturn ONLY JSON with one key unified_diff containing a standard git diff, or {\"unified_diff\":\"\"}.",
+                purpose="repair patch",
+            )
+        except Exception as local_error:
+            raise RuntimeError(
+                str(hosted_error or "Hosted repair failed")
+                + " | local fallback failed: " + type(local_error).__name__ + ": " + str(local_error)[:500]
+            ) from local_error
     return payload
 
 
