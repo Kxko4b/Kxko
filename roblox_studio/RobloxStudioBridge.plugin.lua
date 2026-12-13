@@ -525,6 +525,34 @@ local function execute(command)
         end
         target.Source = args.source
         return {success = true, path = target:GetFullName(), bytes = #args.source}
+    elseif op == "playtest" and not RunService:IsRunning() then
+        -- Start a real solo Studio test asynchronously. ExecutePlayModeAsync
+        -- yields until the test ends, so it must not block the bridge poll loop.
+        local studioTestService = game:GetService("StudioTestService")
+        task.spawn(function()
+            local ok, detail = pcall(function()
+                studioTestService:ExecutePlayModeAsync({source = "Kxko"})
+            end)
+            if not ok then
+                table.insert(outputBuffer, {
+                    message = "Kxko could not start Play mode: " .. tostring(detail):sub(1, 1000),
+                    severity = "Enum.MessageType.MessageError",
+                    timestamp = os.time(),
+                })
+                while #outputBuffer > MAX_OUTPUT do
+                    table.remove(outputBuffer, 1)
+                end
+            end
+        end)
+        return {
+            success = true,
+            is_playing = false,
+            start_requested = true,
+            errors = 0,
+            warnings = 0,
+            entries = {},
+            next_step = "Play mode launch requested. Wait briefly, then call playtest again to verify that Studio is running.",
+        }
     elseif op == "output" or op == "playtest" then
         local entries = {}
         local errors, warnings = 0, 0
