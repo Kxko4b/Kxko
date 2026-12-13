@@ -1432,7 +1432,7 @@ class ContinuousToolAgent:
         # failure of Blender or the underlying inspection capability. Keep it
         # visible as blocked activity, but do not feed it into failure learning.
         try:
-            record_tool_activity(name, arguments, result, failed=failed, blocked=guard_blocked)
+            record_tool_activity(name, arguments, result, failed=failed and not guard_blocked)
         except Exception:
             # Activity is best-effort and must never interfere with tool execution.
             pass

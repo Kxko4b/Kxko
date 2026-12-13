@@ -39,7 +39,7 @@ def _redact(value: str) -> str:
         value = pattern.sub(replacement, value)
     return value
 
-def record_tool_activity(name: str, arguments, result, *, failed: bool, blocked: bool = False) -> None:
+def record_tool_activity(name: str, arguments, result, *, failed: bool) -> None:
     """Append one compact tool outcome; never store raw arguments or tool output."""
     args = arguments if isinstance(arguments, dict) else {}
     label = _TOOL_LABELS.get(str(name), str(name).replace("_", " ").strip().capitalize())
@@ -50,9 +50,9 @@ def record_tool_activity(name: str, arguments, result, *, failed: bool, blocked:
             label = "Used " + capability.replace("_", " ")
     elif operation:
         label += " · " + operation.replace("_", " ")
-    state = "blocked" if blocked else ("failed" if failed else "completed")
+    state = "failed" if failed else "completed"
     summary = label + " — " + state.capitalize()
-    if (failed or blocked) and isinstance(result, dict):
+    if failed and isinstance(result, dict):
         error_type = str(result.get("error_type") or result.get("status") or "").strip()
         if error_type:
             summary += " (" + _redact(error_type)[:80] + ")"
