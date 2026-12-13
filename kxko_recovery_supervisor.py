@@ -33,6 +33,8 @@ ASSIST_URL = os.environ.get(
     "KXKO_AI_ASSIST_URL",
     "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
 ).strip()
+OLLAMA_URL = os.environ.get("KXKO_OLLAMA_URL", "http://127.0.0.1:11434/api/chat").strip()
+LOCAL_REPAIR_MODEL = os.environ.get("KXKO_LOCAL_REPAIR_MODEL", "qwen2.5-coder:3b").strip()
 try:
     POLL_SECONDS = max(10, min(120, int(os.environ.get("KXKO_SUPERVISOR_INTERVAL", "20"))))
 except (TypeError, ValueError):
