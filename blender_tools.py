@@ -19,7 +19,7 @@ RUNNER_FILENAME = "blender_scene_runner.py"
 # doors, windows, livery trim, ...). These limits are sized so one coherent
 # project can hold a complete train, while still bounding an untrusted payload.
 MAX_SCENE_BYTES = 100_000_000
-MAX_OBJECTS = 500
+MAX_OBJECTS = 600
 MAX_MESH_VERTICES = 100_000_000
 MAX_MESH_FACES = 100_000_000
 MAX_LIGHTS = 60
