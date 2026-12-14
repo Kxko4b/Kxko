@@ -10005,10 +10005,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         and nvidia_recovery_diagnosis["verified_recovery"].get("mode") == "restricted_alternative"
     )
     agent_tools = list(adapter.tools)
-    # A phone reply is useful only while an unprocessed owner message is
-    # actually attached to this task. Never let the model invent a reply target.
-    if owner_task_messages:
-        agent_tools.append(owner_reply_tool)
+    # Always expose phone_reply: an owner can message Kxko after a long-running
+    # session has started. The live inbox poll injects that message into the
+    # transcript, and ContinuousToolAgent blocks other actions until its reply
+    # is delivered. Registering this only for messages present at session start
+    # made mid-session owner messages impossible to answer.
+    agent_tools.append(owner_reply_tool)
     # Keep the updater visible; its tool description states that it updates
     # KxkoBridge only. The current owner message determines whether it is relevant.
     agent_tools.append(plugin_update_tool)
