@@ -19,6 +19,48 @@ class RobloxVisualLoopTests(unittest.TestCase):
                 ["qwen2.5vl:3b"],
             )
 
+    def test_discovers_known_vision_models_when_tags_returns_502(self):
+        def fake_request(url, payload=None, timeout=8):
+            if url.endswith("/api/tags"):
+                raise RuntimeError("HTTP Error 502: Bad Gateway")
+            if url.endswith("/api/show"):
+                if payload["model"] == "qwen2.5vl:3b":
+                    return {"capabilities": ["completion", "vision"]}
+                if payload["model"] == "minicpm-v4.6:latest":
+                    return {"capabilities": ["completion", "vision"]}
+            raise AssertionError("Unexpected endpoint: " + url)
+
+        with patch.object(roblox_visual_loop, "_request_json", side_effect=fake_request):
+            self.assertEqual(
+                roblox_visual_loop.discover_vision_models(),
+                ["qwen2.5vl:3b", "minicpm-v4.6:latest"],
+            )
+
+    def test_discovery_bounds_candidate_probes(self):
+        calls = []
+
+        def fake_request(url, payload=None, timeout=8):
+            calls.append((url, timeout))
+            if url.endswith("/api/tags"):
+                return {"models": [
+                    {"name": "qwen2.5vl:3b", "size": 100},
+                    {"name": "minicpm-v4.6:latest", "size": 90},
+                    {"name": "llava:latest", "size": 80},
+                    {"name": "moondream:latest", "size": 70},
+                    {"name": "granite-vision:latest", "size": 60},
+                    {"name": "bakllava:latest", "size": 50},
+                    {"name": "extra-vl:latest", "size": 40},
+                    {"name": "other-vision:latest", "size": 30},
+                    {"name": "last-vision:latest", "size": 20},
+                ]}
+            return {"capabilities": ["completion"]}
+
+        with patch.object(roblox_visual_loop, "_request_json", side_effect=fake_request):
+            self.assertEqual(roblox_visual_loop.discover_vision_models(), [])
+        show_calls = [call for call in calls if call[0].endswith("/api/show")]
+        self.assertLessEqual(len(show_calls), 8)
+        self.assertTrue(all(timeout <= 2.0 for _, timeout in show_calls))
+
     def test_screenshot_is_sent_as_image_to_confirmed_vision_model(self):
         report = {
             "summary": "A station platform is visible.",
