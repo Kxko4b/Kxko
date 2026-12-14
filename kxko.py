@@ -76,7 +76,7 @@ SELF_AUTHORED_TOOLS_DIR = ROOT / "kxko_tools"
 # File operations support files up to 100 MiB. For large files, inspect with
 # read_file_range and use bounded patch_file replacements to avoid huge model payloads.
 MAX_FILE_SIZE = 100 * 1024 * 1024
-MAX_ACTIONS_PER_CYCLE = 1
+MAX_ACTIONS_PER_CYCLE = 5
 MAX_MEMORY_CONTENT_CHARS = 20000
 
 # Roblox visual QA is an optional observer. Run it outside the action/cycle
@@ -502,7 +502,7 @@ class ExecutionBudget:
     def begin_selected_action(self):
         self.check_time()
         if self.selected_actions >= MAX_ACTIONS_PER_CYCLE:
-            raise BudgetExceeded("The one-action-per-cycle limit was reached.")
+            raise BudgetExceeded("The per-cycle selected-action limit was reached.")
         self.selected_actions += 1
 
 def now():
