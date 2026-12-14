@@ -1418,7 +1418,7 @@ def owner_message_requires_action(messages):
         return False
     # A clear cancellation is actionable when it targets a persisted commitment.
     # Route it through the owner-control path instead of treating it as small talk.
-    if get_persistent_owner_commitments() and owner_explicitly_stops_persistent_work(body):
+    if owner_explicitly_stops_persistent_work(body) and get_persistent_owner_commitments():
         return True
     # Conversational phrasing such as "I want you to proceed on developing..."
     # is still an explicit work request. The old verb list omitted "proceed",
