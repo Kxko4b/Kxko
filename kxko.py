@@ -493,6 +493,21 @@ def database():
                 status TEXT
             )
         """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS persistent_owner_tasks (
+                goal_id INTEGER PRIMARY KEY,
+                instruction TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created TEXT NOT NULL,
+                stopped_at TEXT,
+                stop_reason TEXT,
+                FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
+            )
+        """)
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_persistent_owner_tasks_status "
+            "ON persistent_owner_tasks(status, created)"
+        )
 
         con.execute("""
             CREATE TABLE IF NOT EXISTS project_tasks (
@@ -1155,6 +1170,69 @@ def owner_task_replaces_active_work(messages):
     )
     return any(re.search(pattern, body) for pattern in new_task_patterns)
 
+def owner_instruction_requests_persistent_work(message):
+    """Recognise an owner commitment that must survive cycles and restarts."""
+    text = re.sub(r"\bu\b", "you", str(message or "").casefold())
+    patterns = (
+        r"\buntil\s+i\s+(?:tell|say|ask)\s+(?:you\s+)?(?:to\s+)?(?:stop|pause|cancel|change|switch|otherwise)\b",
+        r"\buntil\s+i\s+tell\s+you\s+otherwise\b",
+        r"\bkeep\s+(?:working|building|developing|improving|maintaining)\b.{0,180}\b(?:until|unless)\b",
+        r"\b(?:do\s+not|don't|never)\s+stop\s+working\b",
+        r"\bcontinue\s+(?:working|developing|building)\b.{0,160}\buntil\b",
+        r"\b(?:make|treat)\s+this\s+(?:a|the)\s+persistent\s+(?:task|goal|commitment)\b",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def owner_explicitly_stops_persistent_work(message):
+    """Only clear a sticky commitment when the owner clearly asks to stop it."""
+    text = re.sub(r"\bu\b", "you", str(message or "").casefold())
+    patterns = (
+        r"\b(?:stop|pause|cancel|abandon|drop)\s+(?:working\s+on\s+)?(?:this|that|the current|your|it)\b",
+        r"\b(?:you can|please|i want you to)\s+(?:stop|pause|cancel)\b",
+        r"\bno longer\s+(?:work on|continue)\b",
+        r"\bdo not\s+(?:continue|keep working on)\s+(?:this|that|it|the current)\b",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def get_persistent_owner_commitments():
+    """Return active owner commitments whose goals still exist and are active."""
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT p.goal_id, p.instruction, p.created, g.description "
+            "FROM persistent_owner_tasks p JOIN goals g ON g.id=p.goal_id "
+            "WHERE p.status='active' AND g.status='active' ORDER BY p.created"
+        ).fetchall()
+    return [
+        {"goal_id": row[0], "instruction": row[1], "created": row[2], "goal": row[3]}
+        for row in rows
+    ]
+
+
+def stop_persistent_owner_commitments(message, reason=None):
+    """Stop sticky commitments only after an explicit owner cancellation."""
+    if not owner_explicitly_stops_persistent_work(message):
+        return 0
+    timestamp = now()
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT goal_id FROM persistent_owner_tasks WHERE status='active'"
+        ).fetchall()
+        for row in rows:
+            goal_id = int(row[0])
+            con.execute(
+                "UPDATE persistent_owner_tasks SET status='stopped', stopped_at=?, "
+                "stop_reason=? WHERE goal_id=? AND status='active'",
+                (timestamp, str(reason or message)[:1000], goal_id),
+            )
+            con.execute(
+                "UPDATE goals SET status='paused', updated=? WHERE id=? AND status='active'",
+                (timestamp, goal_id),
+            )
+    return len(rows)
+
+
 def owner_task_runtime_identity(owner_task_messages=None, active_goal=None, project_task_focus=None):
     """Use the active goal created from the owner brief as stable cross-cycle identity.
 
@@ -1221,6 +1299,24 @@ def activate_replacement_owner_task(messages):
     if not task_description:
         return False
 
+    # Sticky commitments survive unrelated follow-up requests. Those requests
+    # are handled in their own cycle, but cannot silently replace the commitment.
+    if not owner_explicitly_stops_persistent_work(task_description):
+        if get_persistent_owner_commitments():
+            with database_connection() as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO agent_state(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (state_key, "deferred_to_persistent_owner_commitment:" + timestamp),
+                )
+            print("OWNER FOLLOW-UP HANDLED WITHOUT REPLACING PERSISTENT COMMITMENT.")
+            return False
+    else:
+        stop_persistent_owner_commitments(task_description)
+
     with database_connection() as con:
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -1245,10 +1341,16 @@ def activate_replacement_owner_task(messages):
         con.execute(
             "DELETE FROM agent_state WHERE key IN ('roblox_task_mode', 'roblox_scenery_focus')"
         )
-        con.execute(
+        goal_cursor = con.execute(
             "INSERT INTO goals(created, updated, description, status) VALUES (?, ?, ?, 'active')",
             (timestamp, timestamp, task_description),
         )
+        if owner_instruction_requests_persistent_work(task_description):
+            con.execute(
+                "INSERT INTO persistent_owner_tasks(goal_id, instruction, status, created) "
+                "VALUES (?, ?, 'active', ?)",
+                (goal_cursor.lastrowid, task_description, timestamp),
+            )
         con.execute(
             "INSERT INTO agent_state(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -7131,6 +7233,17 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "complete_goal":
         goal_id = int(action["id"])
         with database_connection() as con:
+            commitment = con.execute(
+                "SELECT instruction FROM persistent_owner_tasks "
+                "WHERE goal_id=? AND status='active'",
+                (goal_id,),
+            ).fetchone()
+            if commitment:
+                return (
+                    "Goal completion rejected: this is a persistent owner commitment. "
+                    "Continue until the owner explicitly tells you to stop, pause, or cancel it. "
+                    "Original instruction: " + str(commitment[0])[:1000]
+                )
             cursor = con.execute(
                 "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
                 (now(), goal_id)
@@ -7258,6 +7371,15 @@ CURRENT OWNER MESSAGE IS THE SOURCE OF TRUTH:
   other integration workflow.
 - Active goals and project records are context only. A clear newer owner
   instruction replaces stale work; corrections refine the current task.
+- PERSISTENT OWNER COMMITMENTS: when persistent_owner_commitments is non-empty,
+  the owner explicitly said to keep working until told to stop. This is a durable
+  commitment, not an ordinary task with inferred completion criteria. Never call
+  complete_goal, mark it completed, or silently replace it. Continue across every
+  cycle and restart. An unrelated follow-up may be handled in its own cycle, but
+  the persistent commitment remains the active long-running goal afterward.
+  Only an explicit owner instruction to stop, pause, cancel, or replace that
+  specific commitment releases it. Silence, inferred completion, and context
+  updates are NOT cancellation.
 - Choose integrations and tools only when they help satisfy the current request.
   Keep relevant tools available instead of hiding them based on the task domain.
 - When the owner names an existing file, inspect and improve that exact file
@@ -10904,6 +11026,23 @@ def autonomous_cycle(run_deadline=None):
         sync_phone_outbox()
         return True
 
+    if phone_messages and owner_explicitly_stops_persistent_work(str(phone_messages[-1][3] or "")):
+        stopped_count = stop_persistent_owner_commitments(
+            str(phone_messages[-1][3] or ""),
+            reason="Explicit owner stop instruction",
+        )
+        if stopped_count:
+            print("PERSISTENT OWNER COMMITMENT STOPPED:", stopped_count)
+            stop_text = str(phone_messages[-1][3] or "").casefold()
+            starts_replacement = bool(re.search(
+                r"\b(?:instead|then|now|new task|start|begin|build|create|fix|continue|resume|work on|switch to)\b",
+                stop_text,
+            ))
+            if not starts_replacement:
+                answer_owner_messages(phone_messages)
+                sync_phone_outbox()
+                return True
+
     replacement_task = activate_replacement_owner_task(phone_messages)
     recovered_task = []
     if not phone_messages:
@@ -11261,6 +11400,7 @@ def autonomous_cycle(run_deadline=None):
         "recently_failed_actions": list(failed_actions)[:20],
         "active_and_previous_goals": compact_goals,
         "projects": compact_projects,
+        "persistent_owner_commitments": get_persistent_owner_commitments(),
         "workspace": summarize_workspace(files),
         "phone_messages": [
             {"message_id": row[0], "conversation_id": row[1], "type": row[2], "text": row[3]}
