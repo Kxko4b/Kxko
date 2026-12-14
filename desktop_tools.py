@@ -5,7 +5,7 @@ Safety rules enforced here, not by the model:
 - Input is refused while memory/desktop_stop.flag exists.
 - Installed programs may be launched directly; account creation and third-party communication still require the exact owner approval flow.
 - Text is only typed into a foreground window whose title passes the blocklist.
-- Only a fixed set of navigation keys is allowed. No key combinations.
+- Keyboard input supports Windows virtual keys, function keys, and modifier combinations; Windows secure-attention handling remains controlled by Windows.
 - A per-cycle budget limits how many input actions one cycle may perform.
 """
 
@@ -32,10 +32,67 @@ BLOCKED_WINDOW_WORDS = (
 )
 
 KEY_CODES = {
-    "enter": 0x0D, "tab": 0x09, "escape": 0x1B, "backspace": 0x08,
-    "space": 0x20, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
-    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "enter": 0x0D, "return": 0x0D, "tab": 0x09, "escape": 0x1B, "esc": 0x1B,
+    "backspace": 0x08, "space": 0x20, "up": 0x26, "down": 0x28,
+    "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D, "delete": 0x2E,
+    "capslock": 0x14, "numlock": 0x90, "scrolllock": 0x91,
+    "printscreen": 0x2C, "pause": 0x13, "apps": 0x5D,
+    "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
+    "win": 0x5B, "windows": 0x5B, "lwin": 0x5B, "rwin": 0x5C,
+    "lctrl": 0xA2, "rctrl": 0xA3, "lalt": 0xA4, "ralt": 0xA5,
+    "lshift": 0xA0, "rshift": 0xA1,
+    "semicolon": 0xBA, "equals": 0xBB, "comma": 0xBC, "minus": 0xBD,
+    "period": 0xBE, "slash": 0xBF, "grave": 0xC0, "leftbracket": 0xDB,
+    "backslash": 0xDC, "rightbracket": 0xDD, "quote": 0xDE,
 }
+KEY_CODES.update({f"f{i}": 0x6F + i for i in range(1, 25)})
+KEY_CODES.update({str(i): 0x30 + i for i in range(10)})
+KEY_CODES.update({chr(i): i for i in range(ord("a"), ord("z") + 1)})
+KEY_CODES.update({f"numpad{i}": 0x60 + i for i in range(10)})
+KEY_CODES.update({
+    "multiply": 0x6A, "add": 0x6B, "separator": 0x6C,
+    "subtract": 0x6D, "decimal": 0x6E, "divide": 0x6F,
+    "browserback": 0xA6, "browserforward": 0xA7, "browserrefresh": 0xA8,
+    "browserstop": 0xA9, "browsersearch": 0xAA, "browserfavorites": 0xAB,
+    "browserhome": 0xAC, "volumemute": 0xAD, "volumedown": 0xAE,
+    "volumeup": 0xAF, "medianext": 0xB0, "mediaprevious": 0xB1,
+    "mediastop": 0xB2, "mediaplaypause": 0xB3,
+})
+MODIFIER_KEYS = {"ctrl", "control", "alt", "shift", "win", "windows",
+                 "lwin", "rwin", "lctrl", "rctrl", "lalt", "ralt",
+                 "lshift", "rshift"}
+
+
+def _resolve_key_chord(spec):
+    """Resolve a key or chord such as F5, A, Ctrl+Shift+S, or vk:0x74."""
+    parts = [part.strip().lower() for part in str(spec).split("+")]
+    if not parts or any(not part for part in parts):
+        raise ValueError("Key must be a key name or a + separated key chord.")
+    modifiers = []
+    main_keys = []
+    for part in parts:
+        if part in MODIFIER_KEYS:
+            modifiers.append(KEY_CODES[part])
+            continue
+        if part.startswith("vk:"):
+            try:
+                code = int(part[3:], 0)
+            except ValueError as exc:
+                raise ValueError("Invalid virtual-key code: " + part) from exc
+            if not 1 <= code <= 0xFE:
+                raise ValueError("Virtual-key code must be between 0x01 and 0xFE.")
+        else:
+            code = KEY_CODES.get(part)
+            if code is None and len(part) == 1:
+                code = ord(part.upper())
+            if code is None:
+                raise ValueError("Unknown key '" + part + "'. Use a key name, F1-F24, a character, or vk:0xNN.")
+        main_keys.append(code)
+    if len(main_keys) != 1:
+        raise ValueError("A key chord must contain exactly one non-modifier key.")
+    return modifiers, main_keys[0]
+
 
 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
@@ -257,14 +314,21 @@ def desktop_action(action, config, budget_state, approved_permission=False):
         return "Typed " + str(len(text)) + " characters."
 
     if kind == "press_key":
-        name = str(action["key"]).lower()
-        if name not in KEY_CODES:
-            return "Refused: key '" + name + "' is not on the allowed list."
+        name = str(action["key"]).strip()
+        try:
+            modifiers, vk = _resolve_key_chord(name)
+        except ValueError as exc:
+            return "Invalid key: " + str(exc)
         if settings["dry_run"]:
             _log("DRY RUN press_key " + name)
             return "Dry run: key press was logged, not performed."
-        vk = KEY_CODES[name]
-        _send([_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP)])
+        events = []
+        for modifier in modifiers:
+            events.append(_key(vk=modifier))
+        events.extend([_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP)])
+        for modifier in reversed(modifiers):
+            events.append(_key(vk=modifier, flags=KEYEVENTF_KEYUP))
+        _send(events)
         _log("KEY " + name + " in " + repr(title[:80]))
         return "Pressed " + name + "."
 
@@ -298,7 +362,7 @@ Use the computer to do real work in suitable installed applications. You may dis
 move_mouse: {"type":"move_mouse","x":100,"y":200}
 click: {"type":"click","x":100,"y":200,"button":"left"}
 type_text: {"type":"type_text","text":"text to type"}
-press_key: {"type":"press_key","key":"enter"}  (allowed: enter, tab, escape, backspace, space, arrows, home, end, pageup, pagedown)
+press_key: {"type":"press_key","key":"F5"}; also supports letters, digits, punctuation, F1-F24, navigation/system/media keys, chords such as "ctrl+shift+s", and any Windows virtual key via "vk:0xNN".
 launch_program: {"type":"launch_program","name":"Program name","reason":"why"}  (allowlisted or explicitly approved once by the owner)
 
 Rules:
