@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import kxko
 
@@ -46,7 +47,7 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
 
     def test_stop_control_is_actionable_while_a_commitment_exists(self):
         message = [("m1", "c1", "message", "Stop working on this task.")]
-        with unittest.mock.patch.object(
+        with patch.object(
             kxko, "get_persistent_owner_commitments",
             return_value=[{"goal_id": 1, "instruction": "Keep working on the project."}],
         ):
