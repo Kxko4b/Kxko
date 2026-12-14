@@ -1146,6 +1146,9 @@ def owner_task_replaces_active_work(messages):
     if not messages:
         return False
     body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
+    # Explicitly stopping a sticky commitment is itself an owner task-control action.
+    if owner_explicitly_stops_persistent_work(body):
+        return True
     new_task_patterns = (
         # Explicit PRIORITY: prefixes may be followed directly by an imperative.
         r"^\s*new\s+task\s*:",
