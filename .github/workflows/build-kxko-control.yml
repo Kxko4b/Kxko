@@ -69,6 +69,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
       - name: Test agent loop policy
         run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
+      - name: Test persistent owner commitments
+        run: python -m unittest discover -s tests -p 'test_persistent_owner_commitments.py' -v
       - name: Test source file tools (ranged read, search, patch)
         run: python -m unittest discover -s tests -p 'test_source_tools.py' -v
       - name: Test local vision and worksheet image reading
