@@ -27,6 +27,7 @@ import hashlib
 import uuid
 import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from browser_tools import browser_action
 import blender_tools
@@ -77,6 +78,75 @@ SELF_AUTHORED_TOOLS_DIR = ROOT / "kxko_tools"
 MAX_FILE_SIZE = 100 * 1024 * 1024
 MAX_ACTIONS_PER_CYCLE = 1
 MAX_MEMORY_CONTENT_CHARS = 20000
+
+# Roblox visual QA is an optional observer. Run it outside the action/cycle
+# thread so a slow cloud or local vision provider never stalls useful work.
+_ROBLOX_VISUAL_QA_EXECUTOR = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="kxko-roblox-visual-qa"
+)
+_ROBLOX_VISUAL_QA_LOCK = threading.Lock()
+_ROBLOX_VISUAL_QA_FUTURE = None
+_ROBLOX_VISUAL_QA_JOB_ID = None
+
+
+def _finish_roblox_visual_qa(future, job_id):
+    global _ROBLOX_VISUAL_QA_FUTURE, _ROBLOX_VISUAL_QA_JOB_ID
+    try:
+        observation = future.result()
+        status = observation.get("status", "unavailable") if isinstance(observation, dict) else "unavailable"
+        if status == "analysed":
+            report = observation.get("report", {})
+            print(
+                "ROBLOX VISUAL QA COMPLETE | job=" + job_id
+                + " | provider=" + str(observation.get("provider", "unknown"))
+                + " | model=" + str(observation.get("model", "unknown"))
+                + " | confidence=" + str(report.get("confidence", "low"))
+                + " | " + str(report.get("summary", ""))[:500]
+            )
+        else:
+            reason = observation.get("reason", "unknown") if isinstance(observation, dict) else "invalid result"
+            print("ROBLOX VISUAL QA UNAVAILABLE | job=" + job_id + " | " + str(reason)[:500])
+    except Exception as error:
+        print(
+            "ROBLOX VISUAL QA BACKGROUND ERROR | job=" + job_id + " | "
+            + type(error).__name__ + ": " + str(error)[:400]
+        )
+    finally:
+        with _ROBLOX_VISUAL_QA_LOCK:
+            if _ROBLOX_VISUAL_QA_FUTURE is future:
+                _ROBLOX_VISUAL_QA_FUTURE = None
+                _ROBLOX_VISUAL_QA_JOB_ID = None
+
+
+def _schedule_roblox_visual_qa(endpoint, gateway_url, agent_key, brief):
+    """Schedule optional screenshot analysis without blocking the agent cycle."""
+    global _ROBLOX_VISUAL_QA_FUTURE, _ROBLOX_VISUAL_QA_JOB_ID
+    with _ROBLOX_VISUAL_QA_LOCK:
+        if _ROBLOX_VISUAL_QA_FUTURE is not None and not _ROBLOX_VISUAL_QA_FUTURE.done():
+            return {
+                "status": "pending",
+                "job_id": _ROBLOX_VISUAL_QA_JOB_ID,
+                "note": "A previous visual inspection is still running; this cycle will continue.",
+            }
+        job_id = uuid.uuid4().hex[:12]
+        future = _ROBLOX_VISUAL_QA_EXECUTOR.submit(
+            inspect_roblox_studio,
+            endpoint=endpoint,
+            gateway_url=gateway_url,
+            agent_key=agent_key,
+            timeout=35,
+            brief=brief,
+        )
+        _ROBLOX_VISUAL_QA_FUTURE = future
+        _ROBLOX_VISUAL_QA_JOB_ID = job_id
+        future.add_done_callback(
+            lambda completed, current_job=job_id: _finish_roblox_visual_qa(completed, current_job)
+        )
+        return {
+            "status": "pending",
+            "job_id": job_id,
+            "note": "Visual QA is running in the background; the agent cycle can continue immediately.",
+        }
 # A parked owner task is re-probed for a verified recovery on this cadence. The
 # scheduler must not re-enter its model session on every tick while it waits.
 OWNER_REVIEW_RETRY_SECONDS = 900
@@ -6455,19 +6525,13 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 "scenery_batch",
             }
         ):
-            print("ROBLOX VISUAL QA: capturing the existing Studio window...")
-            visual = inspect_roblox_studio(
+            print("ROBLOX VISUAL QA: scheduling screenshot analysis in the background...")
+            result["visual_inspection"] = _schedule_roblox_visual_qa(
                 endpoint=CONFIG.get("endpoint", "http://127.0.0.1:11434"),
                 gateway_url=CONFIG.get("ai_fallback", {}).get("openrouter_assist_url", ""),
                 agent_key=os.environ.get("KXKO_AGENT_SECRET", "").strip(),
-                timeout=240,
                 brief=json.dumps(arguments, ensure_ascii=False),
             )
-            result["visual_inspection"] = visual
-            if visual.get("status") == "analysed":
-                print("ROBLOX VISUAL QA: analysed with", visual.get("provider", "unknown"), "/", visual.get("model", "unknown"))
-            else:
-                print("ROBLOX VISUAL QA unavailable:", visual.get("reason", "unknown"))
         return json.dumps(result, ensure_ascii=False)
 
     if kind == "blender_edit":
