@@ -290,17 +290,40 @@ class SupabaseToolTransport:
         local_messages = self._ollama_compatible_messages(messages)
         if len(local_messages) > 7:
             local_messages = [local_messages[0], *local_messages[-6:]]
+        local_messages = self._ollama_compatible_messages(local_messages)
+        total_chars = 0
+        compacted_messages = []
         for index, item in enumerate(local_messages):
             content = item.get("content")
-            if isinstance(content, str) and len(content) > 4200:
-                local_messages[index] = {
-                    **item,
-                    "content": content[:2600] + "\\n[Earlier context compacted for local Ollama]\\n" + content[-900:],
+            if isinstance(content, str):
+                limit = 1800 if index == 0 else 1100
+                content = content[:limit]
+                remaining = max(0, 9000 - total_chars)
+                content = content[:remaining]
+                total_chars += len(content)
+                item = {**item, "content": content}
+            compacted_messages.append(item)
+        local_messages = compacted_messages
+
+        def compact_local_schema(value: Any, depth: int = 0) -> Any:
+            if depth > 7:
+                return {}
+            if isinstance(value, dict):
+                return {
+                    key: (child[:100] if key == "description" and isinstance(child, str)
+                          else compact_local_schema(child, depth + 1))
+                    for key, child in value.items()
+                    if key not in {"examples", "default", "title"}
                 }
+            if isinstance(value, list):
+                return [compact_local_schema(child, depth + 1) for child in value[:24]]
+            return value
+
         for item in local_tools:
             function = item.get("function")
             if isinstance(function, dict):
-                function["description"] = str(function.get("description") or "")[:260]
+                function["description"] = str(function.get("description") or "")[:180]
+                function["parameters"] = compact_local_schema(function.get("parameters") or {})
         payload = {
             "model": self.local_model,
             "messages": local_messages,
