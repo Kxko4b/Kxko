@@ -139,14 +139,16 @@ def _schedule_roblox_visual_qa(endpoint, gateway_url, agent_key, brief):
         )
         _ROBLOX_VISUAL_QA_FUTURE = future
         _ROBLOX_VISUAL_QA_JOB_ID = job_id
-        future.add_done_callback(
-            lambda completed, current_job=job_id: _finish_roblox_visual_qa(completed, current_job)
-        )
-        return {
-            "status": "pending",
-            "job_id": job_id,
-            "note": "Visual QA is running in the background; the agent cycle can continue immediately.",
-        }
+    # Register outside the lock: add_done_callback executes immediately when
+    # the future has already completed, and the callback also acquires this lock.
+    future.add_done_callback(
+        lambda completed, current_job=job_id: _finish_roblox_visual_qa(completed, current_job)
+    )
+    return {
+        "status": "pending",
+        "job_id": job_id,
+        "note": "Visual QA is running in the background; the agent cycle can continue immediately.",
+    }
 # A parked owner task is re-probed for a verified recovery on this cadence. The
 # scheduler must not re-enter its model session on every tick while it waits.
 OWNER_REVIEW_RETRY_SECONDS = 900
