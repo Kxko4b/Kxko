@@ -1757,10 +1757,18 @@ class ContinuousToolAgent:
                 self._poll_owner_inbox()
 
     def _unreplied_owner_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, str]]:
-        """Return injected owner messages that have not received a delivered phone_reply."""
+        """Return owner messages without any successful delivered reply in this transcript.
+
+        Owner inbox snapshots can appear in several successive user payloads while a
+        live task is running. A chronological add/pop pass re-added an old message
+        when a later snapshot repeated it, causing Kxko to send multiple different
+        acknowledgements for the same message ID. Collect messages and delivered
+        reply IDs independently, then subtract globally.
+        """
         if "phone_reply" not in self.tool_specs:
             return []
         pending: dict[str, dict[str, str]] = {}
+        replied_ids: set[str] = set()
         tool_results = {
             str(item.get("tool_call_id")): str(item.get("content", ""))
             for item in messages
@@ -1784,7 +1792,7 @@ class ContinuousToolAgent:
                         continue
                     message_id = str(row.get("message_id") or "").strip()
                     conversation_id = str(row.get("conversation_id") or "").strip()
-                    if message_id:
+                    if message_id and message_id not in pending:
                         pending[message_id] = {
                             "message_id": message_id[:100],
                             "conversation_id": conversation_id[:100],
@@ -1802,8 +1810,13 @@ class ContinuousToolAgent:
                         continue
                     try:
                         result = json.loads(result_text)
-                        if isinstance(result, str):
-                            result = json.loads(result)
+                        for _ in range(3):
+                            if isinstance(result, str):
+                                result = json.loads(result)
+                            elif isinstance(result, Mapping) and isinstance(result.get("result"), str):
+                                result = json.loads(result["result"])
+                            else:
+                                break
                     except (TypeError, ValueError):
                         continue
                     if not isinstance(result, Mapping) or result.get("success") is not True:
@@ -1812,9 +1825,8 @@ class ContinuousToolAgent:
                         continue
                     processed = result.get("message_ids_processed", [])
                     if isinstance(processed, list):
-                        for message_id in processed:
-                            pending.pop(str(message_id), None)
-        return list(pending.values())
+                        replied_ids.update(str(message_id) for message_id in processed if message_id)
+        return [row for message_id, row in pending.items() if message_id not in replied_ids]
 
     def _owner_reply_required_result(self, pending: list[dict[str, str]]) -> dict[str, Any]:
         ids = [row["message_id"] for row in pending]
