@@ -1176,6 +1176,7 @@ def owner_instruction_requests_persistent_work(message):
     patterns = (
         r"\buntil\s+i\s+(?:tell|say|ask)\s+(?:you\s+)?(?:to\s+)?(?:stop|pause|cancel|change|switch|otherwise)\b",
         r"\buntil\s+i\s+tell\s+you\s+otherwise\b",
+        r"\buntil\s+i\s+tell\s+you\s+not\s+to\s+anymore\b",
         r"\bkeep\s+(?:working|building|developing|improving|maintaining)\b.{0,180}\b(?:until|unless)\b",
         r"\b(?:do\s+not|don't|never)\s+stop\s+working\b",
         r"\bcontinue\s+(?:working|developing|building)\b.{0,160}\buntil\b",
