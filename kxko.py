@@ -9058,7 +9058,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             for row in owner_task_messages if isinstance(row, (list, tuple)) and len(row) > 3
         )
     ):
-        follow_up_text = "\\n".join(
+        follow_up_text = "\n".join(
             "- " + redact_sensitive(str(row[3]))[:1000]
             for row in (owner_task_messages or [])[-4:]
             if isinstance(row, (list, tuple)) and len(row) > 3
@@ -9082,7 +9082,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if isinstance(recovery, dict) and recovery.get("mode") == "diagnosis_only":
             plan = nvidia_recovery_diagnosis.get("safe_repair_plan", [])
             verification = nvidia_recovery_diagnosis.get("verification_plan", "")
-            plan_lines = "\\n".join(
+            plan_lines = "\n".join(
                 "- " + str(item)[:700]
                 for item in plan[:8]
             ) if isinstance(plan, list) else "- " + str(plan)[:3000]
