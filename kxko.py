@@ -10115,6 +10115,31 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         # The model does not need to invent or restate its IDs.
                         message_ids = [expected_message_id]
                         conversation_id = expected_conversation_id
+            else:
+                # The owner may message Kxko while an existing task is running.
+                # Resolve the live-injected ID against the pending local inbox;
+                # never trust a model-generated or stale conversation target.
+                pending_rows = pending_phone_messages(limit=40)
+                requested_ids = set(message_ids)
+                matching_rows = [
+                    row for row in pending_rows
+                    if isinstance(row, (list, tuple)) and len(row) > 1
+                    and str(row[0] or "").strip() in requested_ids
+                ]
+                if not matching_rows and not requested_ids and len(pending_rows) == 1:
+                    matching_rows = [pending_rows[0]]
+                if not matching_rows:
+                    raise ValueError(
+                        "phone_reply must reference a currently pending owner message "
+                        "injected into this session."
+                    )
+                latest_owner_message = matching_rows[-1]
+                expected_message_id = str(latest_owner_message[0] or "").strip()
+                expected_conversation_id = str(latest_owner_message[1] or "").strip()
+                if not expected_message_id or not expected_conversation_id:
+                    raise ValueError("The pending owner message has no valid reply target.")
+                message_ids = [expected_message_id]
+                conversation_id = expected_conversation_id
             if not conversation_id or not body:
                 raise ValueError("phone_reply requires a conversation_id and non-empty body.")
             if roblox_plugin_repair_requested(
