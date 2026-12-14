@@ -7523,9 +7523,16 @@ CURRENT OWNER TASK IS THE SOURCE OF TRUTH:
 - Extract the requested outcome, target, constraints and acceptance criteria
   from those messages. Do not replace them with a prewritten task, a guessed
   project objective, a hardcoded Roblox/Kxko workflow or an older goal.
-- Persistent goals and project records are background context. They help
-  resolve references, but a newer owner instruction overrides them when it
-  changes, narrows, pauses or replaces the task.
+- PERSISTENT OWNER COMMITMENTS: when the task payload identifies an active
+  persistent owner commitment, it remains the primary task across cycles and
+  restarts. Unrelated follow-up messages, status questions, progress requests,
+  and conversational updates do not replace or pause it. Handle a brief
+  follow-up if needed, then resume concrete work on the persistent commitment.
+  Only an explicit owner instruction to stop, pause, cancel, or replace that
+  specific commitment releases it. Do not treat every new message as a new task.
+- Ordinary active goals and project records are context only. A clear newer
+  owner instruction may replace those ordinary tasks, but it cannot silently
+  replace a persistent owner commitment.
 - Choose tools and integrations because the current task needs them. Keep the
   full available toolset visible; task focus is guidance, not a tool allowlist.
   The host's validation, permissions, path policy, approval and safety checks
@@ -8777,6 +8784,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # The session tool-scope guards consult the live goal list. Keep it local
     # to this session instead of relying on an outer variable that is not in scope.
     goals = get_goals()
+    persistent_commitments = get_persistent_owner_commitments()
+    persistent_commitment = next(
+        (
+            item for item in persistent_commitments
+            if isinstance(active_goal, (list, tuple)) and len(active_goal) > 0
+            and str(item.get("goal_id")) == str(active_goal[0])
+        ),
+        persistent_commitments[0] if persistent_commitments else None,
+    )
     if not continuous_agent_enabled():
         return None
 
@@ -8787,6 +8803,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         goal_text = str(
             context.get("approval_wait_goal")
             or "Independent project progress while an owner approval is pending"
+        )[:2000]
+    elif persistent_commitment:
+        goal_text = str(
+            persistent_commitment.get("instruction")
+            or persistent_commitment.get("goal")
+            or (active_goal[1] if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1 else "Persistent owner task")
         )[:2000]
     elif owner_task_messages and len(owner_task_messages[-1]) > 3:
         goal_text = str(owner_task_messages[-1][3])[:2000]
@@ -9029,6 +9051,31 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if owner_task_messages and len(owner_task_messages[-1]) > 3
         else str(context.get("instruction") or goal_text)
     )
+    if persistent_commitment and not (
+        owner_task_messages
+        and any(
+            owner_explicitly_stops_persistent_work(str(row[3] or ""))
+            for row in owner_task_messages if isinstance(row, (list, tuple)) and len(row) > 3
+        )
+    ):
+        follow_up_text = "\\n".join(
+            "- " + redact_sensitive(str(row[3]))[:1000]
+            for row in (owner_task_messages or [])[-4:]
+            if isinstance(row, (list, tuple)) and len(row) > 3
+        )
+        task_instruction = (
+            "PERSISTENT OWNER COMMITMENT — THIS REMAINS THE PRIMARY TASK: "
+            + redact_sensitive(str(persistent_commitment.get("instruction") or goal_text))[:2500]
+            + "\\nContinue this task across cycles and restarts. Do not pause, abandon, "
+              "replace, or switch away from it because of unrelated follow-up messages, "
+              "status questions, progress requests, or conversational updates. Only an "
+              "explicit owner instruction to stop, pause, cancel, or replace this specific "
+              "commitment releases it. Handle any unrelated follow-up briefly, then return "
+              "to concrete progress on this same task. Do not repeatedly acknowledge; use "
+              "phone_reply only for genuinely new owner messages and then act.\\n"
+            + ("Recent owner follow-ups (context only; they do not replace the commitment):\\n" + follow_up_text
+               if follow_up_text else "")
+        )
 
     if isinstance(nvidia_recovery_diagnosis, dict):
         recovery = nvidia_recovery_diagnosis.get("verified_recovery", {})
