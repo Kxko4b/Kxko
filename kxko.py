@@ -10503,7 +10503,25 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             or default_model
         )
 
-    v2_transport = SupabaseToolTransport(model=selected_model, profile=profile)
+    # Keep emergency V2 Ollama fallback aligned with the user's configured
+    # local model instead of silently defaulting to qwen3:4b.
+    local_fallback_model = (
+        os.environ.get("KXKO_AGENT_LOCAL_MODEL", "").strip()
+        or str(CONFIG.get("model") or "qwen3:1.7b").strip()
+    )
+    local_fallback_timeout = int(
+        CONFIG.get("ai_fallback", {}).get("local_timeout_seconds", 180)
+    )
+    v2_transport = SupabaseToolTransport(
+        model=selected_model,
+        profile=profile,
+        local_model=local_fallback_model,
+        local_timeout_seconds=local_fallback_timeout,
+    )
+    print(
+        "KXKO V2 LOCAL FALLBACK | provider=ollama | model="
+        + local_fallback_model + " | think=false"
+    )
 
     def budgeted_v2_transport(messages, tools, model=None):
         # Count one logical agent decision. Provider/model fallbacks happen
