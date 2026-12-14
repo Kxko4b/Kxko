@@ -107,5 +107,29 @@ class CapabilityRegistryTests(unittest.TestCase):
             self.registry.register(**definition)
 
 
+    def test_unregister_removes_capability_and_allows_reregistration(self):
+        definition = {
+            "name": "desktop.inspect",
+            "category": "Desktop",
+            "description": "Inspect the active application window.",
+            "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            "handler": lambda _args: {"success": True},
+        }
+        self.registry.register(**definition)
+        self.assertEqual(len(self.registry), 1)
+
+        self.assertTrue(self.registry.unregister("desktop.inspect"))
+        self.assertEqual(len(self.registry), 0)
+        self.assertEqual(self.registry.discover(query="desktop.inspect")["matched"], 0)
+        self.assertFalse(self.registry.invoke("desktop.inspect", {})["success"])
+
+        # A second removal is a no-op, and the freed name can be registered
+        # again (the self-authored tool replacement path).
+        self.assertFalse(self.registry.unregister("desktop.inspect"))
+        self.registry.register(**definition)
+        self.assertEqual(len(self.registry), 1)
+        self.assertTrue(self.registry.invoke("desktop.inspect", {})["success"])
+
+
 if __name__ == "__main__":
     unittest.main()

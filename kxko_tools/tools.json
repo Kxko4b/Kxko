@@ -56,6 +56,37 @@
       "updated_at": "2026-12-14T16:27:33+0100",
       "verified": true
     },
+    "repo_insert_before": {
+      "category": "files",
+      "created_at": "2026-12-14T23:41:47+0100",
+      "description": "Insert text immediately before a unique anchor line in a repo-relative file (resolved from the Kxko repo root). Idempotent: returns already_present if the inserted text is already in the file. Errors if the anchor is missing or occurs more than once. Preserves the file's dominant line ending.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "description": "Exact anchor text (usually a full line) occurring exactly once",
+            "type": "string"
+          },
+          "path": {
+            "description": "Repo-relative file path, e.g. tests/test_capabilities.py",
+            "type": "string"
+          },
+          "text": {
+            "description": "Text to insert before the anchor; should normally end with a blank line",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "anchor",
+          "text"
+        ],
+        "type": "object"
+      },
+      "script": "tool_repo_insert_before.py",
+      "updated_at": "2026-12-14T23:41:48+0100",
+      "verified": true
+    },
     "repo_read_lines": {
       "category": "development",
       "created_at": "2026-12-14T20:43:27+0100",
