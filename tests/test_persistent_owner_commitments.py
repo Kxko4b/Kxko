@@ -44,6 +44,22 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
             "Stop working on the Roblox plugin project."
         ))
 
+    def test_stop_control_is_actionable_while_a_commitment_exists(self):
+        message = [("m1", "c1", "message", "Stop working on this task.")]
+        with unittest.mock.patch.object(
+            kxko, "get_persistent_owner_commitments",
+            return_value=[{"goal_id": 1, "instruction": "Keep working on the project."}],
+        ):
+            self.assertTrue(kxko.owner_message_requires_action(message))
+            self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+    def test_stop_and_replacement_instruction_is_a_new_owner_task(self):
+        message = [(
+            "m2", "c1", "message",
+            "Stop working on this task and start building the dashboard instead.",
+        )]
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
 
 if __name__ == "__main__":
     unittest.main()
