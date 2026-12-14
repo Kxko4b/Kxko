@@ -1416,6 +1416,10 @@ def owner_message_requires_action(messages):
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
+    # A clear cancellation is actionable when it targets a persisted commitment.
+    # Route it through the owner-control path instead of treating it as small talk.
+    if get_persistent_owner_commitments() and owner_explicitly_stops_persistent_work(body):
+        return True
     # Conversational phrasing such as "I want you to proceed on developing..."
     # is still an explicit work request. The old verb list omitted "proceed",
     # so Kxko sent a canned acknowledgement and never persisted the subtask.
