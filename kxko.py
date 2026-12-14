@@ -10719,17 +10719,31 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             else None
         ),
     )
+    persistent_goal = bool(
+        isinstance(active_goal, (list, tuple)) and active_goal
+        and any(
+            int(item.get("goal_id", -1)) == int(active_goal[0])
+            for item in get_persistent_owner_commitments()
+        )
+    )
     runtime_journal.set_status(
         runtime_task_id,
-        "completed" if result.status == "completed" else "paused",
+        "active" if result.status == "completed" and persistent_goal
+        else ("completed" if result.status == "completed" else "paused"),
         result.reason,
     )
     if result.status == "completed" and isinstance(active_goal, (list, tuple)) and active_goal:
-        with database_connection() as con:
-            con.execute(
-                "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
-                (now(), active_goal[0]),
+        if persistent_goal:
+            print(
+                "PERSISTENT OWNER COMMITMENT RETAINED: model completion does not "
+                "cancel the owner's instruction to continue until explicitly stopped."
             )
+        else:
+            with database_connection() as con:
+                con.execute(
+                    "UPDATE goals SET status='completed', updated=? WHERE id=? AND status='active'",
+                    (now(), active_goal[0]),
+                )
     remember("v2_agent_session", {
         "task_id": runtime_task_id,
         "status": result.status,
