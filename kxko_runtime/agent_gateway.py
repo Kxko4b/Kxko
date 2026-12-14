@@ -633,7 +633,11 @@ class SupabaseToolTransport:
                         "paid models are disabled",
                     ))
                 )
-                if error.code in {401, 402, 403, 429, 502, 503, 504} or catalogue_unavailable:
+                # Authentication failures (401/403) are configuration errors,
+                # not provider exhaustion: retrying other providers or local
+                # Ollama would only mask bad credentials, so they fall through
+                # to the immediate raise below instead of triggering fallback.
+                if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
                     fallback_reason = (
                         "primary model=" + candidate + " HTTP " + str(error.code)
                         + ": " + str(detail)[:1500]
@@ -680,6 +684,17 @@ class SupabaseToolTransport:
                 self._fallback_turns = 0
                 return result
             except Exception as hosted_error:
+                hosted_message = str(hosted_error)
+                # Deterministic rejections must surface loudly instead of being
+                # masked by a local retry: an unregistered tool call is a hard
+                # safety rejection, and 401/403 mean bad credentials that no
+                # fallback provider can fix.
+                if (
+                    "unregistered tool" in hosted_message
+                    or "HTTP 401" in hosted_message
+                    or "HTTP 403" in hosted_message
+                ):
+                    raise
                 print(
                     "KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:",
                     str(hosted_error)[:700],

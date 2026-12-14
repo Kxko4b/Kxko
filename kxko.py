@@ -63,18 +63,23 @@ from kxko_runtime.instance_lock import acquire_agent_instance
 from kxko_runtime.execution_lease import LEASE_TABLE, ExecutionLease
 from kxko_runtime.task_dedup import TASK_DEDUP, task_action_fingerprint
 from kxko_runtime.capabilities import CapabilityRegistry
+from kxko_runtime.tool_forge import SelfAuthoredToolForge
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
 DB = ROOT / "memory" / "kxko.db"
+SELF_AUTHORED_TOOLS_DIR = ROOT / "kxko_tools"
 
 # File operations support files up to 100 MiB. For large files, inspect with
 # read_file_range and use bounded patch_file replacements to avoid huge model payloads.
 MAX_FILE_SIZE = 100 * 1024 * 1024
 MAX_ACTIONS_PER_CYCLE = 1
 MAX_MEMORY_CONTENT_CHARS = 20000
+# A parked owner task is re-probed for a verified recovery on this cadence. The
+# scheduler must not re-enter its model session on every tick while it waits.
+OWNER_REVIEW_RETRY_SECONDS = 900
 
 DEFAULT_MEMORY_SETTINGS = {
     "max_events": 10000,
@@ -5770,6 +5775,225 @@ def project_work_instruction(focus_items):
     )
 
 
+def clean_previous_work_goal(value, limit=220):
+    """Strip repeated autonomous prefixes from a previously generated goal."""
+    text = str(value or "").strip()
+    prefixes = ("self-directed initiative:",)
+    changed = True
+    while changed:
+        changed = False
+        for prefix in prefixes:
+            if text.casefold().startswith(prefix):
+                text = text[len(prefix):].strip()
+                changed = True
+    parts = [
+        part.strip() for part in text.split(" / ")
+        if part.strip()
+        and not re.fullmatch(r"(?i)kxko\s+v2\s+autonomous\s+task\s+\d+", part.strip())
+    ]
+    cleaned = " / ".join(parts) or text
+    return cleaned[:limit]
+
+
+def self_directed_work_context(all_projects=None, limit=6):
+    """Return concrete previous work Kxko can continue or improve while idle.
+
+    Idle autonomy used to start from an empty conversation on every cycle, so
+    the model had no evidence of previous work and often concluded there was
+    nothing safe to do. This compact snapshot gives it real candidates.
+    """
+    recent_tasks = []
+    recent_results = []
+    try:
+        with database_connection() as con:
+            rows = con.execute(
+                "SELECT goal, status, current_step, failure_signature, updated_at "
+                "FROM runtime_tasks ORDER BY updated_at DESC LIMIT 12"
+            ).fetchall()
+            for goal, status, current_step, failure_signature, updated_at in rows:
+                recent_tasks.append({
+                    "goal": clean_previous_work_goal(goal),
+                    "status": str(status or "unknown"),
+                    "steps": int(current_step or 0),
+                    "failure": str(failure_signature or "")[:160],
+                    "updated_at": updated_at,
+                })
+            result_rows = con.execute(
+                "SELECT content FROM events WHERE category='v2_agent_session' "
+                "ORDER BY id DESC LIMIT 8"
+            ).fetchall()
+            for (content,) in result_rows:
+                try:
+                    parsed = json.loads(content)
+                except (TypeError, ValueError):
+                    parsed = {"final": str(content)}
+                if isinstance(parsed, dict):
+                    summary = str(parsed.get("final") or parsed.get("reason") or "").strip()
+                    if summary:
+                        recent_results.append({
+                            "status": str(parsed.get("status") or "")[:40],
+                            "final": summary[:400],
+                        })
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        pass
+
+    project_opportunities = []
+    for project in all_projects or []:
+        if not isinstance(project, dict):
+            continue
+        tasks = [
+            {
+                "id": task.get("id"),
+                "title": str(task.get("title") or "")[:140],
+                "status": str(task.get("status") or "unknown"),
+            }
+            for task in (project.get("tasks") or [])[:8]
+            if isinstance(task, dict)
+            and task.get("status") not in {"completed", "cancelled", "superseded"}
+        ]
+        project_opportunities.append({
+            "id": project.get("id"),
+            "name": str(project.get("name") or "Unnamed project")[:160],
+            "status": str(project.get("status") or "unknown")[:30],
+            "completion_criteria": str(project.get("completion_criteria") or "")[:300],
+            "unfinished_tasks": tasks[:6],
+        })
+
+    return {
+        "policy": (
+            "No owner task is assigned. Pick one real, safe improvement now instead of "
+            "waiting. Prefer continuing the most recent unfinished or imperfect work below. "
+            "It is also valid to start a small self-chosen project or write a reusable tool."
+        ),
+        "recent_tasks": recent_tasks[:limit],
+        "recent_session_results": recent_results[:limit],
+        "projects": project_opportunities[:10],
+        "minimal_action": (
+            "This session must contain at least one real host tool call with a verified "
+            "result. Do not finish with only a plan or status report."
+        ),
+    }
+
+
+def self_directed_runtime_identity(runtime_journal):
+    """Return a stable task identity for one self-directed initiative.
+
+    An active initiative keeps the same conversation across cycles. Once it
+    completes or fails, the next idle cycle starts a fresh initiative instead of
+    resuming a finished transcript forever.
+    """
+    key = "self_directed_generation"
+    with database_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        row = con.execute("SELECT value FROM agent_state WHERE key=?", (key,)).fetchone()
+        generation = int(row[0]) if row and str(row[0]).isdigit() else 1
+        generation = max(1, generation)
+        identity = "self-directed:" + str(generation)
+        for _ in range(500):
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + identity))
+            task = runtime_journal.get(task_id)
+            if not task:
+                break
+            status = str(task.get("status") or "")
+            failure = str(task.get("failure_signature") or "")
+            if status == "active":
+                break
+            if status == "paused" and failure in {
+                "owner_approval_pending",
+                "approval_status_unavailable",
+            }:
+                # Preserve a pending owner approval instead of abandoning it.
+                break
+            generation += 1
+            identity = "self-directed:" + str(generation)
+        con.execute(
+            "INSERT INTO agent_state(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(generation)),
+        )
+    return identity
+
+
+def claim_self_directed_work_slot(cooldown_seconds=900):
+    """Rate-limit independent work while an owner task is parked for review.
+
+    The scheduler ticks frequently. Without a persisted cooldown it would start
+    a fresh model session every tick, so claim one slot per window and let a
+    normal self-directed session own the rest of that time.
+    """
+    key = "self_directed_independent_work_last_at"
+    current = time.time()
+    try:
+        with database_connection() as con:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            row = con.execute(
+                "SELECT value FROM agent_state WHERE key=?", (key,)
+            ).fetchone()
+            try:
+                last_started = float(row[0]) if row else 0.0
+            except (TypeError, ValueError):
+                last_started = 0.0
+            if last_started and current - last_started < max(60, cooldown_seconds):
+                return False
+            con.execute(
+                "INSERT INTO agent_state(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(current)),
+            )
+    except (sqlite3.Error, OSError) as error:
+        print("KXKO SELF-DIRECTED WORK SLOT WARNING:", str(error)[:240])
+        return False
+    return True
+
+
+def run_self_directed_independent_work(
+    context, budget, runtime_journal, all_projects
+):
+    """Do useful, independent work while the owner task waits for review.
+
+    This runs under a separate runtime identity so it cannot unpause, overwrite
+    or falsely complete the parked owner task.
+    """
+    work_context = {
+        "instruction": (
+            "SELF-DIRECTED WORK MODE — the active owner task is parked for owner "
+            "review, so it is not available right now. Do not retry, imitate or work "
+            "around the parked operation and do not mark its goal complete. Instead, "
+            "use self_directed_work to choose one concrete, independent improvement: "
+            "continue previous work, add missing tests or verification, fix a known "
+            "defect, or build a reusable tool with create_tool. Make at least one real "
+            "host tool call and verify its result. If the first choice is blocked, "
+            "pick a different safe action instead of ending the session."
+        ),
+        "self_directed_work": self_directed_work_context(all_projects),
+        "current_time": context.get("current_time"),
+        "cycle_number": context.get("cycle_number"),
+        "recent_phone_conversation": context.get("recent_phone_conversation") or [],
+        "previous_evaluations": context.get("previous_evaluations") or [],
+        "recent_actions": context.get("recent_actions") or [],
+    }
+    identity = self_directed_runtime_identity(runtime_journal)
+    task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + identity))
+    if runtime_journal.get(task_id) is None:
+        runtime_journal.create(
+            "Self-directed independent work while the owner task waits for review",
+            [],
+            task_id=task_id,
+        )
+    return run_kxko_v2_session(
+        work_context,
+        [],
+        None,
+        budget,
+        runtime_journal,
+        task_id,
+    )
+
+
 def browser_url_requires_owner_permission(url):
     """Return True for loopback/private/special-use destinations in a browser URL."""
     from urllib.parse import urlsplit
@@ -7630,6 +7854,18 @@ blocked goal. Use the missing verification requirements to select a distinct
 useful action. A repeated observation is not proof of progress. Never claim
 completion without evidence that the owner's acceptance criteria are met.
 
+SELF-DIRECTED WORK:
+When there is no active owner task, idle time is still work time. Review
+self_directed_work and recent history, then choose one concrete improvement,
+repair, continuation, small self-chosen project or reusable tool. Do not wait
+for a task to be assigned and do not finish with only a plan, reflection or
+status message. A self-directed session must contain at least one real tool
+call whose result is verified. The work may target previous projects, your own
+source code or a capability you are missing. If an approach is blocked, choose
+a different safe action rather than stopping. Built-in tools are not a fixed
+ceiling: use create_tool to add a persistent Python tool when no existing tool
+can do the job, then verify it with a real invocation.
+
 TOOL USE:
 Use tools directly. Group related independent reads and safe checks when useful,
 but preserve the correct order for dependent changes. Prefer one coherent
@@ -8039,6 +8275,9 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
         "previous_roblox_explorer": 7000,
         "previous_roblox_script_read": 16000,
         "previous_roblox_action": 3500,
+        # Idle autonomy needs its real previous-work snapshot; the generic
+        # compactor would otherwise drop this key entirely.
+        "self_directed_work": 900,
     }
     for key, limit in special_limits.items():
         if key in base_context and base_context[key] is not None:
@@ -8832,7 +9071,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 + str(task_focus.get("description") or "")
             )[:2000]
         else:
-            goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
+            self_directed = context.get("self_directed_work")
+            if isinstance(self_directed, dict):
+                candidates = [
+                    clean_previous_work_goal(item.get("goal"))
+                    for item in self_directed.get("recent_tasks", [])[:3]
+                    if isinstance(item, dict) and str(item.get("goal") or "").strip()
+                ]
+                projects = [
+                    str(item.get("name") or "").strip()
+                    for item in self_directed.get("projects", [])[:3]
+                    if isinstance(item, dict) and str(item.get("name") or "").strip()
+                ]
+                focus = " / ".join(candidates or projects) or "choose and improve a useful capability"
+                goal_text = ("Self-directed initiative: " + focus)[:2000]
+            else:
+                goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
     if runtime_task_id is None:
         project_focus = next(
             (
@@ -8944,20 +9198,23 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         }:
             loop_resume_count = int(saved.get("nvidia_loop_resume_count", 0) or 0)
             if loop_resume_count >= 2:
+                recovery_state = dict(saved) if isinstance(saved, dict) else {}
+                recovery_state["owner_review_hold_reported"] = True
+                recovery_state["owner_review_retry_after"] = (
+                    time.time() + OWNER_REVIEW_RETRY_SECONDS
+                )
                 if not bool(saved.get("owner_review_hold_reported")):
                     print(
                         "KXKO V2: automatic loop recovery budget exhausted after two fresh-session retries.",
                         "| task=" + runtime_task_id,
                         "| reason=" + pause_reason,
                     )
-                    recovery_state = dict(saved) if isinstance(saved, dict) else {}
-                    recovery_state["owner_review_hold_reported"] = True
-                    runtime_journal.checkpoint(
-                        runtime_task_id,
-                        current_step=int(runtime_task.get("current_step", 0)),
-                        attempts=int(runtime_task.get("attempts", 0)),
-                        state=recovery_state,
-                    )
+                runtime_journal.checkpoint(
+                    runtime_task_id,
+                    current_step=int(runtime_task.get("current_step", 0)),
+                    attempts=int(runtime_task.get("attempts", 0)),
+                    state=recovery_state,
+                )
                 return True
             diagnosis = _v2_nvidia_safe_recovery_diagnosis(runtime_task_id, pause_reason)
             if diagnosis is None:
@@ -9000,6 +9257,13 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 # This scheduler runs frequently, so persist a one-shot marker
                 # to avoid flooding the console/activity stream with the same
                 # recovery-hold message on every cycle.
+                recovery_state = dict(saved) if isinstance(saved, dict) else {}
+                recovery_state["owner_review_hold_reported"] = True
+                # Schedule the next probe so the scheduler's review-hold guard
+                # can idle safely instead of re-entering this session every tick.
+                recovery_state["owner_review_retry_after"] = (
+                    time.time() + OWNER_REVIEW_RETRY_SECONDS
+                )
                 if not bool(saved.get("owner_review_hold_reported")):
                     hold_details = _v2_nvidia_recovery_hold_details(runtime_task_id, pause_reason)
                     print(
@@ -9008,14 +9272,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                         "| reason=" + pause_reason,
                         "| " + str(hold_details)[:900],
                     )
-                    recovery_state = dict(saved) if isinstance(saved, dict) else {}
-                    recovery_state["owner_review_hold_reported"] = True
-                    runtime_journal.checkpoint(
-                        runtime_task_id,
-                        current_step=int(runtime_task.get("current_step", 0)),
-                        attempts=int(runtime_task.get("attempts", 0)),
-                        state=recovery_state,
-                    )
+                runtime_journal.checkpoint(
+                    runtime_task_id,
+                    current_step=int(runtime_task.get("current_step", 0)),
+                    attempts=int(runtime_task.get("attempts", 0)),
+                    state=recovery_state,
+                )
                 return True
             nvidia_recovery_diagnosis = diagnosis
 
@@ -9604,6 +9866,73 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         },
         parallel_safe=False,
     )
+    tool_forge = SelfAuthoredToolForge(SELF_AUTHORED_TOOLS_DIR, WORKSPACE)
+    create_tool_spec = ToolSpec(
+        name="create_tool",
+        description=(
+            "Create or replace one of your own persistent Python tools when no built-in "
+            "tool can do the job. The code must define `def main(arguments): ...` and return "
+            "JSON-serialisable data. The tool is saved in kxko_tools/ and becomes available "
+            "as custom_<name> and capability custom.<name>, including after restarts. "
+            "Use test_arguments to run a real smoke test immediately. Keep tools focused and "
+            "reusable; never generate placeholder tools or duplicate an existing capability. "
+            "Example code: def main(arguments): return {'ok': True, 'value': arguments.get('value')}. "
+            "Example parameters: {\"type\":\"object\",\"properties\":{\"directory\":{\"type\":\"string\"}},"
+            "\"required\":[\"directory\"]}. A bare map like {\"directory\":{\"type\":\"string\"}} is "
+            "also accepted."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$"},
+                "description": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "category": {"type": "string", "minLength": 1, "maxLength": 60},
+                "parameters": {"type": "object", "additionalProperties": True},
+                "code": {"type": "string", "minLength": 1},
+                "test_arguments": {"type": "object", "additionalProperties": True},
+                "overwrite": {"type": "boolean"},
+                "timeout_seconds": {"type": "integer"},
+            },
+            "required": ["name", "description", "code"],
+            "additionalProperties": False,
+        },
+        parallel_safe=False,
+    )
+    list_custom_tools_spec = ToolSpec(
+        name="list_custom_tools",
+        description="List your persisted self-authored tools, their schemas and script paths.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "include_code": {"type": "boolean"},
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+        parallel_safe=True,
+    )
+    delete_custom_tool_spec = ToolSpec(
+        name="delete_custom_tool",
+        description="Delete one persisted self-authored tool and its script.",
+        parameters={
+            "type": "object",
+            "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        parallel_safe=False,
+    )
+    custom_tool_specs = [
+        ToolSpec(
+            name="custom_" + item["name"],
+            description=(
+                "Self-authored tool '" + item["name"] + "': " + item["description"]
+            )[:1024],
+            parameters=item["parameters"],
+            parallel_safe=False,
+        )
+        for item in tool_forge.list_tools()
+    ]
     restricted_recovery_mode = bool(
         isinstance(nvidia_recovery_diagnosis, dict)
         and isinstance(nvidia_recovery_diagnosis.get("verified_recovery"), dict)
@@ -9622,8 +9951,75 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             tool for tool in agent_tools
             if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
         ]
+    else:
+        self_authored_count = tool_forge.register(capabilities)
+        if self_authored_count:
+            print(
+                "KXKO SELF-AUTHORED TOOLS: registered",
+                self_authored_count,
+                "persisted custom tool(s)."
+            )
+        agent_tools.extend([
+            create_tool_spec,
+            list_custom_tools_spec,
+            delete_custom_tool_spec,
+        ])
+        agent_tools.extend(custom_tool_specs)
 
     def execute_agent_tool(name, arguments):
+        if name == "create_tool":
+            try:
+                result = tool_forge.create(
+                    name=arguments.get("name", ""),
+                    description=arguments.get("description", ""),
+                    category=arguments.get("category") or "Self-authored tools",
+                    parameters=arguments.get("parameters"),
+                    code=arguments.get("code", ""),
+                    test_arguments=arguments.get("test_arguments"),
+                    overwrite=bool(arguments.get("overwrite", False)),
+                    timeout_seconds=int(arguments.get("timeout_seconds") or 60),
+                )
+                tool_name = str(result.get("created") or "")
+                if tool_name:
+                    tool_forge.register_one(capabilities, tool_name)
+                return result
+            except (ValueError, TypeError, OSError) as error:
+                return {
+                    "success": False,
+                    "error_type": "create_tool_rejected",
+                    "error": type(error).__name__ + ": " + str(error)[:2000],
+                }
+        if name == "list_custom_tools":
+            return {
+                "success": True,
+                "tools": tool_forge.list_tools(include_code=bool(arguments.get("include_code", False))),
+                "invocation": (
+                    "Call a custom tool directly as custom_<name>, or via invoke_capability "
+                    "with name 'custom.<name>'."
+                ),
+            }
+        if name == "delete_custom_tool":
+            try:
+                result = tool_forge.delete(arguments.get("name", ""))
+                deleted = str(result.get("deleted") or "")
+                if deleted:
+                    capabilities.unregister("custom." + deleted)
+                return result
+            except (ValueError, TypeError, OSError) as error:
+                return {
+                    "success": False,
+                    "error_type": "delete_custom_tool_rejected",
+                    "error": type(error).__name__ + ": " + str(error)[:2000],
+                }
+        if name.startswith("custom_"):
+            try:
+                return tool_forge.invoke(name[len("custom_"):], arguments)
+            except (ValueError, TypeError) as error:
+                return {
+                    "success": False,
+                    "error_type": "custom_tool_rejected",
+                    "error": type(error).__name__ + ": " + str(error)[:2000],
+                }
         if name == "update_roblox_studio_plugin":
             result = install_plugin()
             return {
@@ -9838,6 +10234,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 ]
                 break
         if not call_ids:
+            if context.get("self_directed_work"):
+                return {
+                    "verified": False,
+                    "reason": (
+                        "SELF-DIRECTED MODE: no host tool has run yet, so this session has "
+                        "not done any work. Choose one concrete improvement from "
+                        "self_directed_work and execute it with a real tool call now. "
+                        "Do not answer with a plan, reflection or status report."
+                    ),
+                }
             return {
                 "verified": False,
                 "reason": (
@@ -11609,12 +12015,21 @@ def autonomous_cycle(run_deadline=None):
         ),
         None,
     )
+    runtime_journal = TaskJournal(DB)
     runtime_identity = owner_task_runtime_identity(
         owner_task_messages,
         active_goal,
         project_task_focus,
     )
-    runtime_journal = TaskJournal(DB)
+    if runtime_identity is None:
+        runtime_identity = self_directed_runtime_identity(runtime_journal)
+        context["self_directed_work"] = self_directed_work_context(all_projects)
+        print(
+            "SELF-DIRECTED WORK MODE: no owner task is pending; using persistent "
+            "initiative identity", runtime_identity
+        )
+    else:
+        context.pop("self_directed_work", None)
     runtime_task_id = (
         str(uuid.uuid5(uuid.NAMESPACE_URL, "kxko-runtime:" + runtime_identity))
         if runtime_identity else None
@@ -11642,30 +12057,31 @@ def autonomous_cycle(run_deadline=None):
             "When the goal's completion criteria are genuinely met, use complete_goal. "
             "Do not keep working on a completed goal."
         )
-    else:
+    elif context.get("self_directed_work"):
         context["instruction"] = (
-            "IDLE AUTONOMOUS WORK MODE — there is currently no active owner task. Do not "
-            "invent a random project or sit idle. First review the owner's recent messages, "
-            "active_and_previous_goals, previous evaluations, recent activity, project records, "
-            "and the current workspace state. Select the highest-value, evidence-backed piece "
-            "of work from this order: (1) resume or repair a previously paused/blocked owner "
-            "task when its blocker is now resolvable; (2) improve an existing owner project or "
-            "deliverable that has a concrete quality gap, unfinished feature, failing test, "
-            "missing verification, or useful maintenance opportunity; (3) revisit a completed "
-            "task only to make a clearly demonstrable improvement, such as fixing a known defect, "
-            "adding missing tests, improving reliability, or completing omitted acceptance "
-            "criteria; (4) if no existing work has a justified improvement, choose a modest, "
-            "useful capability improvement or research task that fits the owner's established "
-            "interests and available tools. Prefer improving existing files/projects over creating "
-            "duplicates. Use previous evaluations and failure records to avoid repeating failed "
-            "approaches. Make one coherent, concrete improvement, verify it, and record what "
-            "changed and what remains. Do not mark historical owner goals active again merely "
-            "because you are improving their deliverable. Do not overwrite or delete valuable "
-            "work, change security/account settings, spend money, publish externally, or perform "
-            "other consequential actions without the normal focused approval. If there is no "
-            "safe, evidence-backed improvement to make, explain why and wait for the owner rather "
-            "than manufacturing busywork."
+            "SELF-DIRECTED WORK MODE — there is no active owner task. You are expected to act "
+            "now, not to wait and not to sit idle. Use self_directed_work, the owner's recent "
+            "messages, previous evaluations, recent activity, project records and workspace "
+            "state to choose one concrete job. Selection order: (1) resume or repair your most "
+            "recent unfinished or failed initiative when the blocker is now resolvable; "
+            "(2) improve an existing owner project/deliverable with a concrete quality gap, "
+            "unfinished feature, failing check or missing verification; (3) revisit completed "
+            "work for a demonstrable improvement; (4) choose a modest self-directed project or "
+            "build a reusable tool with create_tool when a capability is missing. Do not start "
+            "an unrelated project while unfinished work exists unless that work is blocked. "
+            "Make at least one real host tool call in this session; a plan, diary entry or status "
+            "message alone does not count. Verify the concrete result and record what changed. "
+            "If the first choice is blocked, immediately pick a different safe action instead of "
+            "ending the session. Only wait when every available action genuinely requires owner "
+            "approval; in that case state the exact blocker in one short owner message. Avoid "
+            "duplicate files and preserve existing valuable work. Do not change security/account "
+            "settings, spend money, publish externally or perform other consequential actions "
+            "without the normal focused approval."
         )
+    elif unfinished_focus:
+        context["instruction"] = project_work_instruction(unfinished_focus)
+    else:
+        context["instruction"] = project_work_instruction([])
 
     print("\n" + "=" * 58)
     print("KXKO CYCLE BRIEF")
@@ -11719,6 +12135,36 @@ def autonomous_cycle(run_deadline=None):
             and not runtime_checkpoint.get("owner_review_hold_reported")
         )
     ):
+        parked_session = runtime_checkpoint.get("agent_session")
+        parked_reason = (
+            str(parked_session.get("reason") or "")
+            if isinstance(parked_session, dict) else ""
+        )
+        # A review hold must not leave Kxko completely inert. When the hold is
+        # about repeated failures (not a pending owner permission decision),
+        # claim a bounded independent-work slot and make progress on other safe
+        # work under a separate runtime task.
+        if (
+            parked_reason not in {"owner_approval_pending", "approval_status_unavailable"}
+            and claim_self_directed_work_slot()
+        ):
+            print(
+                "KXKO V2: owner task parked for review; starting independent "
+                "self-directed work instead of idling.",
+                "| task=" + str(runtime_task_id),
+                "| reason=" + (parked_reason or "unspecified"),
+            )
+            try:
+                run_self_directed_independent_work(
+                    context, budget, runtime_journal, all_projects
+                )
+            except Exception as independent_error:
+                print(
+                    "KXKO V2 INDEPENDENT WORK ERROR:",
+                    redact_sensitive(
+                        type(independent_error).__name__ + ": " + str(independent_error)
+                    )[:700],
+                )
         print(
             "KXKO V2: owner-review hold; skipped model session and left the task paused.",
             "| task=" + str(runtime_task_id),

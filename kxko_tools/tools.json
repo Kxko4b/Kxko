@@ -1,0 +1,118 @@
+{
+  "tools": {
+    "file_grep": {
+      "category": "development",
+      "created_at": "2026-12-14T20:33:21+0100",
+      "description": "Search text files under the Kxko repo for a regex and return file:line matches. Paths are repo-relative files or directories; defaults to tests/ and kxko_runtime/. Skips .git and __pycache__.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "max_results": {
+            "description": "Maximum matches to return, default 50",
+            "type": "integer"
+          },
+          "paths": {
+            "description": "Repo-relative files/directories to search",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "description": "Regular expression to search for",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "script": "tool_file_grep.py",
+      "updated_at": "2026-12-14T20:33:25+0100",
+      "verified": true
+    },
+    "py_compile_check": {
+      "category": "development",
+      "created_at": "2026-12-14T16:27:33+0100",
+      "description": "Syntax-check one or more Python files (paths relative to the Kxko workspace root or absolute) without executing them. Returns per-file ok/error with line numbers. Useful for fast verification after edits.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "description": "Python file paths, relative to workspace root or absolute.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "script": "tool_py_compile_check.py",
+      "updated_at": "2026-12-14T16:27:33+0100",
+      "verified": true
+    },
+    "repo_read_lines": {
+      "category": "development",
+      "created_at": "2026-12-14T20:43:27+0100",
+      "description": "Read numbered lines from a repo-relative file (resolved from the Kxko repo root, parent of kxko_tools). Returns the requested line range plus total line count. Useful when workspace file tools resolve a different root.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "end_line": {
+            "description": "Last line inclusive, default start+80",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Repo-relative file path, e.g. kxko_runtime/capabilities.py",
+            "type": "string"
+          },
+          "start_line": {
+            "description": "First line (1-based), default 1",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "script": "tool_repo_read_lines.py",
+      "updated_at": "2026-12-14T20:43:28+0100",
+      "verified": true
+    },
+    "run_unittests": {
+      "category": "development",
+      "created_at": "2026-12-14T20:32:19+0100",
+      "description": "Run named unittest modules (e.g. tests.test_tool_forge) in a subprocess from the Kxko repo root and return structured pass/fail counts plus the tail of output. Only accepts dotted module names under tests.; rejects paths, shell syntax and arbitrary commands.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "modules": {
+            "description": "Dotted unittest module names, e.g. ['tests.test_tool_forge']",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeout_seconds": {
+            "description": "Per-invocation timeout, default 120, max 300",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "modules"
+        ],
+        "type": "object"
+      },
+      "script": "tool_run_unittests.py",
+      "updated_at": "2026-12-14T20:32:27+0100",
+      "verified": true
+    }
+  },
+  "version": 1
+}

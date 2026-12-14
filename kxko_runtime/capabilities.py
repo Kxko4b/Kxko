@@ -73,6 +73,11 @@ class CapabilityRegistry:
                 raise ValueError("Capability is already registered: " + name)
             self._items[name] = item
 
+    def unregister(self, name: str) -> bool:
+        """Remove one capability so a self-authored replacement can be registered."""
+        with self._lock:
+            return self._items.pop(str(name), None) is not None
+
     def register_action_tools(
         self,
         tools: Iterable[Any],

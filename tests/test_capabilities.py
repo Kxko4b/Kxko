@@ -32,8 +32,15 @@ class CapabilityRegistryTests(unittest.TestCase):
 
         result = self.registry.discover(query="plugin", category="Roblox")
         self.assertEqual(result["total_available"], 2)
-        self.assertEqual(result["matched"], 1)
+        # With a query, category is a ranking preference: the Roblox
+        # capability ranks first, while cross-category alias matches
+        # (e.g. desktop tools supporting plugin work) are still included.
         self.assertEqual(result["capabilities"][0]["name"], "roblox.health")
+        self.assertEqual(result["matched"], 2)
+        # Without a query, category is a hard filter.
+        category_only = self.registry.discover(category="Roblox")
+        self.assertEqual(category_only["matched"], 1)
+        self.assertEqual(category_only["capabilities"][0]["name"], "roblox.health")
 
     def test_discovery_accepts_underscored_roblox_category_alias(self):
         self.registry.register(
