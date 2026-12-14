@@ -1200,12 +1200,16 @@ def owner_explicitly_stops_persistent_work(message):
 
 def get_persistent_owner_commitments():
     """Return active owner commitments whose goals still exist and are active."""
-    with database_connection() as con:
-        rows = con.execute(
-            "SELECT p.goal_id, p.instruction, p.created, g.description "
-            "FROM persistent_owner_tasks p JOIN goals g ON g.id=p.goal_id "
-            "WHERE p.status='active' AND g.status='active' ORDER BY p.created"
-        ).fetchall()
+    try:
+        with database_connection() as con:
+            rows = con.execute(
+                "SELECT p.goal_id, p.instruction, p.created, g.description "
+                "FROM persistent_owner_tasks p JOIN goals g ON g.id=p.goal_id "
+                "WHERE p.status='active' AND g.status='active' ORDER BY p.created"
+            ).fetchall()
+    except sqlite3.OperationalError:
+        # Legacy/test databases may be opened before database() applies schema.
+        return []
     return [
         {"goal_id": row[0], "instruction": row[1], "created": row[2], "goal": row[3]}
         for row in rows
@@ -7239,11 +7243,14 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "complete_goal":
         goal_id = int(action["id"])
         with database_connection() as con:
-            commitment = con.execute(
-                "SELECT instruction FROM persistent_owner_tasks "
-                "WHERE goal_id=? AND status='active'",
-                (goal_id,),
-            ).fetchone()
+            try:
+                commitment = con.execute(
+                    "SELECT instruction FROM persistent_owner_tasks "
+                    "WHERE goal_id=? AND status='active'",
+                    (goal_id,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                commitment = None
             if commitment:
                 return (
                     "Goal completion rejected: this is a persistent owner commitment. "
