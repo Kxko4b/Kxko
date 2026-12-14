@@ -34,6 +34,16 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
             "For context, Roblox Studio is currently open."
         ))
 
+    def test_natural_language_cancellation_is_recognised(self):
+        self.assertTrue(kxko.owner_explicitly_stops_persistent_work(
+            "I don't want you to keep working on this anymore."
+        ))
+
+    def test_named_project_cancellation_is_recognised(self):
+        self.assertTrue(kxko.owner_explicitly_stops_persistent_work(
+            "Stop working on the Roblox plugin project."
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
