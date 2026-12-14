@@ -78,14 +78,43 @@ class SupabaseToolTransport:
     ) -> str:
         """Fit a loss-aware transcript and complete tool catalogue into AI Assist's limit."""
         kept = [dict(item) for item in messages if isinstance(item, dict)]
-        tool_json = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
-        reason_text = str(reason)[:1800]
+        reason_text = str(reason)[:1200]
+
+        def compact_schema(value: Any, depth: int = 0) -> Any:
+            if depth > 8:
+                return {}
+            if isinstance(value, dict):
+                result = {}
+                for key, child in value.items():
+                    if key == "description" and isinstance(child, str):
+                        result[key] = child[:180]
+                    elif key in {"examples", "default", "title"}:
+                        continue
+                    else:
+                        result[key] = compact_schema(child, depth + 1)
+                return result
+            if isinstance(value, list):
+                return [compact_schema(item, depth + 1) for item in value[:40]]
+            return value
+
+        compact_tools = []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            item = dict(tool)
+            function = item.get("function")
+            if isinstance(function, dict):
+                function = dict(function)
+                function["description"] = str(function.get("description") or "")[:320]
+                function["parameters"] = compact_schema(function.get("parameters") or {})
+                item["function"] = function
+            compact_tools.append(item)
 
         def render() -> str:
             payload = {
                 "provider_failure": reason_text,
                 "conversation": kept,
-                "available_tools": tools,
+                "available_tools": compact_tools,
             }
             return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
 
@@ -108,8 +137,17 @@ class SupabaseToolTransport:
                     if len(render()) <= 34_000:
                         break
         if len(render()) > 39_000:
+            # Keep the active task and the newest tool observations, but remove
+            # bulky historical tool payloads before giving up on hosted fallback.
+            for index in range(1, max(1, len(kept) - 5)):
+                if len(render()) <= 39_000:
+                    break
+                content = kept[index].get("content")
+                if isinstance(content, str) and len(content) > 1200:
+                    kept[index] = {**kept[index], "content": content[:700] + "\\n[Historical content compacted]"}
+        if len(render()) > 39_000:
             raise RuntimeError(
-                "Multi-provider fallback context is too large after safe compaction."
+                "Multi-provider fallback context is too large even after compacting tool schemas and history."
             )
         return render()
 
@@ -246,12 +284,30 @@ class SupabaseToolTransport:
             raise RuntimeError(
                 "Local-only task selected, but no approved local file/desktop tools are registered."
             )
+        # Local fallback must not inherit the entire hosted transcript. Preserve
+        # the original system/task instruction and the newest observations while
+        # dropping old tool chatter that cannot fit a small local context window.
+        local_messages = self._ollama_compatible_messages(messages)
+        if len(local_messages) > 7:
+            local_messages = [local_messages[0], *local_messages[-6:]]
+        for index, item in enumerate(local_messages):
+            content = item.get("content")
+            if isinstance(content, str) and len(content) > 4200:
+                local_messages[index] = {
+                    **item,
+                    "content": content[:2600] + "\\n[Earlier context compacted for local Ollama]\\n" + content[-900:],
+                }
+        for item in local_tools:
+            function = item.get("function")
+            if isinstance(function, dict):
+                function["description"] = str(function.get("description") or "")[:260]
         payload = {
             "model": self.local_model,
-            "messages": self._ollama_compatible_messages(messages),
+            "messages": local_messages,
             "tools": local_tools,
             "stream": False,
             "keep_alive": "2m",
+            "think": False,
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 4096,
