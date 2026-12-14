@@ -55,39 +55,59 @@ def _request_json(url, payload=None, timeout=8):
 
 
 def discover_vision_models(endpoint=DEFAULT_ENDPOINT):
-    """Return installed Ollama vision models, preferring the strongest available local model."""
+    """Find a locally installed vision model, tolerating a failing Ollama catalogue."""
     root = endpoint.rstrip("/")
-    catalogue = _request_json(root + "/api/tags", timeout=5)
-    models = catalogue.get("models", []) if isinstance(catalogue, dict) else []
     candidates = []
+    catalogue_error = None
+    try:
+        catalogue = _request_json(root + "/api/tags", timeout=3)
+        models = catalogue.get("models", []) if isinstance(catalogue, dict) else []
+    except Exception as error:
+        # Ollama can return 502 from /api/tags while a model runner is starting
+        # or under memory pressure. Probe common local vision models directly.
+        models = []
+        catalogue_error = (str(error) or error.__class__.__name__)[:250]
+
     vision_name = __import__("re").compile(
         r"(vl|vision|llava|bakllava|moondream|minicpm-v|granite.*vision)",
         __import__("re").I,
     )
+    seen = set()
     for item in models:
         name = item.get("name") or item.get("model")
-        if not isinstance(name, str) or not name:
+        if not isinstance(name, str) or not name or name in seen:
             continue
+        seen.add(name)
         try:
             size = int(item.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
-        # Name hints only determine discovery order. The /api/show capability
-        # metadata below remains the authority for whether a model can see images.
         candidates.append((name, size, bool(vision_name.search(name))))
+
+    # Direct probes let fallback survive a broken /api/tags endpoint. /api/show
+    # remains authoritative and verifies that the installed model supports vision.
+    for name in ("qwen2.5vl:3b", "minicpm-v4.6:latest"):
+        if name not in seen:
+            candidates.append((name, 0, True))
+            seen.add(name)
+
     candidates.sort(key=lambda item: (not item[2], -item[1], item[0].casefold()))
     selected = []
-    for name, size, _ in candidates[:30]:
+    deadline = time.monotonic() + 8.0
+    for name, size, _ in candidates[:8]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            details = _request_json(root + "/api/show", {"model": name}, timeout=5)
+            details = _request_json(
+                root + "/api/show", {"model": name}, timeout=min(2.0, remaining)
+            )
         except Exception:
             continue
         capabilities = details.get("capabilities", [])
         if isinstance(capabilities, list) and "vision" in capabilities:
             selected.append((name, size))
-    # Do not hard-code qwen2.5vl:3b as the winner: a larger installed vision
-    # model is generally much more reliable at scene understanding. Use Qwen
-    # only as a deterministic tie-breaker when model sizes are equal/unknown.
+
     selected.sort(
         key=lambda item: (
             -item[1],
@@ -95,6 +115,11 @@ def discover_vision_models(endpoint=DEFAULT_ENDPOINT):
             item[0].casefold(),
         )
     )
+    if not selected and catalogue_error:
+        raise RuntimeError(
+            "Ollama model catalogue failed (" + catalogue_error
+            + "); direct checks found no available installed vision model."
+        )
     return [name for name, _ in selected]
 
 def _find_roblox_window():
@@ -411,8 +436,8 @@ def _call_cloud_vision(gateway_url, agent_key, image_bytes, prompt, timeout):
 
 
 def inspect_roblox_studio(
-    endpoint=DEFAULT_ENDPOINT, timeout=90, brief="",
-    gateway_url="", agent_key="",
+    endpoint=DEFAULT_ENDPOINT, timeout=35, brief="",
+    gateway_url="", agent_key="", cloud_timeout=12,
 ):
     """Capture Studio and use cloud vision first, with local Ollama as fallback."""
     try:
@@ -424,7 +449,7 @@ def inspect_roblox_studio(
         cloud_error = None
         try:
             result = _call_cloud_vision(
-                gateway_url, agent_key, image_bytes, prompt, min(timeout, 90)
+                gateway_url, agent_key, image_bytes, prompt, min(timeout, cloud_timeout)
             )
             result.update({
                 "window_title": window_title[:200],
