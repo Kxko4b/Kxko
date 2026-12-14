@@ -1189,8 +1189,9 @@ def owner_explicitly_stops_persistent_work(message):
     """Only clear a sticky commitment when the owner clearly asks to stop it."""
     text = re.sub(r"\bu\b", "you", str(message or "").casefold())
     patterns = (
-        r"\b(?:stop|pause|cancel|abandon|drop)\s+(?:working\s+on\s+)?(?:this|that|the current|your|it)\b",
+        r"\b(?:stop|pause|cancel|abandon|drop)\s+(?:(?:working|doing|continuing)\s+on?\s+)?(?:this|that|the current|your|it|the\s+.{1,80}\s+(?:task|project))\b",
         r"\b(?:you can|please|i want you to)\s+(?:stop|pause|cancel)\b",
+        r"\bi\s+(?:do not|don't)\s+want you to\s+(?:keep\s+)?working on\s+(?:this|that|it|the current)\b",
         r"\bno longer\s+(?:work on|continue)\b",
         r"\bdo not\s+(?:continue|keep working on)\s+(?:this|that|it|the current)\b",
     )
