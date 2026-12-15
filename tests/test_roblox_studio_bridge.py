@@ -237,6 +237,25 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertEqual(normalized["parent_path"], "game.Workspace")
         self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
 
+    def test_scenery_batch_unwraps_payload_envelope_and_canonicalizes_root_alias(self):
+        normalized = normalize_scenery_batch_arguments({
+            "operation": "scenery_batch",
+            "payload": {
+                "name": "VillageScenery",
+                "parent_path": "game.Workspace.Kxko_Scenery",
+                "groups": [{"name": "Village", "parts": [{
+                    "name": "Wall",
+                    "properties": {
+                        "Anchored": True, "CanCollide": True, "Material": "Brick",
+                        "Color": "#C4A882", "Position": [0, 5, 0], "Size": [8, 10, 6]
+                    },
+                }]}],
+            },
+        })
+        self.assertEqual(normalized["name"], "Kxko_Scenery")
+        self.assertEqual(normalized["parent_path"], "game.Workspace")
+        self.assertEqual(validate_scenery_batch_arguments(normalized), 1)
+
     def test_delete_instance_accepts_parent_and_child_alias(self):
         captured = {}
         def complete(command, timeout=2):
