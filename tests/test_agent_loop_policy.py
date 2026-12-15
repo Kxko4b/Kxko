@@ -107,7 +107,7 @@ class AgentLoopPolicyTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "completed")
 
-    def test_identical_failure_still_pauses(self):
+    def test_identical_failure_does_not_pause_active_cycle(self):
         script = iter([_call("c1", "bad_tool", {"id": 1}), _call("c2", "bad_tool", {"id": 1}), _final()])
         agent = self._agent(
             lambda messages, tools, model: next(script),
@@ -115,10 +115,14 @@ class AgentLoopPolicyTests(unittest.TestCase):
             ["bad_tool"],
         )
         result = agent.run(system_prompt="system", task="task")
-        self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(result.status, "completed")
+        self.assertIsNone(result.reason)
+        self.assertTrue(any(
+            "REPEATED TOOL FAILURE GUARD" in message.get("content", "")
+            for message in result.messages
+        ))
 
-    def test_same_error_with_changing_arguments_warns_then_pauses(self):
+    def test_same_error_with_changing_arguments_warns_and_continues_cycle(self):
         counter = {"n": 0}
 
         def transport(messages, tools, model):
@@ -133,14 +137,18 @@ class AgentLoopPolicyTests(unittest.TestCase):
             ["flaky"],
         )
         result = agent.run(system_prompt="system", task="task")
-        self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "repeated_identical_tool_failure")
-        self.assertEqual(counter["n"], ContinuousToolAgent._FAMILY_PAUSE_AT)
+        self.assertEqual(result.status, "completed")
+        self.assertIsNone(result.reason)
+        self.assertEqual(counter["n"], 21)
 
         tool_messages = [json.loads(m["content"]) for m in result.messages if m.get("role") == "tool"]
-        self.assertEqual(len(tool_messages), ContinuousToolAgent._FAMILY_PAUSE_AT)
+        self.assertEqual(len(tool_messages), 20)
         warned = [i for i, m in enumerate(tool_messages) if "kxko_loop_warning" in m]
         self.assertEqual(warned[0], ContinuousToolAgent._FAMILY_WARNING_AT - 1)
+        self.assertTrue(any(
+            "REPEATED TOOL FAILURE GUARD" in message.get("content", "")
+            for message in result.messages
+        ))
 
     def test_different_errors_do_not_form_a_family(self):
         counter = {"n": 0}
