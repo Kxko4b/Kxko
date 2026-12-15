@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 from lua_check import lua_check_error
 
 
-MAX_BODY = 1_000_000
-MAX_SCENERY_PARTS = 1000
+MAX_BODY = 8_000_000
+MAX_SCENERY_PARTS = 3000
 PLUGIN_PROTOCOL_VERSION = "2026.12.15.1"
 ALLOWED_OPERATIONS = {
     "status", "explorer", "read_script", "create_instance", "scenery_batch",
