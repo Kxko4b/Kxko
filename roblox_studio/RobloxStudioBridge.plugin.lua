@@ -83,7 +83,8 @@ help.TextYAlignment = Enum.TextYAlignment.Top
 help.Parent = root
 
 local BASE_URL = "http://127.0.0.1:8766"
-local PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
+local PLUGIN_PROTOCOL_VERSION = "2026.12.15.1"
+local MAX_SCENERY_PARTS = 1000
 local connected = false
 local outputBuffer = {}
 local MAX_OUTPUT = 100
@@ -476,7 +477,7 @@ local function execute(command)
                         end
                     end
                     totalParts += 1
-                    if totalParts > 350 then error("Scenery batch exceeds 350 parts") end
+                    if totalParts > MAX_SCENERY_PARTS then error("Scenery batch exceeds " .. MAX_SCENERY_PARTS .. " parts") end
                 end
             end
         end)
