@@ -2985,22 +2985,57 @@ class ActionToolAdapter:
                 }
 
             if isinstance(raw_arguments, dict):
-                # Correct one narrowly defined model alias: some models describe
-                # the child scenery collection as the root model. The bridge
-                # always owns one fixed Workspace.Kxko_Scenery container, so map
-                # only that exact nested path to the canonical root. Group names
-                # and geometry remain untouched and are still fully validated.
-                if (
-                    operation == "scenery_batch"
-                    and set(raw_arguments) == {"name", "parent_path", "groups"}
-                    and isinstance(raw_arguments.get("name"), str)
-                    and raw_arguments.get("parent_path") == "game.Workspace.Kxko_Scenery"
-                ):
-                    raw_arguments = {
-                        **raw_arguments,
-                        "name": "Kxko_Scenery",
-                        "parent_path": "game.Workspace",
-                    }
+                # Models inconsistently wrap scenery arguments in payload/data/
+                # params/input or repeat the operation one level too deep. Unwrap
+                # only known single-key envelopes; never discard arbitrary fields.
+                if operation == "scenery_batch":
+                    for _ in range(5):
+                        if (
+                            len(raw_arguments) == 1
+                            and next(iter(raw_arguments), None) in {
+                                "arguments", "payload", "data", "params", "input", "request"
+                            }
+                        ):
+                            nested = next(iter(raw_arguments.values()))
+                            if isinstance(nested, str):
+                                try:
+                                    nested = json.loads(nested)
+                                except (TypeError, ValueError):
+                                    nested = None
+                            if isinstance(nested, dict):
+                                raw_arguments = nested
+                                continue
+                        if raw_arguments.get("operation") == "scenery_batch":
+                            raw_arguments = {
+                                key: value for key, value in raw_arguments.items()
+                                if key != "operation"
+                            }
+                            continue
+                        break
+
+                    # The only scenery root is game.Workspace.Kxko_Scenery.
+                    # Models sometimes describe that root as a child of itself;
+                    # accept the exact alias and canonicalize it. Preserve all
+                    # geometry groups and leave unexpected keys for strict
+                    # bridge validation rather than silently dropping them.
+                    parent_path = raw_arguments.get("parent_path")
+                    if (
+                        isinstance(parent_path, str)
+                        and parent_path.rstrip(".") in {
+                            "game.Workspace.Kxko_Scenery",
+                            "Workspace.Kxko_Scenery",
+                        }
+                        and isinstance(raw_arguments.get("name"), str)
+                    ):
+                        raw_arguments = {
+                            **raw_arguments,
+                            "name": "Kxko_Scenery",
+                            "parent_path": "game.Workspace",
+                        }
+                    else:
+                        raw_arguments.setdefault("name", "Kxko_Scenery")
+                        raw_arguments.setdefault("parent_path", "game.Workspace")
+
                 action["arguments"] = json.dumps(
                     raw_arguments, ensure_ascii=False
                 )
