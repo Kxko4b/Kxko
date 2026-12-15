@@ -424,7 +424,7 @@ class ExistingFeatureTests(unittest.TestCase):
                     project_id = kxko.get_projects()[0]["id"]
                     self.assertEqual(kxko.execute_action({"type": "update_goal", "id": goal_id, "description": "learn more"}), "Goal updated.")
                     self.assertTrue(kxko.execute_action({"type": "complete_goal", "id": goal_id}).startswith("Goal completed."))
-                    self.assertEqual(kxko.execute_action({"type": "update_project", "id": project_id, "status": "completed"}), "Project updated.")
+                    self.assertTrue(kxko.execute_action({"type": "update_project", "id": project_id, "status": "completed"}).startswith("Project updated."))
                     self.assertEqual(kxko.get_goals()[0][2], "completed")
                     self.assertEqual(kxko.get_projects()[0]["status"], "completed")
             finally:

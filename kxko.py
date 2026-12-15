@@ -6175,7 +6175,7 @@ def validate_action(action):
         if field not in action:
             continue
         value = action[field]
-        if field in {"scene", "objects", "tasks", "task_id", "project_db_id", "action", "timeout_seconds", "replace_all", "start_line", "end_line", "max_results", "cached", "max_count", "files", "list", "name"}:
+        if field in {"scene", "objects", "operations", "tasks", "task_id", "project_db_id", "action", "timeout_seconds", "replace_all", "start_line", "end_line", "max_results", "cached", "max_count", "files", "list", "name"}:
             continue
         if kind == "roblox_studio" and field == "arguments":
             # Models sometimes emit nested JSON objects even though the action
