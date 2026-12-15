@@ -19,17 +19,19 @@ RUNNER_FILENAME = "blender_scene_runner.py"
 # doors, windows, livery trim, ...). These limits are sized so one coherent
 # project can hold a complete train, while still bounding an untrusted payload.
 MAX_SCENE_BYTES = 200_000_000
-MAX_OBJECTS = 600
+MAX_OBJECTS = 1500
 MAX_MESH_VERTICES = 100_000_000
 MAX_MESH_FACES = 100_000_000
 MAX_LIGHTS = 60
-MAX_SCENE_SECONDS = 180
+MAX_SCENE_SECONDS = 900
 
-OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh"}
+OBJECT_TYPES = {"cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "mesh", "curve", "text"}
 LIGHT_TYPES = {"POINT", "AREA", "SUN", "SPOT"}
 OBJECT_FIELDS = {
     "name", "type", "location", "rotation", "dimensions", "color",
-    "metallic", "roughness", "vertices", "faces",
+    "metallic", "roughness", "vertices", "faces", "points", "curve_type",
+    "bevel_depth", "bevel_resolution", "curve_resolution", "cyclic",
+    "text_body", "extrude", "text_bevel_depth", "align_x", "align_y",
     # Quality and organisation controls for deliberate modelling.
     "smooth", "bevel", "subdivision", "parent", "collection",
 }
@@ -131,8 +133,8 @@ def validate_scene(scene):
 
             clean_faces = []
             for fi, face in enumerate(faces):
-                if not isinstance(face, list) or not 3 <= len(face) <= 8:
-                    raise ValueError(f"{label}.faces[{fi}] must contain 3 to 8 indices.")
+                if not isinstance(face, list) or not 3 <= len(face) <= 64:
+                    raise ValueError(f"{label}.faces[{fi}] must contain 3 to 64 indices.")
                 if any(
                     isinstance(index, bool) or not isinstance(index, int)
                     or index < 0 or index >= len(clean_vertices)
@@ -145,8 +147,43 @@ def validate_scene(scene):
 
             clean_object["vertices"] = clean_vertices
             clean_object["faces"] = clean_faces
-        elif "vertices" in obj or "faces" in obj:
-            raise ValueError(label + " can only contain vertices and faces when type is mesh.")
+        elif obj["type"] == "curve":
+            if "vertices" in obj or "faces" in obj or "text_body" in obj:
+                raise ValueError(label + " curve geometry requires points, not mesh or text fields.")
+            points = obj.get("points")
+            if not isinstance(points, list) or not 2 <= len(points) <= 20000:
+                raise ValueError(label + ".points must contain 2 to 20000 three-dimensional points.")
+            clean_object["points"] = [
+                _vector(point, f"{label}.points[{index}]", -100, 100)
+                for index, point in enumerate(points)
+            ]
+            curve_type = obj.get("curve_type", "BEZIER")
+            if curve_type not in {"POLY", "BEZIER"}:
+                raise ValueError(label + ".curve_type must be POLY or BEZIER.")
+            clean_object["curve_type"] = curve_type
+            clean_object["bevel_depth"] = _number(obj.get("bevel_depth", 0.05), label + ".bevel_depth", 0, 10)
+            clean_object["bevel_resolution"] = int(_number(obj.get("bevel_resolution", 3), label + ".bevel_resolution", 0, 16))
+            clean_object["curve_resolution"] = int(_number(obj.get("curve_resolution", 12), label + ".curve_resolution", 1, 64))
+            clean_object["cyclic"] = _boolean(obj.get("cyclic", False), label + ".cyclic")
+        elif obj["type"] == "text":
+            if any(key in obj for key in ("vertices", "faces", "points")):
+                raise ValueError(label + " text objects cannot contain mesh or curve geometry.")
+            body = obj.get("text_body")
+            if not isinstance(body, str) or not body.strip() or len(body) > 1000:
+                raise ValueError(label + ".text_body must contain 1 to 1000 characters.")
+            clean_object["text_body"] = body
+            clean_object["extrude"] = _number(obj.get("extrude", 0), label + ".extrude", 0, 10)
+            clean_object["text_bevel_depth"] = _number(obj.get("text_bevel_depth", 0), label + ".text_bevel_depth", 0, 1)
+            align_x = obj.get("align_x", "CENTER")
+            align_y = obj.get("align_y", "CENTER")
+            if align_x not in {"LEFT", "CENTER", "RIGHT", "JUSTIFY", "FLUSH"}:
+                raise ValueError(label + ".align_x is unsupported.")
+            if align_y not in {"TOP", "CENTER", "BOTTOM", "BASELINE"}:
+                raise ValueError(label + ".align_y is unsupported.")
+            clean_object["align_x"] = align_x
+            clean_object["align_y"] = align_y
+        elif any(key in obj for key in ("vertices", "faces", "points", "text_body")):
+            raise ValueError(label + " geometry fields are only valid for mesh, curve or text objects.")
 
         clean_objects.append(clean_object)
     lights = scene.get("lights", [{"type": "AREA", "location": [4, -4, 7], "energy": 1200, "color": [1, 1, 1], "size": 5}])
