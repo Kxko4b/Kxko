@@ -72,7 +72,7 @@ class PhoneCommunicationTests(unittest.TestCase):
             "action_hash": kxko.action_failure_signature(action),
         }
         request = {"id": "local-browser-approval-1", "status": "approved"}
-        budget = SimpleNamespace(begin_selected_action=lambda: None)
+        budget = SimpleNamespace(begin_selected_action=lambda: None, check_time=lambda: 60)
 
         with patch.object(kxko.webbrowser, "open", return_value=True) as open_browser:
             result = kxko.run_approved_phone_action([request], budget)
