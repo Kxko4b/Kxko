@@ -65,6 +65,8 @@ from kxko_runtime.execution_lease import LEASE_TABLE, ExecutionLease
 from kxko_runtime.task_dedup import TASK_DEDUP, task_action_fingerprint
 from kxko_runtime.capabilities import CapabilityRegistry
 from kxko_runtime.tool_forge import SelfAuthoredToolForge
+from kxko_runtime.self_edit import SelfEditTool
+from kxko_runtime.work_budget import WorkBudget, resume_or_create_work_budget
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
 
@@ -72,6 +74,7 @@ ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
 DB = ROOT / "memory" / "kxko.db"
 SELF_AUTHORED_TOOLS_DIR = ROOT / "kxko_tools"
+SELF_EDIT_BACKUP_DIR = WORKSPACE / "self_edits"
 
 # File operations support files up to 100 MiB. For large files, inspect with
 # read_file_range and use bounded patch_file replacements to avoid huge model payloads.
@@ -9940,6 +9943,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         parallel_safe=False,
     )
     tool_forge = SelfAuthoredToolForge(SELF_AUTHORED_TOOLS_DIR, WORKSPACE)
+    self_edit_tool = SelfEditTool(ROOT, SELF_EDIT_BACKUP_DIR)
     create_tool_spec = ToolSpec(
         name="create_tool",
         description=(
@@ -9995,6 +9999,41 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         },
         parallel_safe=False,
     )
+    self_edit_source_spec = ToolSpec(
+        name="self_edit_source",
+        description=(
+            "Change your own Python source and other repository files safely. Use this when a "
+            "task requires you to fix, extend or refactor Kxko itself, add a runtime module, or "
+            "update your own code. Every edit is backed up under workspace/self_edits/, then "
+            "Python files are compiled and an optional focused unit test is run; the change is "
+            "rolled back automatically if verification fails. Paths must be inside the Kxko "
+            "repository; credentials, databases, logs and dependency trees are refused. "
+            "operations: patch (old_text/new_text), write (full content, creates or replaces), "
+            "revert (restore latest or named backup), list_backups. After a successful edit the "
+            "running process still uses the old code until it restarts, so verify with the "
+            "current process only through a fresh command or test process."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["patch", "write", "revert", "list_backups"],
+                },
+                "path": {"type": "string", "maxLength": 500},
+                "old_text": {"type": "string", "maxLength": 500000},
+                "new_text": {"type": "string", "maxLength": 500000},
+                "content": {"type": "string", "maxLength": 500000},
+                "replace_all": {"type": "boolean"},
+                "run_compile": {"type": "boolean"},
+                "test_module": {"type": "string", "pattern": "^tests\\.[A-Za-z0-9_]{1,120}$"},
+                "backup": {"type": "string", "maxLength": 1000},
+            },
+            "required": ["operation"],
+            "additionalProperties": False,
+        },
+        parallel_safe=False,
+    )
     custom_tool_specs = [
         ToolSpec(
             name="custom_" + item["name"],
@@ -10038,10 +10077,46 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             create_tool_spec,
             list_custom_tools_spec,
             delete_custom_tool_spec,
+            self_edit_source_spec,
         ])
         agent_tools.extend(custom_tool_specs)
 
     def execute_agent_tool(name, arguments):
+        if name == "self_edit_source":
+            operation = str(arguments.get("operation") or "").strip()
+            path = str(arguments.get("path") or "")
+            try:
+                if operation == "patch":
+                    return self_edit_tool.patch(
+                        path,
+                        arguments.get("old_text"),
+                        arguments.get("new_text"),
+                        replace_all=bool(arguments.get("replace_all", False)),
+                        run_compile=bool(arguments.get("run_compile", True)),
+                        test_module=arguments.get("test_module"),
+                    )
+                if operation == "write":
+                    return self_edit_tool.write(
+                        path,
+                        arguments.get("content"),
+                        run_compile=bool(arguments.get("run_compile", True)),
+                        test_module=arguments.get("test_module"),
+                    )
+                if operation == "revert":
+                    return self_edit_tool.revert(path, arguments.get("backup"))
+                if operation == "list_backups":
+                    return self_edit_tool.list_backups(path or None)
+                return {
+                    "success": False,
+                    "error_type": "unsupported_self_edit_operation",
+                    "error": "operation must be one of patch, write, revert, list_backups.",
+                }
+            except (ValueError, TypeError, OSError) as error:
+                return {
+                    "success": False,
+                    "error_type": "self_edit_rejected",
+                    "error": type(error).__name__ + ": " + str(error)[:4000],
+                }
         if name == "create_tool":
             try:
                 result = tool_forge.create(
