@@ -21,7 +21,8 @@ from lua_check import lua_check_error
 
 
 MAX_BODY = 1_000_000
-PLUGIN_PROTOCOL_VERSION = "2026.12.06.2"
+MAX_SCENERY_PARTS = 1000
+PLUGIN_PROTOCOL_VERSION = "2026.12.15.1"
 ALLOWED_OPERATIONS = {
     "status", "explorer", "read_script", "create_instance", "scenery_batch",
     "write_script", "update_instance", "delete_instance", "output", "playtest",
@@ -305,8 +306,8 @@ def validate_scenery_batch_arguments(arguments):
             raise ValueError(
                 "All parts in this scenery group occupy the same position. Give each component a real, distinct position; never stack a placeholder village at [0,0,0]."
             )
-    if total_parts > 350:
-        raise ValueError("A scenery batch cannot create more than 350 parts.")
+    if total_parts > MAX_SCENERY_PARTS:
+        raise ValueError(f"A scenery batch cannot create more than {MAX_SCENERY_PARTS} parts.")
     return total_parts
 
 
