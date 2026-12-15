@@ -3019,22 +3019,16 @@ class ActionToolAdapter:
                     # geometry groups and leave unexpected keys for strict
                     # bridge validation rather than silently dropping them.
                     parent_path = raw_arguments.get("parent_path")
-                    if (
-                        isinstance(parent_path, str)
-                        and parent_path.rstrip(".") in {
-                            "game.Workspace.Kxko_Scenery",
-                            "Workspace.Kxko_Scenery",
-                        }
-                        and isinstance(raw_arguments.get("name"), str)
-                    ):
+                    accepted_roots = {
+                        None, "", "game.Workspace", "Workspace",
+                        "game.Workspace.Kxko_Scenery", "Workspace.Kxko_Scenery",
+                    }
+                    if parent_path in accepted_roots:
                         raw_arguments = {
                             **raw_arguments,
                             "name": "Kxko_Scenery",
                             "parent_path": "game.Workspace",
                         }
-                    else:
-                        raw_arguments.setdefault("name", "Kxko_Scenery")
-                        raw_arguments.setdefault("parent_path", "game.Workspace")
 
                 action["arguments"] = json.dumps(
                     raw_arguments, ensure_ascii=False
