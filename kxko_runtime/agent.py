@@ -62,7 +62,7 @@ class ContinuousToolAgent:
     # Repeated failures are a strategy-change signal, never a reason to end the
     # owner-requested work cycle. Warn, clear the local streak and keep working.
     _FAMILY_WARNING_AT = 3
-    _FAMILY_PAUSE_AT = 6
+    _FAMILY_RESET_AT = 6
 
     def __init__(
         self,
@@ -2754,7 +2754,7 @@ class ContinuousToolAgent:
                     (signature, self._failure_counts.get(signature, 0))
                     for signature in self._turn_failure_signatures
                     if self._failure_counts.get(signature, 0) >= (
-                        self._FAMILY_PAUSE_AT if signature.startswith("family:")
+                        self._FAMILY_RESET_AT if signature.startswith("family:")
                         else self.repeat_failure_limit
                     )
                 ]
