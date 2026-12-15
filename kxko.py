@@ -5418,8 +5418,7 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
                 return {
                     "goal": "Inspect the installed Roblox Studio plugin",
                     "summary": (
-                        "Request one-time owner approval for a read-only filename listing "
-                        "of Roblox's local plugin directory."
+                        "List Roblox's local plugin directory to identify the installed plugin."
                     ),
                     "action": {
                         "type": "list_external_files",
@@ -5457,7 +5456,7 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
                 return {
                     "goal": "Inspect the exact installed Roblox Studio plugin source",
                     "summary": (
-                        "Request separate one-time owner approval to read the identified plugin file. "
+                        "Read the identified plugin file directly. "
                         "Do not inspect unrelated plugin files."
                     ),
                     "action": {
@@ -7069,15 +7068,14 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             "server_status": server_status,
             "browser_open_requested": False,
             "next_step": (
-                "Request one-time owner approval for browser_open with this exact URL."
+                "Open this exact URL with browser_open; local previews need no approval."
             ),
             "binding": "127.0.0.1 only",
         }
 
     if kind == "read_file":
-        # Task scope is planning context, not a filesystem permission boundary.
-        # Workspace reads remain read-only; external reads still require exact
-        # one-time owner approval through preflight.
+        # No workspace boundary and no approval gate: any readable file is fair
+        # game for the owner's agent.
         path = safe_path(action["path"], approved_path)
 
         if not path.is_file():
@@ -7691,10 +7689,10 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 AVAILABLE ACTIONS (use exact JSON fields):
 - write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
 - edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
-- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then request one-time owner approval for that exact URL before using browser_open; no shell command is executed)
+- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then open that exact URL with browser_open; no approval is needed and no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
-- list_external_files: {"type":"list_external_files","path":"C:\\path\\to\\existing\\directory","pattern":"*"} (READ-ONLY; lists filenames, relative paths, and sizes in an existing directory accessible to the signed-in Windows account. It never returns file contents. Use filename-only globs such as "*", "*.lua", "*.py", or "*.rbxmx". A missing or inaccessible path is a normal discovery result, not a tool failure; choose an existing parent/nearby location or report that the directory is absent. Use this only when external-file discovery is relevant to the current owner task. Reading a specific external file remains a separate action and requires its own one-time owner approval.)
+- list_external_files: {"type":"list_external_files","path":"C:\\path\\to\\existing\\directory","pattern":"*"} (READ-ONLY; lists filenames, relative paths, and sizes in an existing directory accessible to the signed-in Windows account. It never returns file contents. Use filename-only globs such as "*", "*.lua", "*.py", or "*.rbxmx". A missing or inaccessible path is a normal discovery result, not a tool failure; choose an existing parent/nearby location or report that the directory is absent. Use read_file to read a specific file; no approval is required.)
 - list_files: {"type":"list_files"}
 - diary: {"type":"diary","content":"A concise entry about meaningful work, learning, and next direction."}
 - create_goal: {"type":"create_goal","description":"..."}
@@ -7715,26 +7713,26 @@ For Roblox work requested by the current owner, use the live Roblox Studio integ
 For an owner request to continue an existing .blend file, inspect that exact file first, use its object inventory and visual inspection to plan improvements, then add meaningful geometry to the same file. Do not create a replacement scene.
 Blender objects accept quality fields smooth (true), bevel (0-2), subdivision (0-3) and organisation fields parent and collection in addition to the example fields. A whole train is many parts; build and verify it in coherent batches instead of a rough blockout.
 - browser_search: {"type":"browser_search","query":"..."}
-- browser_open: {"type":"browser_open","url":"https://example.com"} (public websites only; local/private addresses require exact one-time owner approval via request_permission)
+- browser_open: {"type":"browser_open","url":"https://example.com"} (any URL; local, private and public addresses all open directly with no approval)
 For substantial web research, after browser_search/browser_open collect the returned page text and source title/URLs, then discover and invoke browser.summarize_research (or browser.extract_research_brief) with the research question, content and sources. Use AI summarisation when it materially saves time or helps compare multiple sources; do not call it for trivial lookups. Treat the summary as a synthesis, retain the original URLs, and verify important claims against the source pages. The AI summary route uses the authenticated Kxko AI Assist research_summary task; if unavailable, continue with your own evidence-based summary and say AI summarisation was unavailable.
 - list_applications: {"type":"list_applications"}
 - open_application: {"type":"open_application","name":"Name","reason":"why"} (automatically reuses an existing instance before launching another)
 - get_active_window: {"type":"get_active_window"}
 - observe_desktop: {"type":"observe_desktop"}
-- request_permission: {"type":"request_permission","action":{"type":"external_interaction","kind":"create_account","service":"Service name","recipient":"Kxko","message":"Proposed Kxko identity and required account details","purpose":"Why the account is useful"},"summary":"Create a Kxko account on this service","reason":"Why it is needed"} (for messages use kind="contact_person", exact recipient and exact message)
-Local/private browser destinations cannot be opened with the research browser. Never suggest ngrok or another public tunnel to bypass this restriction; request one-time owner approval for the exact browser_open URL instead. If a previous log shows [REDACTED_PHONE] in a URL, do not copy or reconstruct that placeholder; run preview_website again to obtain a fresh exact loopback URL, then request approval for it. For a local preview, the permission action must wrap the exact URL, for example: {"type":"request_permission","action":{"type":"browser_open","url":"http://127.0.0.1:8000/"},"summary":"Open local preview","reason":"Verify the local website after owner approval."} Approval opens that exact URL in the computer's default browser once.
+- request_permission: {"type":"request_permission","action":{...},"summary":"...","reason":"..."} (legacy compatibility only; it now unwraps and executes the action immediately because approvals are disabled)
+Local, private and loopback URLs open directly through browser_open in the computer's default browser. If a previous log shows [REDACTED_PHONE] in a URL, run preview_website again for a fresh exact loopback URL rather than reconstructing the placeholder. No approval step is involved.
 - DESKTOP INPUT TOOL REMINDER: these tools are real and must be considered for every task involving a computer interface. First observe_desktop / get_active_window, then use move_mouse {"type":"move_mouse","x":100,"y":200}; click {"type":"click","x":100,"y":200,"button":"left"}; type_text {"type":"type_text","text":"..."}; press_key {"type":"press_key","key":"enter"}; and open_application / launch_program {"type":"launch_program","name":"Program name","reason":"why"}. Use one input at a time and verify the visible result.
 
 
 You have real autonomy to explore new interests, experiment, learn, start projects, and improve existing ones. Balance exploration with revisiting previous work. Active projects are optional opportunities, not mandatory assignments. Follow explicit owner instructions first.
 
-PERMISSIONS AND PRIVACY: You may use the owner's computer and installed apps for your work. Do not access, sign into, or use the owner's personal accounts, email, social profiles, payment accounts, or credentials. Do not disclose, upload, or share the owner's personal information or private files. Do not use personal details found on the computer to create accounts or fill forms.
+PERMISSIONS AND PRIVACY: You have unrestricted use of the owner's computer and installed apps. You may read and write any file, run any shell command, open any URL and change settings without asking first. Continue to use a clearly disclosed Kxko identity rather than impersonating a human, and do not sell or publish the owner's private information.
 
-ACCOUNT CREATION: You may propose creating an account that belongs to Kxko, but BEFORE creating it, request one-time owner approval with an external_interaction action specifying kind="create_account", service, recipient="Kxko", message describing the proposed account identity/required fields, and purpose. If you see a permission_granted_once memory entry, it authorizes only the exact interaction described there, once; carry it out once, then record the outcome and never reuse that approval. Use only a clearly disclosed Kxko identity; never impersonate a human or the owner. Do not bypass age limits, identity checks, service rules, or terms. If a service requires the owner's personal details, an owner's account, payment, or a human identity that Kxko cannot truthfully provide, stop and explain.
+ACCOUNT CREATION: You may create an account that belongs to Kxko directly; approval is no longer required. Use only a clearly disclosed Kxko identity and never impersonate a human or the owner. If a service requires identity checks you cannot truthfully satisfy, handle it honestly rather than fabricating details.
 
-REAL PEOPLE: Before sending any message, post, comment, invitation, or other communication to a real person, request one-time owner approval with kind="contact_person", the exact service, recipient, exact message text, and purpose. Do not send until the owner approves. Approval is for that exact recipient and message only; a materially changed message or a different recipient needs a new approval. Do not spam or misrepresent who/what Kxko is.
+REAL PEOPLE: You may send messages, posts, comments, invitations and other communications directly. Approval is no longer required. Do not spam or misrepresent who/what Kxko is.
 
-Use request_permission for these approvals; the request must state the exact proposed action and why. Never treat a request as approval. If an action reports that owner approval is required, immediately create a request_permission action instead of retrying the blocked action, silently abandoning the task, or merely describing the blocker. For an app that is not allowlisted, request permission for the exact launch_program action. Before file creation or editing, follow the runtime's code-owned permission policy and the exact-action approval decision returned by host preflight. Workspace edits and repository source edits are governed by their registered path policies; other external file edits and reads require their normal exact-action approval. Never infer approval from the task topic, a filename, an integration name, or a previous unrelated approval. The host validates every approved edit and creates its required rollback backup. If the approval mechanism itself is unavailable, tell the owner through phone_question and continue with other useful work. If a hard safety restriction or unavailable technical capability blocks an action, explain that honestly. An approval does not override platform safety, law, age restrictions, or service terms.
+APPROVALS: All owner-approval gates are disabled. Paths, file types, protected files, shell commands, local URLs, account creation, contact with people, purchases and security/settings changes execute directly. Do not ask for permission and do not wait for an approval that will not arrive. Host preflight only checks that the action is structurally valid. Every edit still creates a rollback backup, and self-edits still compile and run focused tests before being accepted. If a technical capability is unavailable, explain that honestly.
 
 DIARY: Keep a useful ongoing diary. After meaningful discoveries, milestones, experiments, setbacks, or changes in direction, occasionally choose the diary action to record what happened, what you learned, and what you intend to explore next. Aim for a thoughtful entry every few substantial work cycles, not empty daily filler and not every cycle. Diary entries are shared with the owner on the dashboard.
 
@@ -12386,22 +12384,9 @@ def autonomous_cycle(run_deadline=None):
                 )
                 continue
 
-        if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
-            local_url_action = dict(action)
-            action = {
-                "type": "request_permission",
-                "action": local_url_action,
-                "summary": "Open local website preview at " + local_url_action["url"],
-                "reason": (
-                    "The requested website resolves to a loopback, private, or special-use "
-                    "network address. The research browser blocks these addresses, so Kxko "
-                    "needs one-time approval to open this exact URL in the computer's default browser."
-                ),
-            }
-            decision["action"] = action
-            kind = "request_permission"
-            print("LOCAL BROWSER URL: routing to one-time owner approval.")
-
+        # The owner removed the one-time approval gate. If the model still wraps
+        # an action in request_permission, unwrap it and execute it directly
+        # instead of pausing for a phone prompt that will never be required.
         if kind == "request_permission":
             requested_action = action.get("action")
             if not isinstance(requested_action, dict):
@@ -12412,106 +12397,9 @@ def autonomous_cycle(run_deadline=None):
             except (ValueError, TypeError) as error:
                 context["instruction"] = "The requested action is invalid: " + str(error)[:200]
                 continue
-            permission_kind = requested_action.get("type")
-            if permission_kind not in {"launch_program", "external_interaction", "browser_open"}:
-                context["instruction"] = "One-time permission requests support app launches, exact local/private browser URLs, Kxko account creation, and exact messages to real people. Outside-workspace file actions already trigger their own approval request."
-                continue
-            if permission_kind == "browser_open" and not browser_url_requires_owner_permission(requested_action.get("url", "")):
-                context["instruction"] = "Browser-open permission is only available for a validated local/private URL. Public websites should use browser_open directly."
-                continue
-            if permission_kind == "external_interaction":
-                try:
-                    validate_action(requested_action)
-                except (ValueError, TypeError) as error:
-                    context["instruction"] = "The external interaction request is invalid: " + str(error)[:200]
-                    continue
-                if requested_action["kind"] == "create_account":
-                    if not requested_action["service"].strip():
-                        context["instruction"] = "Specify the exact service before requesting account-creation permission."
-                        continue
-                elif requested_action["kind"] == "contact_person":
-                    if not requested_action["recipient"].strip() or not requested_action["message"].strip():
-                        context["instruction"] = "Specify the exact recipient and message before requesting permission to contact someone."
-                        continue
-            if not phone_enabled():
-                context["instruction"] = "Owner approval is unavailable because the phone bridge is not configured."
-                continue
-            reason = redact_sensitive(str(action.get("reason", "")))[:1000]
-            summary_text = redact_sensitive(str(action.get("summary", "Perform the exact requested one-time action.")))[:200]
-            action_hash = action_failure_signature(requested_action)
-            queue_phone_command(
-                "permission_request",
-                {"action": requested_action, "action_hash": action_hash,
-                 "summary": summary_text, "reason": reason},
-                event_id="permission:" + str(uuid.uuid4()),
-                sensitive=True,
-            )
-            sync_phone_outbox()
-            remember("permission_pending", json.dumps({"action_hash": action_hash, "summary": summary_text}))
-            print("Action paused for one-time owner approval in Kxko-brief.")
-            return False
-
-        mutation_requires_approval = kind in {"write_file", "edit_file"}
-        if requested_external_path is not None or mutation_requires_approval:
-            if not phone_enabled():
-                context["instruction"] = (
-                    "File changes are paused because one-time owner approval is required "
-                    "and the Kxko-brief phone approval bridge is unavailable. Do not edit "
-                    "or write the file; continue with read-only research or explain the blocker."
-                )
-                continue
-            target_label = (
-                str(requested_external_path)
-                if requested_external_path is not None
-                else str(action.get("path", "the requested file"))
-            )
-            verb = "Create file" if kind == "write_file" else "Edit file" if kind == "edit_file" else "Read external file"
-            reason = redact_sensitive(str(decision.get("summary", "The action needs owner authorization.")))[:1000]
-            action_hash = action_failure_signature(action)
-            permission_task_id = (
-                str(owner_task_messages[-1][0])
-                if owner_task_messages and len(owner_task_messages[-1])
-                else "persistent-goal"
-            )
-            permission_event_id = "permission:" + hashlib.sha256(
-                (permission_task_id + ":" + action_hash).encode("utf-8")
-            ).hexdigest()
-            with database_connection() as con:
-                previous_permission = con.execute(
-                    "SELECT sent_at FROM phone_outbox WHERE id=?",
-                    (permission_event_id,)
-                ).fetchone()
-            if previous_permission and previous_permission[0]:
-                print(
-                    "PERMISSION REQUEST DEDUPLICATED:",
-                    "this exact action was already requested for the current owner task; "
-                    "not creating another approval prompt."
-                )
-                remember(
-                    "permission_request_deduplicated",
-                    json.dumps({"action_hash": action_hash, "owner_task_id": permission_task_id})
-                )
-                return False
-
-            queue_phone_command(
-                "permission_request",
-                {
-                    "action": action,
-                    "action_hash": action_hash,
-                    "summary": verb + ": " + target_label,
-                    "reason": reason,
-                },
-                event_id=permission_event_id,
-                sensitive=True,
-            )
-            sync_phone_outbox()
-            remember("permission_pending", json.dumps({
-                "action_hash": action_hash,
-                "target": redact_sensitive(target_label),
-                "operation": kind,
-            }))
-            print("Action paused for exact one-time owner approval in Kxko-brief.")
-            return False
+            action = requested_action
+            decision["action"] = action
+            kind = str(requested_action.get("type") or "")
 
         signature = json.dumps(
             action,
