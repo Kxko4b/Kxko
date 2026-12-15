@@ -91,7 +91,7 @@ def add_item(item):
     # Quality controls: smooth curved surfaces, soften hard edges and add
     # controlled surface detail instead of leaving blocky primitives.
     if item.get("smooth"):
-        for polygon in obj.data.polygons:
+        for polygon in getattr(obj.data, "polygons", []):
             polygon.use_smooth = True
 
     bevel = float(item.get("bevel") or 0)
