@@ -63,18 +63,36 @@ def normalize_scenery_batch_arguments(arguments):
     """Repair common model wrapper and roof-shape mistakes without widening the contract."""
     if not isinstance(arguments, dict):
         raise ValueError("scenery_batch arguments must be an object.")
-    for _ in range(3):
-        if set(arguments) == {"arguments"} and isinstance(arguments.get("arguments"), dict):
-            arguments = arguments["arguments"]
-            continue
+    for _ in range(5):
+        if len(arguments) == 1 and next(iter(arguments), None) in {
+            "arguments", "payload", "data", "params", "input", "request"
+        }:
+            nested = next(iter(arguments.values()))
+            if isinstance(nested, str):
+                try:
+                    nested = json.loads(nested)
+                except (TypeError, ValueError):
+                    nested = None
+            if isinstance(nested, dict):
+                arguments = nested
+                continue
         if arguments.get("operation") == "scenery_batch":
             arguments = {key: value for key, value in arguments.items() if key != "operation"}
             continue
         break
-    # The bridge is deliberately restricted to this one scenery container,
-    # so omitted root metadata can be safely filled with its fixed values.
-    arguments.setdefault("name", "Kxko_Scenery")
-    arguments.setdefault("parent_path", "game.Workspace")
+    # The bridge owns exactly one scenery root. Normalize harmless model aliases
+    # only when they still point at Workspace or that fixed root; unknown parents
+    # remain untouched and are rejected by the strict root check below.
+    parent_path = arguments.get("parent_path")
+    if parent_path in {
+        None, "", "game.Workspace", "Workspace",
+        "game.Workspace.Kxko_Scenery", "Workspace.Kxko_Scenery",
+    }:
+        arguments = {
+            **arguments,
+            "name": "Kxko_Scenery",
+            "parent_path": "game.Workspace",
+        }
     if set(arguments) != {"name", "parent_path", "groups"}:
         raise ValueError("scenery_batch requires only name, parent_path and groups (payload wrappers are normalized).")
 
@@ -498,6 +516,7 @@ class RobloxStudioBridge:
                 )
             arguments.pop("path", None)
         if operation == "scenery_batch":
+            arguments = normalize_scenery_batch_arguments(arguments)
             validate_scenery_batch_arguments(arguments)
         if operation == "create_instance":
             # Models and older tool schemas may spell the required class field
