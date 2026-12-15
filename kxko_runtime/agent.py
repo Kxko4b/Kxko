@@ -59,9 +59,8 @@ class ContinuousToolAgent:
     wall clock are emergency runaway guards, not a workflow step budget.
     """
 
-    # The same tool failing with the same (number-normalised) error text while
-    # only the arguments change is a disguised retry loop. Warn the model first,
-    # then pause so the recovery supervisor can diagnose it.
+    # Repeated failures are a strategy-change signal, never a reason to end the
+    # owner-requested work cycle. Warn, clear the local streak and keep working.
     _FAMILY_WARNING_AT = 3
     _FAMILY_PAUSE_AT = 6
 
@@ -1530,9 +1529,19 @@ class ContinuousToolAgent:
                     "instruction": (
                         "This tool has now failed " + str(family_count) + " times with the same error "
                         "while only its arguments changed. Changing a value and retrying is not a new "
-                        "strategy. Read the error, use a different tool or approach, or report the exact "
-                        "blocker with phone_reply. The task will be paused after "
-                        + str(self._FAMILY_PAUSE_AT) + " such failures."
+                        "strategy. Read the error, inspect the current state, and switch to a materially "
+                        "different tool or approach. Do not repeat the same failing call. The work cycle "
+                        "will remain active; repeated failures must never pause or terminate it."
+                    ),
+                }
+            elif occurrence >= self.repeat_failure_limit:
+                result["kxko_loop_warning"] = {
+                    "same_call_count": occurrence,
+                    "instruction": (
+                        "This exact tool call has failed repeatedly. Do not issue it again unchanged. "
+                        "Inspect the failure and continue the active work cycle using a different tool, "
+                        "corrected method, or explicit blocker report. A repeated tool failure must "
+                        "never stop or pause the cycle."
                     ),
                 }
 
@@ -2750,10 +2759,32 @@ class ContinuousToolAgent:
                     )
                 ]
             if repeated:
-                reason = "repeated_identical_tool_failure"
-                self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
-                                 tool_calls=tool_calls_total, status="paused", reason=reason)
-                return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
+                # This guard is diagnostic only. Reset the exhausted streak so
+                # another bad attempt can be surfaced later, but never pause or
+                # return from the owner's active work cycle because a tool failed.
+                failure_summary = []
+                with self._failure_lock:
+                    for signature, count in repeated:
+                        failure_summary.append(str(count) + " occurrence(s)")
+                        self._failure_counts[signature] = 0
+                    self._turn_failure_signatures.clear()
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "REPEATED TOOL FAILURE GUARD: " + "; ".join(failure_summary) + ". "
+                        "This is NOT a stop condition. Keep the current work cycle active and continue. "
+                        "Do not repeat the failed call or make cosmetic argument changes. Inspect the "
+                        "actual error and current application state, then use a materially different "
+                        "tool or strategy, repair the underlying issue, or clearly record the blocker "
+                        "while continuing any remaining useful work. Never mark the task complete just "
+                        "because a tool failed. Only an explicit owner stop request or the normal global "
+                        "runtime/resource safeguards may end the cycle."
+                    ),
+                })
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="active",
+                )
 
 
 def tool_specs_from_action_fields(
