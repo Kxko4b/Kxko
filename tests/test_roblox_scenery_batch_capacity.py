@@ -11,7 +11,6 @@ def scenery_group(name, count, offset):
             "properties": {
                 "Anchored": True,
                 "CanCollide": False,
-                "CastShadow": True,
                 "Material": "Wood",
                 "Color": "#765035",
                 "Shape": "Block",
@@ -34,7 +33,7 @@ class RobloxSceneryCapacityTests(unittest.TestCase):
         }
         self.assertEqual(validate_scenery_batch_arguments(payload), 400)
 
-    def test_batch_stays_within_new_1000_part_hard_limit(self):
+    def test_batch_rejects_more_than_3000_parts(self):
         self.assertEqual(MAX_SCENERY_PARTS, 3000)
         payload = {
             "name": "Kxko_Scenery",
