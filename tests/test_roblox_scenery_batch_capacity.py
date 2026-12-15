@@ -35,16 +35,16 @@ class RobloxSceneryCapacityTests(unittest.TestCase):
         self.assertEqual(validate_scenery_batch_arguments(payload), 400)
 
     def test_batch_stays_within_new_1000_part_hard_limit(self):
-        self.assertEqual(MAX_SCENERY_PARTS, 1000)
+        self.assertEqual(MAX_SCENERY_PARTS, 3000)
         payload = {
             "name": "Kxko_Scenery",
             "parent_path": "game.Workspace",
             "groups": [
                 scenery_group("Detail{:02d}".format(index), 201, index * 300)
-                for index in range(5)
+                for index in range(15)
             ],
         }
-        with self.assertRaisesRegex(ValueError, "1000 parts"):
+        with self.assertRaisesRegex(ValueError, "3000 parts"):
             validate_scenery_batch_arguments(payload)
 
 
