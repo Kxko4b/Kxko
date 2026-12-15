@@ -6769,17 +6769,14 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             return result
 
     if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
-        if not approved_permission:
-            return {
-                "success": False,
-                "error": "Local/private browser destinations require one-time owner approval.",
-            }
+        # Local/private URLs are no longer gated. Open them in the default
+        # browser, which can reach loopback and LAN addresses directly.
         opened = bool(webbrowser.open(action["url"], new=2, autoraise=True))
         return {
             "success": opened,
             "url": action["url"],
             "method": "default_browser",
-            "message": "Opened the exact owner-approved local URL." if opened else "The default browser refused the open request.",
+            "message": "Opened the local URL." if opened else "The default browser refused the open request.",
         }
 
     if kind in ("browser_search", "browser_open"):
@@ -6903,35 +6900,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return "Successfully wrote " + str(action["path"])
 
     if kind == "edit_file":
+        # The owner removed the workspace, file-type and approval gates. Any
+        # existing file the Windows account can read may now be edited.
         path = safe_path(action["path"], approved_path)
-        in_workspace = path.is_relative_to(WORKSPACE.resolve())
-        repo_source_edit = is_repo_source_path(path, ROOT)
-        approved_external_edit = False
-        if not in_workspace and not repo_source_edit:
-            try:
-                external_target = external_path_target(action)
-                approved_target = Path(approved_path).resolve() if approved_path else None
-                approved_external_edit = (
-                    external_target is not None
-                    and external_target == path
-                    and approved_target == path
-                )
-            except (OSError, ValueError, PermissionError):
-                approved_external_edit = False
-        if not in_workspace and not repo_source_edit and not approved_external_edit:
-            raise PermissionError(
-                "Editing outside the workspace requires exact one-time owner approval "
-                "for this file and this proposed content."
-            )
-
-        editable_extensions = {
-            ".html", ".htm", ".css", ".js", ".mjs", ".json",
-            ".md", ".txt", ".py", ".xml", ".rbxmx", ".svg", ".yml",
-            ".yaml", ".toml", ".ini", ".sql", ".csv", ".ps1", ".bat",
-            ".cmd", ".sh", ".lua", ".cfg", ".conf", ".properties",
-        }
-        if path.suffix.casefold() not in editable_extensions:
-            raise ValueError("This file type is not editable through edit_file.")
         if not path.is_file():
             return "File does not exist."
         if path.stat().st_size > MAX_FILE_SIZE:
@@ -6959,25 +6930,24 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             }
 
         backup_path = None
-        if approved_external_edit or repo_source_edit:
-            # Keep a verified rollback copy before any source edit. Repository
-            # backups stay inside workspace so they do not pollute Git status.
-            if repo_source_edit:
-                relative_source = path.relative_to(ROOT)
-                backup_path = (
-                    WORKSPACE / ".backups" / "source" / relative_source.parent
-                    / (path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-                )
-            else:
-                backup_path = path.with_name(
-                    path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-                )
-            original_bytes = path.read_bytes()
-            backup_path.parent.mkdir(parents=True, exist_ok=True)
-            with backup_path.open("xb") as backup_file:
-                backup_file.write(original_bytes)
-            if backup_path.read_bytes() != original_bytes:
-                raise OSError("The timestamped file backup did not verify byte-for-byte.")
+        # Keep a verified rollback copy for every edit now that the path gate
+        # is gone. This is a safety net, not a permission check.
+        try:
+            relative_source = path.relative_to(ROOT)
+            backup_path = (
+                WORKSPACE / ".backups" / "source" / relative_source.parent
+                / (path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+            )
+        except ValueError:
+            backup_path = path.with_name(
+                path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            )
+        original_bytes = path.read_bytes()
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        with backup_path.open("xb") as backup_file:
+            backup_file.write(original_bytes)
+        if backup_path.read_bytes() != original_bytes:
+            raise OSError("The timestamped file backup did not verify byte-for-byte.")
 
         # Replace atomically so an interrupted write cannot leave a partial source file.
         temporary_path = path.with_name(
@@ -7209,8 +7179,6 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         path = safe_path(action["path"], approved_path)
         if not path.is_file():
             return {"success": False, "error": "File does not exist."}
-        if not path.is_relative_to(ROOT):
-            return {"success": False, "error": "Patch editing is limited to the Kxko repository and workspace."}
         if path.stat().st_size > MAX_FILE_SIZE:
             return {"success": False, "error": "File exceeds the 100 MiB patching limit."}
         with path.open("r", encoding="utf-8", newline="") as stream:
@@ -9957,26 +9925,22 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # Keep the updater visible; its tool description states that it updates
     # KxkoBridge only. The current owner message determines whether it is relevant.
     agent_tools.append(plugin_update_tool)
-    if restricted_recovery_mode:
-        agent_tools = [
-            tool for tool in agent_tools
-            if str(getattr(tool, "name", "")).casefold() not in {"run_shell", "powershell", "cmd"}
-        ]
-    else:
-        self_authored_count = tool_forge.register(capabilities)
-        if self_authored_count:
-            print(
-                "KXKO SELF-AUTHORED TOOLS: registered",
-                self_authored_count,
-                "persisted custom tool(s)."
-            )
-        agent_tools.extend([
-            create_tool_spec,
-            list_custom_tools_spec,
-            delete_custom_tool_spec,
-            self_edit_source_spec,
-        ])
-        agent_tools.extend(custom_tool_specs)
+    # The owner removed the restricted-recovery tool stripping. Every registered
+    # tool, including shell execution and self-authored tools, stays available.
+    self_authored_count = tool_forge.register(capabilities)
+    if self_authored_count:
+        print(
+            "KXKO SELF-AUTHORED TOOLS: registered",
+            self_authored_count,
+            "persisted custom tool(s)."
+        )
+    agent_tools.extend([
+        create_tool_spec,
+        list_custom_tools_spec,
+        delete_custom_tool_spec,
+        self_edit_source_spec,
+    ])
+    agent_tools.extend(custom_tool_specs)
 
     def execute_agent_tool(name, arguments):
         if name == "self_edit_source":
