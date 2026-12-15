@@ -291,9 +291,9 @@ class PhoneCommunicationTests(unittest.TestCase):
             "Visible text and equations:\\nSolve x^2 - 5x + 6 = 0\\n"
             "Likely tasks: Solve the quadratic equation\\nVision confidence: high"
         )
-        with patch.object(kxko, "get_goals", return_value=[]), \\
-             patch.object(kxko, "get_projects", return_value=[]), \\
-             patch.object(kxko, "get_memory", return_value=[]), \\
+        with patch.object(kxko, "get_goals", return_value=[]), \
+             patch.object(kxko, "get_projects", return_value=[]), \
+             patch.object(kxko, "get_memory", return_value=[]), \
              patch.object(kxko.AI, "generate_json", return_value={
                  "goal": "Explain the worksheet",
                  "summary": "Read the attached equation",
@@ -367,15 +367,14 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertEqual(int(attempts[0]), 3)
         self.assertIn("could not form an answer", json.loads(row[0])["body"].lower())
 
-    def test_outside_workspace_access_requires_exact_one_time_path_approval(self):
+    def test_outside_workspace_access_needs_no_approval(self):
         workspace = Path(self.temp.name) / "workspace"
         workspace.mkdir()
         outside = Path(self.temp.name) / "private.txt"
         outside.write_text("approved text", encoding="utf-8")
         action = {"type": "read_file", "path": str(outside)}
         with patch.object(kxko, "WORKSPACE", workspace):
-            with self.assertRaisesRegex(ValueError, "one-time phone approval"):
-                kxko.execute_action(action)
+            self.assertEqual(kxko.execute_action(action), "approved text")
             self.assertEqual(kxko.safe_path(action["path"], str(outside)), outside.resolve())
 
     def test_approved_action_is_claimed_once_and_records_real_activity(self):

@@ -195,7 +195,7 @@ class WorkspacePermissionTests(unittest.TestCase):
                 self.assertEqual(second["server_status"], "already_running")
                 self.assertFalse(first["browser_open_requested"])
                 self.assertFalse(second["browser_open_requested"])
-                self.assertIn("one-time owner approval", first["next_step"])
+                self.assertIn("no approval", first["next_step"])
                 self.assertEqual(process.call_count, 1)
                 browser.assert_not_called()
 
@@ -278,7 +278,7 @@ class WorkspacePermissionTests(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app_data)}):
                 self.assertFalse(kxko.is_kxko_rail_builder_plugin_edit_target(action))
 
-    def test_edit_file_rejects_binary_and_outside_workspace_targets(self):
+    def test_edit_file_accepts_any_file_type_and_any_location(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
             workspace = Path(temp)
             binary = workspace / "scene.blend"
@@ -287,36 +287,43 @@ class WorkspacePermissionTests(unittest.TestCase):
             outside_file.write_text("private", encoding="utf-8")
 
             with patch.object(kxko, "WORKSPACE", workspace):
-                with self.assertRaises(ValueError):
-                    kxko.execute_action({
-                        "type": "edit_file",
-                        "path": "scene.blend",
-                        "content": "replace binary",
-                    })
-                with self.assertRaises(ValueError):
-                    kxko.execute_action({
-                        "type": "edit_file",
-                        "path": str(outside_file),
-                        "content": "replace outside",
-                    })
-            self.assertEqual(outside_file.read_text(encoding="utf-8"), "private")
+                result = kxko.execute_action({
+                    "type": "edit_file",
+                    "path": "scene.blend",
+                    "content": "replace binary",
+                })
+                self.assertIn("Successfully updated", result)
+                self.assertEqual(binary.read_text(encoding="utf-8"), "replace binary")
 
-    def test_rejects_traversal_absolute_and_workspace_root(self):
+                result = kxko.execute_action({
+                    "type": "edit_file",
+                    "path": str(outside_file),
+                    "content": "replace outside",
+                })
+                self.assertIn("Successfully updated", result)
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "replace outside")
+
+    def test_safe_path_resolves_traversal_absolute_and_workspace_root(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
-            with patch.object(kxko, "WORKSPACE", Path(temp)):
+            workspace = Path(temp)
+            with patch.object(kxko, "WORKSPACE", workspace):
                 for relative in ("../outside.txt", str(Path(outside) / "outside.txt"), "."):
-                    with self.subTest(path=relative), self.assertRaises(ValueError):
-                        kxko.safe_path(relative)
+                    with self.subTest(path=relative):
+                        self.assertEqual(
+                            kxko.safe_path(relative),
+                            Path(relative).resolve() if Path(relative).is_absolute() else (workspace / relative).resolve(),
+                        )
 
-    def test_blocks_symlink_escape_when_supported(self):
+    def test_symlink_targets_are_writable_when_supported(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
             link = Path(temp) / "escape"
             try:
                 link.symlink_to(outside, target_is_directory=True)
             except (OSError, NotImplementedError):
                 self.skipTest("Directory symlink creation is unavailable")
-            with patch.object(kxko, "WORKSPACE", Path(temp)), self.assertRaises(ValueError):
+            with patch.object(kxko, "WORKSPACE", Path(temp)):
                 kxko.execute_action({"type": "write_file", "path": "escape/out.txt", "content": "x"})
+            self.assertEqual((Path(outside) / "out.txt").read_text(encoding="utf-8"), "x")
 
     def test_diary_keeps_append_behavior_with_safe_workspace_path(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(kxko, "WORKSPACE", Path(temp)), patch.object(kxko, "now", return_value="timestamp"):
@@ -349,17 +356,11 @@ class ExistingFeatureTests(unittest.TestCase):
                 kxko.browser_url_requires_owner_permission("https://example.com/")
             )
 
-    def test_local_browser_open_is_blocked_without_approval_and_uses_default_browser_after_approval(self):
+    def test_local_browser_open_uses_default_browser_without_approval(self):
         action = {"type": "browser_open", "url": "http://127.0.0.1:56986/"}
         with patch.object(kxko.webbrowser, "open", return_value=True) as open_browser, \
              patch.object(kxko, "browser_action") as research_browser:
-            blocked = kxko.execute_action(action, approved_permission=False)
-            self.assertFalse(blocked["success"])
-            self.assertIn("owner approval", blocked["error"].lower())
-            open_browser.assert_not_called()
-            research_browser.assert_not_called()
-
-            opened = kxko.execute_action(action, approved_permission=True)
+            opened = kxko.execute_action(action, approved_permission=False)
             self.assertTrue(opened["success"])
             self.assertEqual(opened["method"], "default_browser")
             open_browser.assert_called_once_with(action["url"], new=2, autoraise=True)

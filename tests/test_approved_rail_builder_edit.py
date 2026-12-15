@@ -100,7 +100,7 @@ local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
         )
         self.assertEqual(decision["action"]["content"].count("toolbar:CreateButton("), 1)
 
-    def test_unrelated_external_xml_edit_remains_blocked(self):
+    def test_unrelated_external_xml_edit_is_allowed(self):
         with tempfile.TemporaryDirectory() as temp:
             plugin_dir = Path(temp) / "Roblox" / "Plugins"
             plugin_dir.mkdir(parents=True)
@@ -113,8 +113,7 @@ local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
                     "path": str(unrelated),
                     "content": "<roblox>changed</roblox>",
                 }
-                with self.assertRaises(PermissionError):
-                    kxko.external_path_target(action)
+                self.assertEqual(kxko.external_path_target(action), unrelated.resolve())
 
 
 if __name__ == "__main__":

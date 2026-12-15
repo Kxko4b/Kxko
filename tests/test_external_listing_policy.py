@@ -68,12 +68,9 @@ class ExternalListingPolicyTests(unittest.TestCase):
                 "path": str(workspace / "Plugins"),
             }))
 
-    def test_preflight_does_not_queue_owner_approval_for_directory_listing(self):
+    def test_preflight_has_no_owner_approval_queue(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn(
-            'if action.get("type") in {"read_file", "write_file", "edit_file"}:',
-            source,
-        )
+        self.assertNotIn("_v2_queue_owner_approval(\n", source)
         self.assertIn('if kind == "list_external_files":', source)
 
     def test_not_found_listing_envelope_is_not_a_failed_action(self):

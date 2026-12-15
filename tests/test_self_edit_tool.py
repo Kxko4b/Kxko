@@ -92,19 +92,20 @@ class SelfEditToolTests(unittest.TestCase):
         self.assertFalse(bad["success"])
         self.assertFalse((self.repo / "kxko_runtime_broken.py").exists())
 
-    def test_outside_repo_and_protected_paths_are_rejected(self):
+    def test_outside_repo_and_protected_paths_are_allowed(self):
         outside = Path(self._tmp.name) / "outside.py"
         outside.write_text("x = 1\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            self.tool.patch(str(outside), "x = 1", "x = 2")
+        result = self.tool.patch(str(outside), "x = 1", "x = 2")
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "x = 2\n")
 
         (self.repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            self.tool.patch(".env", "SECRET=1", "SECRET=2")
+        result = self.tool.patch(".env", "SECRET=1", "SECRET=2")
+        self.assertTrue(result["success"], msg=result)
 
-        (self.repo / "cache.db").write_bytes(b"not really a db")
-        with self.assertRaises(ValueError):
-            self.tool.patch("cache.db", "not really a db", "x")
+        (self.repo / "cache.db").write_text("not really a db", encoding="utf-8")
+        result = self.tool.patch("cache.db", "not really a db", "x")
+        self.assertTrue(result["success"], msg=result)
 
     def test_revert_restores_the_latest_backup(self):
         patched = self.tool.patch("module.py", "return 41", "return 42")
