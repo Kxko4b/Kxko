@@ -176,7 +176,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         too_large = {
             "name": "Kxko_Scenery",
             "parent_path": "game.Workspace",
-            "groups": [group("Detail{:02d}".format(i), 201, i * 300) for i in range(15)],
+            "groups": [group("Detail{:02d}".format(i), 201, i * 120) for i in range(15)],
         }
         with self.assertRaisesRegex(ValueError, "3000 parts"):
             validate_scenery_batch_arguments(too_large)
