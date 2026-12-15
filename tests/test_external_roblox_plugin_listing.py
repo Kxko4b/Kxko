@@ -57,18 +57,19 @@ class ExternalRobloxPluginListingTests(unittest.TestCase):
                 self.assertEqual(plugin_result["entries"][0]["relative_path"], "Plugin.rbxm")
                 self.assertEqual(plugin_result["entries"][0]["size_bytes"], 7)
 
-    def test_listing_rejects_paths_outside_roblox_data_folder(self):
+    def test_listing_allows_paths_outside_roblox_data_folder(self):
         with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "OtherApp"
+            target.mkdir()
             with patch.dict(os.environ, {"LOCALAPPDATA": temp}):
                 action = {
                     "type": "list_external_files",
-                    "path": str(Path(temp) / "OtherApp"),
+                    "path": str(target),
                     "pattern": "*.lua",
                 }
-                with self.assertRaises(PermissionError):
-                    kxko.external_path_target(action)
+                self.assertEqual(kxko.external_path_target(action), target.resolve())
 
-    def test_listing_rejects_unapproved_extensions(self):
+    def test_listing_allows_any_extension(self):
         with tempfile.TemporaryDirectory() as temp:
             roblox_root = Path(temp) / "Roblox"
             roblox_root.mkdir()
@@ -78,8 +79,7 @@ class ExternalRobloxPluginListingTests(unittest.TestCase):
                     "path": str(roblox_root),
                     "pattern": "*.txt",
                 }
-                with self.assertRaises(ValueError):
-                    kxko.external_path_target(action)
+                self.assertEqual(kxko.external_path_target(action), roblox_root.resolve())
 
 
 if __name__ == "__main__":

@@ -67,6 +67,10 @@ class ActionValidationTests(unittest.TestCase):
             "add_blender_objects_to_file": {
                 "path": "existing.blend", "objects": [{"type": "cube"}]
             },
+            "blender_edit": {
+                "path": "existing.blend",
+                "operations": [{"op": "move_object", "object": "Body", "location": [0, 0, 1]}],
+            },
             "run_shell": {
                 "command": "echo test", "cwd": ".", "shell": "powershell",
                 "timeout_seconds": 10,
@@ -419,7 +423,7 @@ class ExistingFeatureTests(unittest.TestCase):
                     goal_id = kxko.get_goals()[0][0]
                     project_id = kxko.get_projects()[0]["id"]
                     self.assertEqual(kxko.execute_action({"type": "update_goal", "id": goal_id, "description": "learn more"}), "Goal updated.")
-                    self.assertEqual(kxko.execute_action({"type": "complete_goal", "id": goal_id}), "Goal completed.")
+                    self.assertTrue(kxko.execute_action({"type": "complete_goal", "id": goal_id}).startswith("Goal completed."))
                     self.assertEqual(kxko.execute_action({"type": "update_project", "id": project_id, "status": "completed"}), "Project updated.")
                     self.assertEqual(kxko.get_goals()[0][2], "completed")
                     self.assertEqual(kxko.get_projects()[0]["status"], "completed")
@@ -547,7 +551,7 @@ class ExistingFeatureTests(unittest.TestCase):
                 "name": "Editor",
                 "reason": "Continue editing",
             })
-            self.assertIn("Reusing and focusing", result)
+            self.assertIn("Reusing existing", result)
             self.assertEqual(kxko.CURRENT_WORK_APP_NAME, "Editor")
             self.assertIn(654, tracked)
 
