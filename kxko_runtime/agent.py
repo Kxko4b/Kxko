@@ -82,7 +82,7 @@ class ContinuousToolAgent:
         acknowledge_owner_messages: Callable[[Iterable[str]], Any] | None = None,
         owner_poll_interval_seconds: float = 3.0,
         max_parallel_tools: int = 4,
-        max_scenery_batches: int = 12,
+        max_scenery_batches: int = 24,
         max_tool_calls: int | None = None,
         max_turns: int | None = None,
         max_elapsed_seconds: float | None = None,
