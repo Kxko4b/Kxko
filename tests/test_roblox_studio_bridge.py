@@ -141,7 +141,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertEqual(action["operation"], "scenery_batch")
         self.assertEqual(arguments["parent_path"], "game.Workspace")
         self.assertGreater(total, 200)
-        self.assertLessEqual(total, 1000)
+        self.assertLessEqual(total, 3000)
         materials = {
             part["properties"]["Material"]
             for group in arguments["groups"]
@@ -150,7 +150,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
 
-    def test_scenery_batch_accepts_more_than_350_parts_but_keeps_a_hard_ceiling(self):
+    def test_scenery_batch_accepts_more_than_350_parts_but_keeps_a_3000_part_hard_ceiling(self):
         def group(name, count, offset):
             return {
                 "name": name,
@@ -176,9 +176,9 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         too_large = {
             "name": "Kxko_Scenery",
             "parent_path": "game.Workspace",
-            "groups": [group("Detail{:02d}".format(i), 201, i * 300) for i in range(5)],
+            "groups": [group("Detail{:02d}".format(i), 201, i * 300) for i in range(15)],
         }
-        with self.assertRaisesRegex(ValueError, "1000 parts"):
+        with self.assertRaisesRegex(ValueError, "3000 parts"):
             validate_scenery_batch_arguments(too_large)
 
     def test_scenery_batch_accepts_static_face_decals(self):
