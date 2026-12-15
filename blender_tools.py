@@ -178,7 +178,9 @@ def validate_scene(scene):
             align_y = obj.get("align_y", "CENTER")
             if align_x not in {"LEFT", "CENTER", "RIGHT", "JUSTIFY", "FLUSH"}:
                 raise ValueError(label + ".align_x is unsupported.")
-            if align_y not in {"TOP", "CENTER", "BOTTOM", "BASELINE"}:
+            if align_y == "BASELINE":
+                align_y = "BOTTOM_BASELINE"
+            if align_y not in {"TOP_BASELINE", "TOP", "CENTER", "BOTTOM_BASELINE", "BOTTOM"}:
                 raise ValueError(label + ".align_y is unsupported.")
             clean_object["align_x"] = align_x
             clean_object["align_y"] = align_y
