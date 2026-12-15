@@ -39,7 +39,7 @@ class RobloxSceneryCapacityTests(unittest.TestCase):
             "name": "Kxko_Scenery",
             "parent_path": "game.Workspace",
             "groups": [
-                scenery_group("Detail{:02d}".format(index), 201, index * 300)
+                scenery_group("Detail{:02d}".format(index), 201, index * 120)
                 for index in range(15)
             ],
         }
