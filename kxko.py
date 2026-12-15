@@ -66,7 +66,7 @@ from kxko_runtime.task_dedup import TASK_DEDUP, task_action_fingerprint
 from kxko_runtime.capabilities import CapabilityRegistry
 from kxko_runtime.tool_forge import SelfAuthoredToolForge
 from kxko_runtime.self_edit import SelfEditTool
-from kxko_runtime.work_budget import WorkBudget, resume_or_create_work_budget
+from kxko_runtime.work_budget import resume_or_create_work_budget
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
 

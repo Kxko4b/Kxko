@@ -33,6 +33,10 @@ When `KXKO_AGENT_SECRET` is configured, owner instructions use the continuous na
 
 The continuous agent keeps one model conversation open across tool calls, checkpoints it for restart recovery, and continues until the model reports completion and the host verifies the task. There is no default per-task tool-call, model-turn, or wall-clock ceiling. The process has a seven-day emergency runtime ceiling; the owner stop control, resource-pressure pause, provider availability, context-window constraints, and exact owner-approval gates still apply. Read-only tools may run concurrently when the resource policy allows it; mutating tools are not automatically parallelized.
 
+If the owner asks for a specific amount of working time ("work on this for 3 hours"), that window is stored with the task and completion is refused until it elapses; see `kxko_runtime/work_budget.py`.
+
+Kxko can also maintain its own source through `self_edit_source` (backup, compile, focused test, automatic rollback) in addition to the persisted custom tools created by `create_tool`.
+
 ### Per-task cycle workspace
 
 Each continuous task has a durable working folder at `workspace/cycles/<task-id>/`. The same folder is reopened when the task resumes or a different model/provider takes over. It contains a manifest, a rolling task-state summary, tool observations, staged file copies, and backups. The model is instructed to inspect these records before repeating research or file reads; successful file reads are served from the staged copy when the original has not changed.

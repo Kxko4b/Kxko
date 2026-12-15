@@ -74,6 +74,32 @@ state so the model can respond to real process results. Commands run under the
 current Windows account; administrator-only operations require a future
 scoped elevation broker.
 
+## Owner work durations
+
+An owner instruction that asks for sustained effort ("work on the station for
+3 hours", "spend 90 minutes on the UI", "keep improving it until 18:00") is
+parsed by `kxko_runtime/work_budget.py` into a durable working window. The window
+is stored in the task checkpoint, so a restart or a later scheduler cycle keeps
+the original deadline instead of restarting the clock.
+
+While that window is open, the agent refuses a final answer. It is told the
+exact remaining time and must take another concrete tool step, verify the
+deliverable, or fix the most valuable observed weakness. Completion is accepted
+once the window has elapsed. If the model repeatedly returns a no-tool final
+answer, the session pauses with `owner_work_duration_unmet_no_progress` instead
+of silently claiming success. A task without an explicit duration is unchanged.
+
+## Verified self-modification
+
+`self_edit_source` lets Kxko maintain its own repository: patch an exact block,
+write a complete file, list backups, or revert. Paths must stay inside the Kxko
+repository and the shared file policy still blocks credentials, databases,
+logs, VCS internals and dependency trees. Each change is backed up under
+`workspace/self_edits/`, Python files are compiled, and an optional focused
+`tests.*` unit test runs; any failure rolls the file back automatically. The
+running process keeps using the old code until it restarts, so an edit is
+verified with a fresh test process rather than assumed to be live.
+
 ## Extensible capability catalogue
 
 The continuous agent has a host-owned `CapabilityRegistry`, rather than a
