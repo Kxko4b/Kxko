@@ -38,11 +38,44 @@ def add_item(item):
         obj = bpy.data.objects.new(item["name"][:80], mesh_data)
         bpy.context.scene.collection.objects.link(obj)
         obj.location = location
+    elif kind == "curve":
+        curve_data = bpy.data.curves.new((item["name"] + " Curve")[:80], type="CURVE")
+        curve_data.dimensions = "3D"
+        curve_data.resolution_u = item["curve_resolution"]
+        curve_data.bevel_depth = item["bevel_depth"]
+        curve_data.bevel_resolution = item["bevel_resolution"]
+        spline = curve_data.splines.new(item["curve_type"])
+        points = item["points"]
+        if item["curve_type"] == "BEZIER":
+            spline.bezier_points.add(len(points) - 1)
+            for point, coordinate in zip(spline.bezier_points, points):
+                point.co = coordinate
+                point.handle_left_type = "AUTO"
+                point.handle_right_type = "AUTO"
+        else:
+            spline.points.add(len(points) - 1)
+            for point, coordinate in zip(spline.points, points):
+                point.co = (*coordinate, 1.0)
+        spline.use_cyclic_u = item["cyclic"]
+        obj = bpy.data.objects.new(item["name"][:80], curve_data)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.location = location
+    elif kind == "text":
+        text_data = bpy.data.curves.new((item["name"] + " Text")[:80], type="FONT")
+        text_data.body = item["text_body"]
+        text_data.extrude = item["extrude"]
+        text_data.bevel_depth = item["text_bevel_depth"]
+        text_data.align_x = item["align_x"]
+        text_data.align_y = item["align_y"]
+        obj = bpy.data.objects.new(item["name"][:80], text_data)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.location = location
     else:
         raise RuntimeError("Unsupported geometry type reached trusted runner.")
 
     obj.name = item["name"][:80]
-    obj.dimensions = item["dimensions"]
+    if kind not in {"curve", "text"}:
+        obj.dimensions = item["dimensions"]
     obj.rotation_euler = [math.radians(v) for v in item["rotation"]]
 
     material = bpy.data.materials.new(name=(obj.name + " Material")[:80])
