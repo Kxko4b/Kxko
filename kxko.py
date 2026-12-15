@@ -7841,6 +7841,13 @@ CURRENT OWNER TASK IS THE SOURCE OF TRUTH:
   for completion. Never leave the owner waiting while you perform exploratory
   reads, searches or repeated status checks. If a reply cannot be delivered,
   report the delivery failure and keep the message pending for retry.
+- EXPLICIT WORK DURATION: when the owner specifies how long to work ("work on
+  this for 3 hours", "spend 90 minutes", "keep improving it until 18:00"), that
+  is a real requirement, not encouragement. Keep performing concrete, verified
+  work for that whole window. Never return a completion summary, plan or status
+  report while the host says time remains. Use the time for the actual
+  deliverable, then verification, edge cases, polish and the highest-value
+  remaining weakness. Only the host/owner releases the requirement early.
 
 QUALITY OVER QUANTITY:
 Plan substantial work coherently, inspect the real target and relevant
@@ -9459,6 +9466,43 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "owner_goal": goal_text,
         }, max_string_chars=12000)
     task_text = json.dumps(task_payload, ensure_ascii=False, default=str)
+
+    # Durable owner working-time requirement: "work on this for 3 hours",
+    # "keep improving it until 18:00". Stored in the task checkpoint so the
+    # deadline survives a process restart or a later scheduler cycle. A task
+    # without an explicit duration gets no budget and is unaffected.
+    saved_checkpoint_state = (
+        runtime_task.get("checkpoint") if isinstance(runtime_task, dict) else {}
+    )
+    if not isinstance(saved_checkpoint_state, dict):
+        saved_checkpoint_state = {}
+    work_budget = resume_or_create_work_budget(
+        task_instruction + "\n" + goal_text,
+        saved_checkpoint_state.get("work_budget"),
+    )
+    if work_budget is not None:
+        budget_state = work_budget.to_state()
+        if saved_checkpoint_state.get("work_budget") != budget_state:
+            persisted_state = dict(saved_checkpoint_state)
+            persisted_state["work_budget"] = budget_state
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=max(0, int((runtime_task or {}).get("current_step", 0) or 0)),
+                attempts=int((runtime_task or {}).get("attempts", 0) or 0),
+                state=persisted_state,
+            )
+            runtime_task = runtime_journal.get(runtime_task_id) or runtime_task
+        budget_info = work_budget.describe()
+        print(
+            "KXKO V2 WORK DURATION: requested",
+            str(budget_info["requested_minutes"]) + " minutes",
+            "| worked",
+            str(budget_info["elapsed_minutes"]) + " minutes",
+            "| remaining",
+            str(budget_info["remaining_minutes"]) + " minutes",
+            "| until", str(budget_info["ends_at_local"]),
+            "| source:", repr(work_budget.source)[:120],
+        )
 
     tool_fields = {
         name: fields
@@ -11158,6 +11202,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         max_tool_calls=None,
         max_turns=v2_max_turns,
         max_elapsed_seconds=None,
+        work_budget=work_budget,
     )
 
     resume_messages = (
