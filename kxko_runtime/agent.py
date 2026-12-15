@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .cycle_workspace import CycleWorkspace
 from .activity import record_tool_activity
+from .work_budget import WorkBudget
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,8 @@ class ContinuousToolAgent:
         keep_recent_messages: int = 120,
         max_conversation_chars: int = 160000,
         learning_memory_path: str | None = None,
+        work_budget: WorkBudget | None = None,
+        work_budget_nudge_limit: int = 3,
     ):
         self.transport = transport
         self.tool_specs = {tool.name: tool for tool in tools}
@@ -121,6 +124,11 @@ class ContinuousToolAgent:
         self.max_conversation_messages = max(20, int(max_conversation_messages))
         self.keep_recent_messages = max(10, min(self.max_conversation_messages - 4, int(keep_recent_messages)))
         self.max_conversation_chars = max(20000, int(max_conversation_chars))
+        # An owner may require sustained work ("work on this for three hours").
+        # The budget is durable and refuses early completion until it elapses.
+        self.work_budget = work_budget
+        self.work_budget_nudge_limit = max(1, min(50, int(work_budget_nudge_limit)))
+        self._premature_completion_nudges = 0
         self._failure_counts: dict[str, int] = {}
         # Signatures that failed during the CURRENT model turn. Failure counts
         # survive a pause/resume, so the repeat check must only look at what was
@@ -1985,6 +1993,31 @@ class ContinuousToolAgent:
                 messages[0] = {
                     **messages[0],
                     "content": system_content + self._cycle_workspace.prompt_context(),
+                }
+        if (
+            self.work_budget is not None
+            and messages
+            and messages[0].get("role") == "system"
+        ):
+            system_content = str(messages[0].get("content") or "")
+            if "OWNER WORK DURATION:" not in system_content:
+                info = self.work_budget.describe()
+                messages[0] = {
+                    **messages[0],
+                    "content": system_content + (
+                        "\n\nOWNER WORK DURATION: the owner asked for sustained work: "
+                        + repr(self.work_budget.source)
+                        + ". Requested "
+                        + str(info["requested_minutes"])
+                        + " minutes, ending at "
+                        + str(info["ends_at_local"])
+                        + " local time. Completion is not accepted before that window "
+                          "elapses. Keep making concrete, verifiable progress; do not "
+                          "return a status summary as the final answer while time remains. "
+                          "If the main deliverable is finished early, use the remaining "
+                          "time for real verification, edge cases, polish and the most "
+                          "valuable outstanding improvement instead of filler work."
+                    ),
                 }
         if not messages:
             raise ValueError("An agent session needs an initial conversation.")
