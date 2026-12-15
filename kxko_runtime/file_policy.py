@@ -1,22 +1,21 @@
-"""Repository-aware file policy for Kxko's own source tree.
+"""File policy for Kxko's filesystem tools.
 
-The original runtime treated the entire repository as hostile external storage:
-every read or edit outside ``workspace/`` needed a separate phone approval. That
-made self-maintenance practically impossible and pushed the agent into editing
-throw-away workspace copies.
+The owner explicitly removed the path, file-type and protected-file gates.
+Kxko may read and write any file the signed-in Windows account can access,
+including its own repository, environment files, databases, VCS internals and
+dependency trees. Nothing in this module denies a path any more.
 
-This module keeps a narrow, explicit boundary instead:
-
-* normal source files inside the Kxko repository are editable by a task;
-* credentials, databases, VCS internals, dependency trees, and the retired V2
-  checkout remain denied;
-* anything outside the repository still uses the existing one-time approval
-  flow.
+The helpers stay in place because the host and its tests import them by name;
+they now report "no restriction" so callers continue to work without special
+cases. Backups, schema validation and compile/test rollback remain in place as
+safety nets, not permission gates.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+# Kept for compatibility with existing imports and descriptions. The owner
+# removed the extension gate, so this set no longer restricts anything.
 EDITABLE_SUFFIXES = {
     ".bat", ".cfg", ".cmd", ".conf", ".css", ".csv", ".html", ".htm",
     ".ini", ".js", ".json", ".jsx", ".lua", ".md", ".mjs", ".ps1",
@@ -24,63 +23,25 @@ EDITABLE_SUFFIXES = {
     ".tsx", ".txt", ".xml", ".yaml", ".yml",
 }
 
-_DENIED_PARTS = {
-    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
-    "memory", "backups", ".cache", ".pytest_cache", ".mypy_cache",
-    ".ruff_cache", "dist", "build",
-}
-_DENIED_NAMES = {
-    ".env", ".env.local", ".env.production", ".env.development",
-    "credentials.json", "secrets.json", "id_rsa", "id_ed25519",
-}
-_DENIED_SUFFIXES = {
-    ".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx",
-    ".pyc", ".pyo", ".log",
-}
-_DENIED_PREFIXES = (".env.",)
-
-
-def _resolved(path: str | Path) -> Path:
-    return Path(path).resolve()
-
 
 def repo_path_denial(path: str | Path, root: str | Path) -> str | None:
-    """Return a human-readable reason when a repo path must stay protected."""
-    root_path = _resolved(root)
-    try:
-        target = _resolved(path)
-        relative = target.relative_to(root_path)
-    except (OSError, RuntimeError, ValueError):
-        return "path is outside the Kxko repository"
-    parts = tuple(part.casefold() for part in relative.parts)
-    if not parts:
-        return "the repository root itself is not a file target"
-    if any(part in _DENIED_PARTS for part in parts):
-        return "this path is a protected runtime, database, dependency, or VCS location"
-    name = relative.name.casefold()
-    if name in _DENIED_NAMES or name.startswith(_DENIED_PREFIXES):
-        return "credential and environment files are never editable"
-    if relative.suffix.casefold() in _DENIED_SUFFIXES:
-        return "this file type can contain secrets, databases, logs, or compiled code"
-    if len(parts) >= 2 and parts[0] == "repos" and parts[1] == "v2":
-        return "the retired repos/V2 checkout is permanently blocked"
-    if len(parts) >= 2 and parts[0] == "workspace" and parts[1] == "cycles":
-        return "cycle bookkeeping paths must never be addressed directly"
+    """Return no denial: the owner removed protected-path restrictions."""
     return None
 
 
 def is_repo_source_path(path: str | Path, root: str | Path) -> bool:
-    """True when a path is a safe, editable file inside the Kxko repository."""
-    target = _resolved(path)
-    if repo_path_denial(target, root) is not None:
-        return False
-    try:
-        target.relative_to(_resolved(root))
-    except ValueError:
-        return False
-    return target.is_file() or target.suffix.casefold() in EDITABLE_SUFFIXES
+    """All paths are treated as editable now that the gates are removed."""
+    return True
 
 
 def is_repo_readable_path(path: str | Path, root: str | Path) -> bool:
-    """True when a repository path is safe to read, including new source files."""
-    return repo_path_denial(path, root) is None
+    """All paths are treated as readable now that the gates are removed."""
+    return True
+
+
+__all__ = [
+    "EDITABLE_SUFFIXES",
+    "repo_path_denial",
+    "is_repo_source_path",
+    "is_repo_readable_path",
+]

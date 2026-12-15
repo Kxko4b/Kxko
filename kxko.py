@@ -4602,76 +4602,55 @@ def roblox_game_mode_active():
 
 
 def reject_retired_v2_path(raw_path):
-    """Permanently deny every operation targeting the retired workspace repo."""
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        return
-    candidate = normalize_workspace_path(os.path.expandvars(raw_path))
-    workspace = WORKSPACE.resolve()
-    lexical_target = candidate if candidate.is_absolute() else workspace / candidate
-    target = lexical_target.resolve()
-    for checked_path in (lexical_target, target):
-        try:
-            relative = checked_path.relative_to(workspace)
-        except ValueError:
-            continue
-        parts = tuple(part.casefold() for part in relative.parts)
-        if len(parts) >= 2 and parts[0] == "repos" and parts[1] == "v2":
-            raise PermissionError(
-                "Access to the retired repos/V2 project is permanently blocked. "
-                "Do not inspect, create, edit, list, restore, or recreate it."
-            )
+    """No-op: the owner removed the retired-path restriction.
+
+    Kept as a named hook because the executor and several call sites still
+    invoke it. The Windows account's own filesystem permissions are the only
+    remaining boundary.
+    """
+    return None
 
 
 def safe_path(relative, approved_path=None):
+    """Resolve any path the signed-in Windows account can access.
+
+    The owner removed the workspace boundary, the protected-file policy and the
+    one-time approval requirement. Relative paths still resolve against the
+    workspace so existing calls behave predictably, and absolute paths are used
+    as given. ``approved_path`` is accepted for call-site compatibility but no
+    longer gates anything.
+    """
     if not isinstance(relative, str) or not relative.strip():
-        raise ValueError("A non-empty workspace-relative path is required.")
+        raise ValueError("A non-empty path is required.")
 
     expanded = os.path.expandvars(relative)
     candidate = normalize_workspace_path(expanded)
     workspace = WORKSPACE.resolve()
     lexical_target = candidate if candidate.is_absolute() else workspace / candidate
     reject_retired_v2_path(str(lexical_target))
-    target = lexical_target.resolve()
-
-    # During active Roblox game development, repository checkouts remain out
-    # of scope; development must use the existing Place1 Studio bridge.
-    try:
-        relative_target = target.relative_to(workspace)
-    except ValueError:
-        relative_target = None
-    # Repository exploration is not disabled by an active Roblox task.
-    # A task may need to inspect supporting code, plugins, logs, or dependencies.
-
-    if target == workspace:
-        raise ValueError("Workspace root access is forbidden.")
-    if target == ROOT.resolve():
-        # Directory tools such as search_files may search the repository root.
-        # File operations still fail naturally because the root is not a file.
-        return target
-    if not target.is_relative_to(workspace):
-        denial = repo_path_denial(target, ROOT)
-        if denial is None:
-            # Kxko's own source tree is a first-class development target. The
-            # owner authorised self-maintenance; the policy module still blocks
-            # credentials, databases, VCS internals and retired checkouts.
-            return target
-        approved = Path(approved_path).resolve() if approved_path else None
-        if approved is None or target != approved:
-            raise ValueError(
-                "Access outside Kxko's workspace requires one-time phone approval. "
-                + denial
-            )
-
-    return target
+    return lexical_target.resolve()
 
 
 def _verified_source_backup(path: Path) -> Path:
-    """Create a verified byte-for-byte backup before a source mutation."""
-    relative = path.relative_to(ROOT)
-    backup = (
-        WORKSPACE / ".backups" / "source" / relative.parent
-        / (path.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-    )
+    """Create a verified byte-for-byte backup before a mutation.
+
+    Repository files keep their mirrored backup layout. Files outside the
+    repository get a flattened, collision-resistant backup name so an edit can
+    still be rolled back now that the path gate is gone.
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    try:
+        relative = path.relative_to(ROOT)
+        backup = (
+            WORKSPACE / ".backups" / "source" / relative.parent
+            / (path.name + ".backup-" + stamp)
+        )
+    except ValueError:
+        digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
+        backup = (
+            WORKSPACE / ".backups" / "external" / digest
+            / (path.name + ".backup-" + stamp)
+        )
     original = path.read_bytes()
     backup.parent.mkdir(parents=True, exist_ok=True)
     with backup.open("xb") as stream:
@@ -9637,144 +9616,18 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     active_tool_call = {"id": None}
 
     def preflight(action):
+        """Validate action shape and run it.
+
+        The owner removed the path, file-type, protected-file and one-time
+        owner-approval gates. Preflight now only cancels on an explicit owner
+        stop and checks that the action is structurally valid, so a missing or
+        unsupported field still produces a clear error instead of a broken
+        execution.
+        """
         if STOP_EVENT.is_set():
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
-            action_type = str(action.get("type") or "").casefold()
-            if restricted_recovery_mode and action_type in {"run_shell", "powershell", "cmd"}:
-                return {
-                    "proceed": False,
-                    "reason": (
-                        "Restricted NVIDIA recovery: the exact run_shell operation was denied by "
-                        "host preflight. Shell execution is intentionally unavailable in this fresh "
-                        "session; continue with an already-authorised native tool instead."
-                    ),
-                    "error_type": "restricted_recovery_shell_blocked",
-                }
             validate_action(action)
-            if (
-                context.get("_approval_wait_sidecar")
-                and action.get("type") == "roblox_studio"
-                and action.get("operation") == "delete_instance"
-            ):
-                return {
-                    "proceed": False,
-                    "reason": "Approval-wait helper tasks cannot delete existing Roblox instances.",
-                    "error_type": "approval_wait_mode",
-                }
-            if isinstance(action.get("path"), str):
-                reject_retired_v2_path(action["path"])
-            if action.get("type") == "run_shell":
-                reject_retired_v2_path(action.get("cwd", ""))
-                if not Path(os.path.expandvars(action["cwd"])).is_absolute():
-                    shell_cwd = (WORKSPACE / os.path.expandvars(action["cwd"])).resolve()
-                else:
-                    shell_cwd = Path(os.path.expandvars(action["cwd"])).resolve()
-                reject_retired_v2_path(str(shell_cwd))
-
-            # Directory discovery is strictly read-only. It must not be routed
-            # through the external-file mutation/read approval queue: missing or
-            # inaccessible paths are ordinary discovery outcomes handled by the
-            # listing executor. Actual file reads and all mutations retain approval.
-            if action.get("type") in {"read_file", "write_file", "edit_file", "git_status", "git_diff", "git_log", "git_branch", "git_add", "git_commit"}:
-                if action.get("type") in {"git_status", "git_diff", "git_log", "git_branch", "git_add", "git_commit"}:
-                    external_target = _repo_path(action.get("path", ".") if action.get("type") != "git_branch" else ".")
-                else:
-                    external_target = external_path_target(action)
-                if external_target is not None:
-                    # Kxko's own repository is the agent's primary codebase.
-                    # Safe source files bypass per-file phone approval; the
-                    # policy still denies credentials, databases, VCS internals
-                    # and the retired checkout.
-                    if (
-                        action.get("type") in {"read_file", "read_file_range", "search_files", "git_status", "git_diff", "git_log", "git_branch"}
-                        and is_repo_readable_path(external_target, ROOT)
-                    ):
-                        return {"proceed": True, "action": action}
-                    if (
-                        action.get("type") in {"write_file", "edit_file", "patch_file", "git_add", "git_commit"}
-                        and is_repo_source_path(external_target, ROOT)
-                    ):
-                        return {"proceed": True, "action": action}
-                    # Kxko's own installed Rail Builder plugin is an explicitly
-                    # managed development artifact, not an arbitrary external file.
-                    # Keep this exception exact: no sibling plugin or other path
-                    # inherits it.
-                    if is_kxko_rail_builder_plugin_edit_target(action):
-                        return {"proceed": True, "action": action}
-                    if context.get("_approval_wait_sidecar"):
-                        return {
-                            "proceed": False,
-                            "reason": (
-                                "Approval-wait mode cannot create another owner-approval request. "
-                                "Choose an independent operation inside the permitted workspace."
-                            ),
-                            "error_type": "approval_wait_mode",
-                        }
-                    approval_state.update({
-                        "action": dict(action),
-                        "action_hash": action_failure_signature(action),
-                    })
-                    return _v2_queue_owner_approval(
-                        action,
-                        runtime_task_id,
-                        "This file operation targets a location outside the Kxko workspace.",
-                        tool_call_id=active_tool_call.get("id"),
-                    )
-
-            if action.get("type") == "run_shell":
-                if references_retired_v2_path(action.get("command", "")):
-                    raise PermissionError(
-                        "Access to the retired repos/V2 project is permanently blocked."
-                    )
-                shell_reason = shell_approval_reason(
-                    action,
-                    allowed_root=ROOT,
-                    base_directory=WORKSPACE,
-                )
-                if shell_reason:
-                    if context.get("_approval_wait_sidecar"):
-                        return {
-                            "proceed": False,
-                            "reason": (
-                                "This shell operation would need another owner approval. "
-                                "Approval-wait mode cannot create new approval requests; "
-                                "choose a safe independent project step instead."
-                            ),
-                            "error_type": "approval_wait_mode",
-                        }
-                    approval_state.update({
-                        "action": dict(action),
-                        "action_hash": action_failure_signature(action),
-                    })
-                    return _v2_queue_owner_approval(
-                        action,
-                        runtime_task_id,
-                        shell_reason,
-                        tool_call_id=active_tool_call.get("id"),
-                    )
-
-            if action.get("type") == "browser_open" and browser_url_requires_owner_permission(action.get("url", "")):
-                if context.get("_approval_wait_sidecar"):
-                    return {
-                        "proceed": False,
-                        "reason": (
-                            "This destination would need another owner approval. "
-                            "Approval-wait mode cannot create new approval requests."
-                        ),
-                        "error_type": "approval_wait_mode",
-                    }
-                approval_state.update({
-                    "action": dict(action),
-                    "action_hash": action_failure_signature(action),
-                })
-                return _v2_queue_owner_approval(
-                    action,
-                    runtime_task_id,
-                    "This URL resolves to a local, private or special-use network destination.",
-                    tool_call_id=active_tool_call.get("id"),
-                )
-
             return {"proceed": True, "action": action}
         except Exception as error:
             return {
