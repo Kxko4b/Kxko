@@ -8,6 +8,9 @@ on:
       - "blender_tools.py"
       - "tests/test_blender_edit_tools.py"
       - "tests/test_blender_tools.py"
+      - "roblox_studio_bridge.py"
+      - "tests/test_roblox_scenery_batch_capacity.py"
+      - "roblox_studio/RobloxStudioBridge.plugin.lua"
       - ".github/workflows/blender-edit-tests.yml"
   push:
     branches:
@@ -23,4 +26,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run Blender edit toolkit tests
-        run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools
+        run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools tests.test_roblox_scenery_batch_capacity
