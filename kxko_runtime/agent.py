@@ -2323,6 +2323,43 @@ class ContinuousToolAgent:
                     )
                     continue
 
+                if self.work_budget is not None and not self.work_budget.satisfied():
+                    if self._premature_completion_nudges >= self.work_budget_nudge_limit:
+                        reason = "owner_work_duration_unmet_no_progress"
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="paused", reason=reason,
+                        )
+                        return AgentResult(
+                            "paused", last_content, model, turns, tool_calls_total,
+                            messages, reason,
+                        )
+                    self._premature_completion_nudges += 1
+                    info = self.work_budget.describe()
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "OWNER WORK DURATION NOT MET. The owner explicitly asked for "
+                            "sustained work: " + repr(self.work_budget.source) + ". "
+                            + str(info["elapsed_minutes"]) + " minutes have been worked and "
+                            + str(info["remaining_minutes"]) + " remain (until "
+                            + str(info["ends_at_local"]) + " local time). The host does not "
+                            "accept completion yet. Do not answer with a plan, summary, status "
+                            "report or repeated confirmation. Take the next concrete step with a "
+                            "tool now. If the main deliverable appears finished, verify it against "
+                            "the owner's acceptance criteria, test realistic edge cases, fix the "
+                            "highest-value weakness you can actually observe, and improve quality. "
+                            "If a real blocker prevents further progress, state the exact blocker "
+                            "and what the owner must decide."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="active",
+                        reason="owner_work_duration_not_met",
+                    )
+                    continue
+
                 if self._task_requires_concrete_action and self._read_only_observation_streak >= 4:
                     if self._no_progress_completion_nudges < 1:
                         self._no_progress_completion_nudges += 1
@@ -2469,6 +2506,9 @@ class ContinuousToolAgent:
             # A host crash after this point can therefore be reconciled without
             # blindly replaying a write, launch, delete or other side effect.
             tool_calls_total += len(calls)
+            # Real tool work resets the premature-completion counter used by the
+            # owner work-duration gate.
+            self._premature_completion_nudges = 0
             with self._failure_lock:
                 self._turn_failure_signatures.clear()
             self._checkpoint(
