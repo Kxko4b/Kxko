@@ -67,6 +67,10 @@ class BlenderEditValidationTests(unittest.TestCase):
         self.assertEqual(len(cleaned), len(sample_operations()))
         self.assertEqual({item["op"] for item in cleaned}, blender_edit_tools.ALLOWED_OPERATIONS)
 
+    def test_supports_large_multi_stage_modelling_batches(self):
+        self.assertGreaterEqual(blender_edit_tools.MAX_OPERATIONS, 500)
+        self.assertGreaterEqual(blender_edit_tools.MAX_SECONDS, 900)
+
     def test_rejects_unknown_operations_and_python_injection(self):
         for bad in (
             [{"op": "run_python", "code": "import os"}],
