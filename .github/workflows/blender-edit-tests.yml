@@ -10,6 +10,8 @@ on:
       - "tests/test_blender_tools.py"
       - "roblox_studio_bridge.py"
       - "tests/test_roblox_scenery_batch_capacity.py"
+      - "kxko_runtime/agent.py"
+      - "tests/test_agent_loop_policy.py"
       - "roblox_studio/RobloxStudioBridge.plugin.lua"
       - ".github/workflows/blender-edit-tests.yml"
   push:
@@ -26,4 +28,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run Blender edit toolkit tests
-        run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools tests.test_roblox_scenery_batch_capacity
+        run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools tests.test_roblox_scenery_batch_capacity tests.test_agent_loop_policy
