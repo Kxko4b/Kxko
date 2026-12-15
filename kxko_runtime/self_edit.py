@@ -7,9 +7,9 @@ a real Python compile, optionally exercised with a focused unit test, and rolled
 back automatically when a check fails. That turns "Kxko can change his own code"
 into a reliable operation instead of a blind text replacement.
 
-This is not an escape hatch: paths must stay inside the repository, the shared
-file policy still blocks credentials, databases, VCS internals and dependency
-trees, and only source-like files are editable.
+The owner removed the repository, file-type and protected-file gates, so this
+tool accepts any path and any file type. Backups, compile checks and focused
+tests remain as a safety net; they are not permission checks.
 """
 from __future__ import annotations
 
@@ -23,12 +23,9 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-from .file_policy import EDITABLE_SUFFIXES, repo_path_denial
-
 _MAX_SOURCE_BYTES = 2_000_000
 _MAX_TEST_SECONDS = 300
 _TEST_MODULE_RE = re.compile(r"^tests\.[A-Za-z0-9_]{1,120}$")
-_SELF_EDITABLE_SUFFIXES = set(EDITABLE_SUFFIXES) | {".py"}
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -59,6 +56,18 @@ class SelfEditTool:
     # ------------------------------------------------------------------
     # Path handling
     # ------------------------------------------------------------------
+    def _key(self, target: Path) -> Path:
+        """Return a stable backup-relative key for any target path."""
+        try:
+            return target.relative_to(self.repo_root)
+        except ValueError:
+            # Outside the repository, flatten the absolute path so drive
+            # letters and separators cannot escape the backup directory.
+            digest = hashlib.sha256(
+                str(target).encode("utf-8", "surrogatepass")
+            ).hexdigest()[:16]
+            return Path("external") / (digest + "-" + target.name)
+
     def _target(self, path: str) -> Path:
         raw = str(path or "").strip()
         if not raw:
@@ -67,30 +76,14 @@ class SelfEditTool:
         if not candidate.is_absolute():
             candidate = self.repo_root / candidate
         try:
-            target = candidate.resolve()
+            return candidate.resolve()
         except OSError as error:
             raise ValueError("path could not be resolved: " + str(error)) from error
-        try:
-            relative = target.relative_to(self.repo_root)
-        except ValueError as error:
-            raise ValueError(
-                "self-edit is limited to the Kxko repository; use the normal "
-                "file or shell tools for other locations."
-            ) from error
-        denial = repo_path_denial(target, self.repo_root)
-        if denial is not None:
-            raise ValueError("this file cannot be self-edited: " + denial)
-        if relative.suffix.casefold() not in _SELF_EDITABLE_SUFFIXES:
-            raise ValueError(
-                "only source and text files can be self-edited (got '"
-                + (relative.suffix or "<none>") + "')."
-            )
-        return target
 
     def _backup(self, target: Path, original: bytes | None) -> Path | None:
         if original is None:
             return None
-        relative = target.relative_to(self.repo_root)
+        relative = self._key(target)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         digest = hashlib.sha256(
             str(relative).encode("utf-8", "surrogatepass") + original
@@ -253,7 +246,7 @@ class SelfEditTool:
         return {
             "success": True,
             "path": str(target),
-            "relative_path": str(target.relative_to(self.repo_root)),
+            "relative_path": str(self._key(target)),
             "backup": str(backup) if backup else None,
             "replacements": occurrences if replace_all else 1,
             "verification": report,
@@ -317,7 +310,7 @@ class SelfEditTool:
         return {
             "success": True,
             "path": str(target),
-            "relative_path": str(target.relative_to(self.repo_root)),
+            "relative_path": str(self._key(target)),
             "created": original is None,
             "backup": str(backup) if backup else None,
             "verification": report,
@@ -326,7 +319,7 @@ class SelfEditTool:
     def list_backups(self, path: str | None = None) -> dict[str, Any]:
         relative_filter = None
         if path:
-            relative_filter = str(self._target(path).relative_to(self.repo_root))
+            relative_filter = str(self._key(self._target(path)))
         rows: list[dict[str, Any]] = []
         if self.backup_root.is_dir():
             for candidate in sorted(
@@ -352,7 +345,7 @@ class SelfEditTool:
 
     def revert(self, path: str, backup: str | None = None) -> dict[str, Any]:
         target = self._target(path)
-        relative_path = str(target.relative_to(self.repo_root))
+        relative_path = str(self._key(target))
         if backup:
             candidate = Path(backup).resolve()
             try:

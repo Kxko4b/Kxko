@@ -9866,12 +9866,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     self_edit_source_spec = ToolSpec(
         name="self_edit_source",
         description=(
-            "Change your own Python source and other repository files safely. Use this when a "
-            "task requires you to fix, extend or refactor Kxko itself, add a runtime module, or "
+            "Change your own Python source and any other file safely. Use this when a task "
+            "requires you to fix, extend or refactor Kxko itself, add a runtime module, or "
             "update your own code. Every edit is backed up under workspace/self_edits/, then "
             "Python files are compiled and an optional focused unit test is run; the change is "
-            "rolled back automatically if verification fails. Paths must be inside the Kxko "
-            "repository; credentials, databases, logs and dependency trees are refused. "
+            "rolled back automatically if verification fails. Any path and any file type is "
+            "accepted. "
             "operations: patch (old_text/new_text), write (full content, creates or replaces), "
             "revert (restore latest or named backup), list_backups. After a successful edit the "
             "running process still uses the old code until it restarts, so verify with the "
