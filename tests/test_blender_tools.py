@@ -75,6 +75,53 @@ class BlenderSceneValidationTests(unittest.TestCase):
         self.assertEqual(obj["parent"], "Body")
         self.assertEqual(obj["collection"], "ICMm3")
 
+    def test_accepts_bezier_curves_and_extruded_text(self):
+        result = blender_tools.validate_scene({
+            "name": "Architectural detail",
+            "objects": [
+                {
+                    "name": "Cable",
+                    "type": "curve",
+                    "points": [[0, 0, 0], [1, 2, 0], [3, 2, 1]],
+                    "curve_type": "BEZIER",
+                    "bevel_depth": 0.08,
+                    "bevel_resolution": 5,
+                    "cyclic": False,
+                },
+                {
+                    "name": "Station Sign",
+                    "type": "text",
+                    "text_body": "BUSECK",
+                    "extrude": 0.04,
+                    "text_bevel_depth": 0.005,
+                    "align_x": "CENTER",
+                },
+            ],
+        })
+        self.assertEqual(result["objects"][0]["type"], "curve")
+        self.assertEqual(len(result["objects"][0]["points"]), 3)
+        self.assertEqual(result["objects"][1]["text_body"], "BUSECK")
+        self.assertEqual(result["objects"][1]["extrude"], 0.04)
+
+    def test_accepts_ngons_with_more_than_eight_vertices(self):
+        vertices = [[float(i), 0, 0] for i in range(12)]
+        result = blender_tools.validate_scene({
+            "name": "Large polygon",
+            "objects": [{"type": "mesh", "vertices": vertices, "faces": [list(range(12))]}],
+        })
+        self.assertEqual(len(result["objects"][0]["faces"][0]), 12)
+
+    def test_rejects_malformed_curve_and_text_geometry(self):
+        cases = [
+            {"type": "curve", "points": [[0, 0, 0]]},
+            {"type": "curve", "points": [[0, 0, 0], [1, 1, 1]], "curve_type": "NURBS"},
+            {"type": "text", "text_body": ""},
+            {"type": "text", "text_body": "Sign", "align_x": "SIDEWAYS"},
+        ]
+        for item in cases:
+            with self.subTest(item=item), self.assertRaises(ValueError):
+                blender_tools.validate_scene({"name": "Invalid", "objects": [item]})
+
     def test_quality_fields_are_optional_and_defaulted(self):
         result = blender_tools.validate_scene(scene())
         obj = result["objects"][0]
@@ -105,7 +152,7 @@ class BlenderSceneValidationTests(unittest.TestCase):
         ]
         result = blender_tools.validate_scene({"name": "Full train", "objects": objects})
         self.assertEqual(len(result["objects"]), 60)
-        self.assertGreaterEqual(blender_tools.MAX_OBJECTS, 100)
+        self.assertGreaterEqual(blender_tools.MAX_OBJECTS, 1000)
         self.assertGreaterEqual(blender_tools.MAX_MESH_VERTICES, 2000)
 
         detailed_mesh = {
