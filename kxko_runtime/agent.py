@@ -448,7 +448,7 @@ class ContinuousToolAgent:
                 nested_operation = nested.get("operation") if isinstance(nested, Mapping) else None
                 return ContinuousToolAgent._is_mutating_call("roblox_studio", nested_operation)
             name = leaf or capability
-        if name in {"run_shell", "write_file", "patch_file"}:
+        if name in {"run_shell", "write_file", "patch_file", "self_edit_source"}:
             return True
         prefixes = (
             "write_", "create_", "delete_", "remove_", "move_", "rename_",
