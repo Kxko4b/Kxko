@@ -11,8 +11,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
-MAX_OPERATIONS = 100
-MAX_SECONDS = 600
+MAX_OPERATIONS = 500
+MAX_SECONDS = 900
 VECTOR_LIMIT = 10000
 ALLOWED_OPERATIONS = {
     "move_object", "rotate_object", "scale_object", "duplicate_object",
