@@ -87,6 +87,30 @@ class RobloxToolContractTests(unittest.TestCase):
         self.assertEqual(normalized["name"], "Kxko_Scenery")
         self.assertEqual(normalized["parent_path"], "game.Workspace")
 
+    def test_scenery_batch_payload_envelopes_are_unwrapped(self):
+        adapter, validated, executed = self.make_adapter()
+        args = {
+            "operation": "scenery_batch",
+            "payload": {
+                "name": "VillageScenery",
+                "parent_path": "game.Workspace.Kxko_Scenery",
+                "groups": [{"name": "Village", "parts": []}],
+            },
+        }
+
+        result = adapter.execute(
+            "roblox_studio",
+            {"operation": "scenery_batch", "arguments": args},
+        )
+
+        self.assertIs(result["success"], True)
+        normalized = json.loads(validated[0]["arguments"])
+        self.assertEqual(set(normalized), {"name", "parent_path", "groups"})
+        self.assertEqual(normalized["name"], "Kxko_Scenery")
+        self.assertEqual(normalized["parent_path"], "game.Workspace")
+        self.assertEqual(normalized["groups"], args["payload"]["groups"])
+        self.assertEqual(len(executed), 1)
+
     def test_unsupported_execute_attempts_share_one_failure_signature(self):
         spec = ToolSpec(
             name="roblox_studio",
