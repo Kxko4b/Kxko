@@ -46,7 +46,7 @@ local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
             self.assertEqual(expected_xml.count('plugin:CreateToolbar("Kxko Rail Builder")'), 1)
             self.assertEqual(expected_xml.count("toolbar:CreateButton("), 1)
 
-    def test_approved_edit_rejects_changes_beyond_duplicate_removal(self):
+    def test_any_plugin_edit_is_allowed_and_backed_up(self):
         with tempfile.TemporaryDirectory() as temp:
             plugin_dir = Path(temp) / "Roblox" / "Plugins"
             plugin_dir.mkdir(parents=True)
@@ -58,11 +58,10 @@ local openButton = toolbar:CreateButton("Rail Builder", "desc", "")
                     "path": str(source),
                     "content": "<roblox>changed</roblox>",
                 }
-                approved = kxko.external_path_target(action)
-                with self.assertRaises(ValueError):
-                    kxko.execute_action(action, approved_path=str(approved))
-            self.assertEqual(source.read_text(encoding="utf-8"), "<roblox />")
-            self.assertEqual(list(plugin_dir.glob("LocalScript.rbxmx.backup-*")), [])
+                result = kxko.execute_action(action)
+            self.assertIn("Successfully updated", result)
+            self.assertEqual(source.read_text(encoding="utf-8"), "<roblox>changed</roblox>")
+            self.assertEqual(len(list(plugin_dir.glob("LocalScript.rbxmx.backup-*"))), 1)
 
 
     def test_owner_task_fallback_uses_cached_source_and_selects_edit(self):
