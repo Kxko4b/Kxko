@@ -7,6 +7,7 @@ on:
       - "blender_edit_runner.py"
       - "blender_tools.py"
       - "tests/test_blender_edit_tools.py"
+      - "tests/test_blender_tools.py"
       - ".github/workflows/blender-edit-tests.yml"
   push:
     branches:
@@ -22,4 +23,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run Blender edit toolkit tests
-        run: python -m unittest -v tests.test_blender_edit_tools
+        run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools
