@@ -111,6 +111,22 @@ class BlenderSceneValidationTests(unittest.TestCase):
         })
         self.assertEqual(len(result["objects"][0]["faces"][0]), 12)
 
+    def test_accepts_blender_text_baseline_alignment(self):
+        result = blender_tools.validate_scene({
+            "name": "Text alignment",
+            "objects": [{
+                "type": "text",
+                "text_body": "Platform 1",
+                "align_y": "TOP_BASELINE",
+            }],
+        })
+        self.assertEqual(result["objects"][0]["align_y"], "TOP_BASELINE")
+
+    def test_accepts_a_large_but_bounded_object_count(self):
+        objects = [{"name": f"Detail {i}", "type": "cube"} for i in range(1000)]
+        result = blender_tools.validate_scene({"name": "Detailed asset", "objects": objects})
+        self.assertEqual(len(result["objects"]), 1000)
+
     def test_rejects_malformed_curve_and_text_geometry(self):
         cases = [
             {"type": "curve", "points": [[0, 0, 0]]},
