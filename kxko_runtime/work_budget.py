@@ -85,7 +85,7 @@ _WORK_KEYWORDS = (
     "dedicate", "dedicating", "focus", "focused", "build", "building",
     "grind", "iterat", "continue", "keep going", "keep at", "implement",
     "coding", "code", "develop", "modeling", "modelling", "scripting",
-    "polish", "improve", "refine", "task", "project", "feature",
+    "polish", "improv", "refine", "task", "project", "feature",
 )
 
 # Phrases that indicate a duration is about something other than working.
