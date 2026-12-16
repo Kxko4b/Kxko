@@ -381,8 +381,15 @@ class ToolGatewayClientTests(unittest.TestCase):
         import urllib.error
 
         overflow = urllib.error.HTTPError(
-            "https://gateway.invalid", 400, "context length exceeded", {},
-            io.BytesIO(b'{"error":"context_length_exceeded: maximum context window"}')
+            "https://gateway.invalid", 502, "upstream models failed", {},
+            io.BytesIO(json.dumps({
+                "error": "All selected free tool-capable OpenRouter models failed.",
+                "attempts": [{
+                    "model": "small-context-model",
+                    "status": 400,
+                    "detail": "context_length_exceeded: maximum context window",
+                }],
+            }).encode("utf-8"))
         )
         messages = [
             {"role": "system", "content": "System rules."},
