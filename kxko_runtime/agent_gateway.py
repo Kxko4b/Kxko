@@ -746,6 +746,7 @@ class SupabaseToolTransport:
                     status = getattr(response, "status", 200)
             except urllib.error.HTTPError as error:
                 raw = error.read().decode("utf-8", errors="replace")
+                status = error.code
                 try:
                     error_payload = json.loads(raw)
                     detail = error_payload.get("error") or error_payload.get("message") or raw[:4000]
@@ -754,97 +755,99 @@ class SupabaseToolTransport:
 
                 if self._is_context_overflow_error(detail):
                     compacted = self._compact_messages_for_context(messages, 22000)
-                    if compacted != messages:
-                        print(
-                            "KXKO CONTEXT RECOVERY | provider=" + candidate
-                            + " | before_chars=" + str(sum(len(json.dumps(x, ensure_ascii=False, default=str)) for x in messages))
-                            + " | after_chars=" + str(sum(len(json.dumps(x, ensure_ascii=False, default=str)) for x in compacted))
+                    if compacted == messages:
+                        fallback_reason = (
+                            "context overflow; no additional safe compaction was possible: "
+                            + str(detail)[:1200]
                         )
-                        messages = compacted
-                        request_payload["messages"] = messages
-                        retry_request = urllib.request.Request(
-                            self.url,
-                            data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
-                            headers={
-                                "Content-Type": "application/json",
-                                "Accept": "application/json",
-                                "x-kxko-agent-key": self.agent_secret,
-                            },
-                            method="POST",
-                        )
-                        try:
-                            with urllib.request.urlopen(retry_request, timeout=self.timeout_seconds) as retry_response:
-                                raw = retry_response.read().decode("utf-8", errors="replace")
-                                status = getattr(retry_response, "status", 200)
-                            error = None
-                        except urllib.error.HTTPError as retry_error:
-                            raw = retry_error.read().decode("utf-8", errors="replace")
-                            status = retry_error.code
-                            try:
-                                retry_payload = json.loads(raw)
-                                detail = retry_payload.get("error") or retry_payload.get("message") or raw[:4000]
-                            except ValueError:
-                                detail = raw[:4000]
-                            error = retry_error
-                        except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
-                            fallback_reason = (
-                                "context overflow after compaction; retry transport failed: "
-                                + type(retry_error).__name__ + ": " + str(retry_error)[:700]
-                            )
-                            error = None
-                            status = 0
-                        if error is None and status == 200:
-                            pass
-                        elif error is None and fallback_reason:
-                            break
-                        else:
-                            print(
-                                "KXKO CONTEXT RECOVERY FAILED | provider=" + candidate
-                                + " | retry_status=" + str(status)
-                                + " | detail=" + str(detail)[:500]
-                            )
-                            fallback_reason = (
-                                "context overflow remained after compaction: "
-                                + str(detail)[:1200]
-                            )
-                            break
-                    else:
-                        fallback_reason = "context overflow and no safe compaction was possible: " + str(detail)[:1200]
                         break
-                elif error.code in {402, 429, 503} and candidate != candidates[-1]:
-                    last_quota_error = (
-                        "model=" + candidate + " HTTP " + str(error.code) + ": " + str(detail)[:1000]
-                    )
-                    continue
 
-                # The native gateway is intentionally limited to the
-                # OpenRouter free tool catalogue. Upstream exhaustion should
-                # not prevent the other configured AI providers from taking a
-                # turn through the structured-action fallback.
-                detail_folded = str(detail).casefold()
-                catalogue_unavailable = (
-                    error.code == 400
-                    and any(marker in detail_folded for marker in (
-                        "no currently available free model",
-                        "not listed as supporting native tool calls",
-                        "paid models are disabled",
-                    ))
-                )
-                # Authentication failures (401/403) are configuration errors,
-                # not provider exhaustion: retrying other providers or local
-                # Ollama would only mask bad credentials, so they fall through
-                # to the immediate raise below instead of triggering fallback.
-                if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
-                    fallback_reason = (
-                        "primary model=" + candidate + " HTTP " + str(error.code)
-                        + ": " + str(detail)[:1500]
+                    before_chars = sum(
+                        len(json.dumps(item, ensure_ascii=False, default=str)) for item in messages
                     )
-                    break
+                    after_chars = sum(
+                        len(json.dumps(item, ensure_ascii=False, default=str)) for item in compacted
+                    )
+                    print(
+                        "KXKO CONTEXT RECOVERY | provider=" + candidate
+                        + " | before_chars=" + str(before_chars)
+                        + " | after_chars=" + str(after_chars)
+                    )
+                    messages = compacted
+                    request_payload["messages"] = messages
+                    retry_request = urllib.request.Request(
+                        self.url,
+                        data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                            "x-kxko-agent-key": self.agent_secret,
+                        },
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(retry_request, timeout=self.timeout_seconds) as retry_response:
+                            raw = retry_response.read().decode("utf-8", errors="replace")
+                            status = getattr(retry_response, "status", 200)
+                    except urllib.error.HTTPError as retry_error:
+                        raw = retry_error.read().decode("utf-8", errors="replace")
+                        status = retry_error.code
+                        try:
+                            retry_payload = json.loads(raw)
+                            detail = retry_payload.get("error") or retry_payload.get("message") or raw[:4000]
+                        except ValueError:
+                            detail = raw[:4000]
+                        if status in {401, 403}:
+                            raise RuntimeError(
+                                "Kxko V2 agent gateway HTTP " + str(status)
+                                + " after context compaction: " + str(detail)[:2000]
+                            ) from retry_error
+                        fallback_reason = (
+                            "context overflow remained after compaction; HTTP "
+                            + str(status) + ": " + str(detail)[:1200]
+                        )
+                        break
+                    except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
+                        fallback_reason = (
+                            "context overflow after compaction; retry transport failed: "
+                            + type(retry_error).__name__ + ": " + str(retry_error)[:700]
+                        )
+                        break
+                    if status >= 400:
+                        fallback_reason = (
+                            "context recovery retry returned HTTP " + str(status)
+                            + ": " + str(raw)[:1200]
+                        )
+                        break
+                    # A successful compacted response continues through the
+                    # normal response parser below.
+                else:
+                    if error.code in {402, 429, 503} and candidate != candidates[-1]:
+                        last_quota_error = (
+                            "model=" + candidate + " HTTP " + str(error.code) + ": " + str(detail)[:1000]
+                        )
+                        continue
 
-                raise RuntimeError(
-                    "Kxko V2 agent gateway HTTP " + str(error.code) + " for model "
-                    + candidate + ": " + str(detail)[:4000]
-                ) from error
+                    detail_folded = str(detail).casefold()
+                    catalogue_unavailable = (
+                        error.code == 400
+                        and any(marker in detail_folded for marker in (
+                            "no currently available free model",
+                            "not listed as supporting native tool calls",
+                            "paid models are disabled",
+                        ))
+                    )
+                    if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
+                        fallback_reason = (
+                            "primary model=" + candidate + " HTTP " + str(error.code)
+                            + ": " + str(detail)[:1500]
+                        )
+                        break
+
+                    raise RuntimeError(
+                        "Kxko V2 agent gateway HTTP " + str(error.code) + " for model "
+                        + candidate + ": " + str(detail)[:4000]
+                    ) from error
             except (urllib.error.URLError, TimeoutError, OSError) as error:
                 fallback_reason = (
                     "primary model=" + candidate + " transport failure: "
