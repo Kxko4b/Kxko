@@ -9223,6 +9223,37 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
                 "| goal=" + str(active_goal)[:180],
             )
+        elif (
+            bool(saved.get("owner_review_hold_reported"))
+            and active_goal
+            and not owner_task_messages
+            and _v2_owner_review_retry_due(runtime_task, active_goal)
+        ):
+            # A review hold is a cooldown, not permission to abandon the owner's
+            # task. Start a fresh conversation for the SAME active goal when the
+            # retry window expires; never route this time slot to self-directed work.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            recovery_state.pop("agent_session", None)
+            recovery_state.pop("owner_review_hold_reported", None)
+            recovery_state.pop("owner_review_retry_after", None)
+            recovery_state["nvidia_loop_resume_count"] = 0
+            recovery_state["owner_goal_retry_round"] = (
+                int(recovery_state.get("owner_goal_retry_round", 0) or 0) + 1
+            )
+            runtime_journal.checkpoint(
+                runtime_task_id,
+                current_step=int(runtime_task.get("current_step", 0)),
+                attempts=int(runtime_task.get("attempts", 0)) + 1,
+                state=recovery_state,
+            )
+            runtime_journal.set_status(runtime_task_id, "active")
+            runtime_task = runtime_journal.get(runtime_task_id)
+            print(
+                "KXKO V2: review cooldown expired; retrying the SAME owner goal "
+                "in a fresh conversation. Self-directed work remains blocked.",
+                "| task=" + runtime_task_id,
+                "| retry_round=" + str(recovery_state["owner_goal_retry_round"]),
+            )
         elif pause_reason in {
             "repeated_identical_tool_failure",
             "repeated_identical_invalid_tool_call",
@@ -12179,31 +12210,16 @@ def autonomous_cycle(run_deadline=None):
             str(parked_session.get("reason") or "")
             if isinstance(parked_session, dict) else ""
         )
-        # A review hold must not leave Kxko completely inert. When the hold is
-        # about repeated failures (not a pending owner permission decision),
-        # claim a bounded independent-work slot and make progress on other safe
-        # work under a separate runtime task.
-        if (
-            parked_reason not in {"owner_approval_pending", "approval_status_unavailable"}
-            and claim_self_directed_work_slot()
-        ):
-            print(
-                "KXKO V2: owner task parked for review; starting independent "
-                "self-directed work instead of idling.",
-                "| task=" + str(runtime_task_id),
-                "| reason=" + (parked_reason or "unspecified"),
-            )
-            try:
-                run_self_directed_independent_work(
-                    context, budget, runtime_journal, all_projects
-                )
-            except Exception as independent_error:
-                print(
-                    "KXKO V2 INDEPENDENT WORK ERROR:",
-                    redact_sensitive(
-                        type(independent_error).__name__ + ": " + str(independent_error)
-                    )[:700],
-                )
+        # An active owner task always keeps priority, including during a
+        # recovery/review hold. Do not silently replace it with self-directed work.
+        # The same owner goal is retried by run_kxko_v2_session() after its cooldown,
+        # or immediately when the owner sends a new instruction.
+        print(
+            "KXKO V2: owner task is parked for review; self-directed work suppressed "
+            "to preserve owner-task priority.",
+            "| task=" + str(runtime_task_id),
+            "| reason=" + (parked_reason or "unspecified"),
+        )
         print(
             "KXKO V2: owner-review hold; skipped model session and left the task paused.",
             "| task=" + str(runtime_task_id),
