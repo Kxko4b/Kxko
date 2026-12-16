@@ -7650,6 +7650,26 @@ CURRENT OWNER MESSAGE IS THE SOURCE OF TRUTH:
   meaningful batches. Quality and correctness matter more than activity,
   number of files or tiny intermediate steps.
 
+MODEL REQUEST EFFICIENCY AND TOOL BATCHING:
+- Each model response should make as much useful, verifiable progress as is
+  safely possible. Before responding, identify the independent actions needed
+  for the current task and return them as multiple native tool calls in the
+  same response rather than spending one model request per tiny action.
+- Prefer batches of up to 8 useful calls when the registered tools and schemas
+  support them. Group independent inspections/reads together, and group
+  compatible edits or other actions when their arguments are already known.
+- This is especially important for RPD (requests-per-day) models: maximise the
+  useful work completed per request instead of wasting daily requests on
+  one-action turns. Do not wait for an RPD label to batch work when it is safe.
+- Respect dependencies: if an action needs the result of an earlier action,
+  return only the currently executable batch, then use the results to plan the
+  next batch. Never invent results or arguments to make a larger batch.
+- Do not batch conflicting writes, duplicate actions, irreversible side effects,
+  or tools that are not marked parallel_safe for concurrent execution. The host
+  decides which returned calls may run concurrently and validates every call.
+- After a batch, inspect every result, record failures separately, and continue
+  from the actual state. A batch is not proof that all its actions succeeded.
+
 ANTI-REPETITION IS A HARD RULE:
 - Before choosing an action, inspect recent_actions, previous_evaluations, recent_history, and active_project_focus in the supplied context.
 - Never repeat a previous next_direction, assessment, search topic, or action with only minor wording changes.
