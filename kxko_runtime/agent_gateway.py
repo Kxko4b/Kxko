@@ -803,6 +803,15 @@ class SupabaseToolTransport:
                 try:
                     error_payload = json.loads(raw)
                     detail = error_payload.get("error") or error_payload.get("message") or raw[:4000]
+                    upstream_attempts = error_payload.get("attempts")
+                    if isinstance(upstream_attempts, list):
+                        upstream_details = [
+                            str(item.get("detail") or "")[:500]
+                            for item in upstream_attempts[:8]
+                            if isinstance(item, dict)
+                        ]
+                        if upstream_details:
+                            detail = str(detail)[:1800] + " | upstream attempts: " + " ; ".join(upstream_details)
                 except ValueError:
                     detail = raw[:4000]
 
