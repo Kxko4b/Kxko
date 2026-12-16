@@ -702,7 +702,28 @@ function validateAgentToolDecision(
     };
   }
 
-  return { ok: false, reason: "Decision kind must be 'tool_call' or 'final'." };
+  if (decision.kind === "tool_calls") {
+    if (!Array.isArray(decision.calls) || decision.calls.length < 1 || decision.calls.length > 8) {
+      return { ok: false, reason: "Tool batch must contain between 1 and 8 calls." };
+    }
+    const normalized: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+    for (const call of decision.calls) {
+      if (!call || typeof call !== "object" || Array.isArray(call) ||
+          typeof call.name !== "string" || !availableNames.has(call.name)) {
+        return { ok: false, reason: "Tool batch contains an unregistered tool." };
+      }
+      if (!call.arguments || typeof call.arguments !== "object" || Array.isArray(call.arguments)) {
+        return { ok: false, reason: "Every batched tool call must have object-valued arguments." };
+      }
+      normalized.push({ name: call.name, arguments: call.arguments });
+    }
+    return {
+      ok: true,
+      text: JSON.stringify({ kind: "tool_calls", calls: normalized }),
+    };
+  }
+
+  return { ok: false, reason: "Decision kind must be 'tool_call', 'tool_calls' or 'final'." };
 }
 
 function extractText(provider: string, data: any): string {
