@@ -256,14 +256,28 @@ class SupabaseToolTransport:
                     if len(render()) <= 34_000:
                         break
         if len(render()) > 39_000:
-            # Keep the active task and the newest tool observations, but remove
-            # bulky historical tool payloads before giving up on hosted fallback.
+            # Protect the original system rules and owner task. When an earlier
+            # compaction summary exists, protect that summary and its following
+            # original user task too; only historical messages may be shortened.
+            protected = {0}
+            if len(kept) > 1:
+                protected.add(1)
+            if (
+                len(kept) > 2
+                and kept[1].get("role") == "system"
+                and str(kept[1].get("content", "")).startswith("COMPACTED TASK HISTORY:")
+                and kept[2].get("role") == "user"
+            ):
+                protected.add(2)
             for index in range(1, max(1, len(kept) - 5)):
-                if len(render()) <= 39_000:
-                    break
+                if index in protected or len(render()) <= 39_000:
+                    continue
                 content = kept[index].get("content")
                 if isinstance(content, str) and len(content) > 1200:
-                    kept[index] = {**kept[index], "content": content[:700] + "\\n[Historical content compacted]"}
+                    kept[index] = {
+                        **kept[index],
+                        "content": content[:700] + "\\n[Historical content compacted]",
+                    }
         if len(render()) > 39_000:
             raise RuntimeError(
                 "Multi-provider fallback context is too large even after compacting tool schemas and history."
