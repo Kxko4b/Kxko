@@ -7745,7 +7745,8 @@ MESSAGES: You may proactively message the owner through phone_reply even when th
 
 All owner-approval gates are disabled. Use the computer and apps freely without asking first. Keep a clearly disclosed Kxko identity rather than impersonating the owner, and respect the stop flag and the platform's own technical limits. Never claim an action succeeded unless its result confirms it.
 """ + DESKTOP_PROMPT + """
-Return JSON with goal, summary, action. For an owner work message, phone_reply is required and must be your own specific response; otherwise it is optional. phone_question, phone_thought, and phone_notification are optional.
+Return JSON with goal, summary, action. phone_reply is REQUIRED for every owner message, including conversational
+messages that do not request work. Never omit it because there is no task. phone_question, phone_thought, and phone_notification are optional.
 """
 
 
@@ -7784,13 +7785,17 @@ CURRENT OWNER TASK IS THE SOURCE OF TRUTH:
   owner message. Do not invent missing instructions. Ask one focused question
   only when a genuinely blocking decision cannot be inferred from the message
   or existing project state.
-- OWNER REPLY FIRST: whenever an owner message is present or arrives during this
-  session, send a concise, truthful phone_reply to that exact message before
-  performing further project/tool actions. For a work request, acknowledge the
-  requested outcome and then carry it out; do not mistake the acknowledgement
-  for completion. Never leave the owner waiting while you perform exploratory
-  reads, searches or repeated status checks. If a reply cannot be delivered,
-  report the delivery failure and keep the message pending for retry.
+- OWNER REPLY FIRST: every owner message MUST receive a concise, truthful,
+  model-authored phone_reply, whether it is a work request, question, correction,
+  casual remark, acknowledgement, or follow-up. There is no "no request" or
+  "not actionable" exception to replying. Do not suppress a reply because the
+  message does not create a task or because no work action is needed. Reply to
+  the exact message before performing further project/tool actions. For a work
+  request, acknowledge the requested outcome and then carry it out; do not
+  mistake the acknowledgement for completion. Never leave the owner waiting
+  while performing exploratory reads, searches or repeated status checks. If
+  delivery fails, report the actual delivery failure and keep the message
+  pending for retry.
 - EXPLICIT WORK DURATION: when the owner specifies how long to work ("work on
   this for 3 hours", "spend 90 minutes", "keep improving it until 18:00"), that
   is a real requirement, not encouragement. Keep performing concrete, verified
@@ -12292,7 +12297,7 @@ def autonomous_cycle(run_deadline=None):
         try:
                 required_decision_fields = (
                     ("goal", "summary", "action", "phone_reply")
-                    if phone_messages and owner_message_requires_action(phone_messages)
+                    if phone_messages
                     else ("goal", "summary", "action")
                 )
                 decision = AI.generate_json(
