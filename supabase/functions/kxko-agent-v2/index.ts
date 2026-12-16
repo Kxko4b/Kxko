@@ -213,8 +213,10 @@ Deno.serve(async (request: Request) => {
   };
   if (body.tools.length > 0) {
     payload.tools = body.tools;
-    // OpenRouter defaults to automatic tool choice when a tools array exists.
-    // Omitting optional controls improves compatibility across free tool models.
+    // Explicitly preserve parallel tool calling end-to-end. The host still
+    // validates every call and executes dependent operations in safe order.
+    payload.parallel_tool_calls = body.parallel_tool_calls !== false;
+    payload.tool_choice = "auto";
   }
 
   const attempts: Array<{ model: string; status: number; detail: string }> = [];
