@@ -334,6 +334,88 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertIsNone(send.call_args.kwargs.get("timeout"))
         self.assertIsNone(client.local_timeout_seconds)
 
+    def test_multi_provider_fallback_returns_a_batch_of_registered_tool_calls(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid", 502, "upstream failed", {},
+            io.BytesIO(b'{"error":"OpenRouter unavailable"}')
+        )
+        tools = [
+            {"type": "function", "function": {"name": "read_file"}},
+            {"type": "function", "function": {"name": "list_files"}},
+        ]
+        decision = {
+            "kind": "tool_calls",
+            "calls": [
+                {"name": "read_file", "arguments": {"path": "README.md"}},
+                {"name": "list_files", "arguments": {"path": "."}},
+            ],
+        }
+        assist_response = FakeResponse({
+            "provider": "requesty",
+            "model": "rpd-model",
+            "text": json.dumps(decision),
+        })
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, assist_response],
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+                model="openrouter/free",
+            )
+            result = client([{"role": "user", "content": "Inspect the project."}], tools)
+
+        calls = result["message"]["tool_calls"]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([call["function"]["name"] for call in calls], ["read_file", "list_files"])
+        self.assertTrue(all(call["id"].startswith("call_") for call in calls))
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"path": "README.md"})
+
+    def test_context_overflow_compacts_and_retries_before_fallback(self):
+        import io
+        import urllib.error
+
+        overflow = urllib.error.HTTPError(
+            "https://gateway.invalid", 400, "context length exceeded", {},
+            io.BytesIO(b'{"error":"context_length_exceeded: maximum context window"}')
+        )
+        messages = [
+            {"role": "system", "content": "System rules."},
+            {"role": "user", "content": "OWNER TASK: finish the project and preserve this instruction."},
+        ]
+        for index in range(14):
+            messages.extend([
+                {"role": "assistant", "content": "Intermediate work " + str(index)},
+                {"role": "tool", "tool_call_id": "call_" + str(index), "content": "Large observation " + ("x" * 500)},
+            ])
+        response = FakeResponse({
+            "message": {"role": "assistant", "content": "Recovered with compact context."},
+            "model": "compact-model",
+        })
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[overflow, response],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="test-secret",
+                model="primary-model",
+            )
+            result = client(messages, [])
+
+        self.assertEqual(send.call_count, 2)
+        compacted = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertTrue(any(
+            item.get("role") == "user" and "OWNER TASK:" in str(item.get("content"))
+            for item in compacted["messages"]
+        ))
+        self.assertEqual(result["message"]["content"], "Recovered with compact context.")
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
