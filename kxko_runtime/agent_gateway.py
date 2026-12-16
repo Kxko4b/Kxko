@@ -187,6 +187,36 @@ class SupabaseToolTransport:
             if drop_index >= len(recovery):
                 break
             recovery.pop(drop_index)
+
+        # Tool-call envelopes and their results are a single conversation unit.
+        # Remove incomplete pairs after trimming so neither hosted nor local
+        # models receive orphan tool results or calls with missing responses.
+        result_ids = {
+            str(item.get("tool_call_id"))
+            for item in recovery
+            if item.get("role") == "tool" and item.get("tool_call_id")
+        }
+        valid_call_ids = set()
+        for item in recovery:
+            if item.get("role") != "assistant" or not isinstance(item.get("tool_calls"), list):
+                continue
+            kept_calls = [
+                call for call in item["tool_calls"]
+                if isinstance(call, dict)
+                and isinstance(call.get("id"), str)
+                and call.get("id") in result_ids
+            ]
+            valid_call_ids.update(call["id"] for call in kept_calls)
+            if kept_calls:
+                item["tool_calls"] = kept_calls
+            else:
+                item.pop("tool_calls", None)
+                if item.get("content") is None:
+                    item["content"] = "[Incomplete historical tool-call batch omitted during context recovery.]"
+        recovery = [
+            item for item in recovery
+            if item.get("role") != "tool" or str(item.get("tool_call_id")) in valid_call_ids
+        ]
         return recovery
 
     @staticmethod
@@ -403,6 +433,8 @@ class SupabaseToolTransport:
             "list_files", "read_file", "write_file", "edit_file",
             "list_applications", "get_active_window", "observe_desktop",
             "open_application", "roblox_studio",
+            "phone_reply", "phone_question", "phone_notification", "phone_thought",
+            "browser_search", "browser_open",
             "inspect_blender_file", "add_blender_objects_to_file",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
