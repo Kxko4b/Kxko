@@ -90,7 +90,14 @@ class SupabaseToolTransport:
     ) -> list[dict[str, Any]]:
         """Build a bounded recovery transcript while protecting the owner's task and newest instructions."""
         items = [dict(item) for item in messages if isinstance(item, dict)]
-        if len(items) <= 3:
+        if not items:
+            return items
+        initial_size = sum(
+            len(json.dumps(item, ensure_ascii=False, default=str)) for item in items
+        )
+        # Do not restructure short, already-small conversations. This also
+        # preserves complete tool-call/result pairs in ordinary local requests.
+        if len(items) <= 12 and initial_size <= max_chars:
             return items
 
         # Preserve the initial system instructions and the original owner task.
