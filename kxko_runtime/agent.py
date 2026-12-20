@@ -87,7 +87,7 @@ class ContinuousToolAgent:
         max_elapsed_seconds: float | None = None,
         repeat_failure_limit: int = 2,
         repeat_success_limit: int = 3,
-        no_progress_window: int = 8,
+        no_progress_window: int = 24,
         result_char_limit: int = 30000,
         max_conversation_messages: int = 180,
         keep_recent_messages: int = 120,
