@@ -56,6 +56,15 @@ _SOURCE_SUFFIXES = {
     ".swift", ".m", ".mm", ".rs", ".sql", ".vue", ".svelte",
 }
 
+_CREATIVE_DOCUMENT_SUFFIXES = _DOCUMENT_SUFFIXES | {
+    ".docx", ".pdf", ".epub", ".odt", ".rtf",
+}
+_CREATIVE_PATH_RE = re.compile(
+    r"(?:story|stories|novel|novella|tale|manuscript|essay|poem|screenplay|"
+    r"geschichte|erzaehl|erzähl|book)",
+    re.IGNORECASE,
+)
+
 
 def _safe_value(value: Any, depth: int = 0) -> Any:
     if depth > 8:
@@ -89,6 +98,7 @@ class CycleWorkspace:
         repo_root: str | Path,
         max_mutated_files: int | None = None,
         implementation_task: bool = False,
+        creative_deliverable: bool = False,
         task_text: str = "",
     ):
         if max_mutated_files is not None and (
@@ -99,6 +109,7 @@ class CycleWorkspace:
             None if max_mutated_files is None else int(max_mutated_files)
         )
         self.implementation_task = bool(implementation_task)
+        self.creative_deliverable = bool(creative_deliverable)
         self.task_text = str(task_text or "").casefold()
         self._mutated_file_keys: set[str] = set()
         raw_id = str(task_id or "unassigned")
@@ -160,6 +171,51 @@ class CycleWorkspace:
             ):
                 mutated.add(key)
         self._mutated_file_keys = mutated
+
+    def _creative_scope_result(self, target: Path) -> dict[str, Any] | None:
+        """Block project/code edits that are clearly unrelated to a requested story."""
+        if not self.creative_deliverable:
+            return None
+        try:
+            relative = target.relative_to(self.workspace_root).as_posix()
+            in_workspace = True
+        except ValueError:
+            in_workspace = False
+            try:
+                relative = target.relative_to(self.repo_root).as_posix()
+            except ValueError:
+                relative = str(target)
+        suffix = target.suffix.casefold()
+        looks_like_story_path = bool(_CREATIVE_PATH_RE.search(relative))
+        # Any ordinary document created under the workspace is a valid home for
+        # the requested story, even when the filename/folder does not happen to
+        # contain a word like "story" or "chapter". Outside the workspace keep
+        # the tighter story/explicitly-named-path rule so unrelated project docs
+        # and code/config remain protected.
+        allowed = (
+            not target.name.startswith(".")
+            and suffix in _CREATIVE_DOCUMENT_SUFFIXES
+            and suffix != ".log"
+            and (
+                in_workspace
+                or looks_like_story_path
+                or self._task_requests_path(target)
+            )
+        )
+        if allowed:
+            return None
+        return {
+            "success": False,
+            "status": "blocked",
+            "error_type": "task_scope_mismatch",
+            "rejected_path": str(target),
+            "error": (
+                "The current owner task requests one creative writing deliverable (a story/"
+                "document). Do not edit unrelated project source, configuration, HTML or "
+                "application files. Write or improve the requested story in a document file "
+                "such as stories/<story-name>.md. Supporting reads remain allowed."
+            ),
+        }
 
     def _single_file_limit_result(self, key: str, target: Path) -> dict[str, Any] | None:
         """Block a second distinct deliverable when the owner explicitly requested one file."""
@@ -791,6 +847,10 @@ class CycleWorkspace:
         key = self._file_key(target)
         record = self._files.get(key)
         if leaf in {"write_file", "edit_file", "patch_file"}:
+            scope_result = self._creative_scope_result(target)
+            if scope_result is not None:
+                self._record_observation(name, arguments, scope_result)
+                return scope_result
             limit_result = self._single_file_limit_result(key, target)
             if limit_result is not None:
                 self._record_observation(name, arguments, limit_result)
@@ -1020,6 +1080,10 @@ class CycleWorkspace:
                 "- SINGLE-DELIVERABLE LIMIT: this task may create or modify only one distinct project file. Supporting reads are allowed; do not create sidecar docs, versions, scripts or extra tests.\n"
                 if self.max_mutated_files == 1 else ""
             )
+            + (
+                "- CREATIVE DELIVERABLE SCOPE: deliver the requested story/document in a story or Markdown/text file. Do not edit unrelated code, configuration, HTML or old project files.\n"
+                if self.creative_deliverable else ""
+            )
             + "- This folder persists across model/provider handoffs and task resumes.\n"
             "- Keep working in this same active task session: do not stop after planning, research, or one tool call. Continue implementation, testing, and verification until complete or a genuine blocker, owner stop, or required approval prevents progress.\n"
         )
@@ -1033,6 +1097,10 @@ class CycleWorkspace:
             staged = self.workspace_root / str(record.get("staged_path") or "")
             original = Path(str(record.get("original_path") or "")).resolve()
             if not staged.is_file():
+                continue
+            if self._creative_scope_result(original) is not None:
+                # Older checkpoints from before the scope guard may have staged
+                # unrelated project edits. Never copy those back on completion.
                 continue
             if original != self.repo_root and self.repo_root not in original.parents:
                 continue

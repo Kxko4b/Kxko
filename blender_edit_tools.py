@@ -481,6 +481,8 @@ def edit_file(relative_path, operations, workspace, *, blender_executable=None, 
         "backup_file": str(backup.relative_to(root)),
         "preview_file": str(render_file.relative_to(root)) if render_file.is_file() else None,
         "operations_completed": report.get("operations_completed", 0),
+        "operations_failed": report.get("operations_failed", 0),
         "operation_results": report.get("results", []),
+        "operation_errors": report.get("errors", []),
         "object_count": report.get("object_count"),
     }

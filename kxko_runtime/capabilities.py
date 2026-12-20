@@ -3,6 +3,7 @@
 Only capabilities explicitly registered by trusted host code can be invoked.
 Model output never becomes a Python import path or arbitrary function lookup.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -6,7 +6,7 @@ from typing import Iterable
 
 
 _CODE_PATTERN = re.compile(
-    r"\b(code|coding|program|programming|debug|refactor|implement|script|python|javascript|typescript|lua|roblox|blender|sql|api|architecture|repository|github|build|compile|test suite)\b",
+    r"\b(code|coding|program|programming|debug|refactor|implement|script|python|javascript|typescript|lua|roblox|blender|sql|api|architecture|repository|github|build|compile|test suite|3d|3-d|modell?ing|model|mesh|sculpt|sculpting|geometry|rig|rigging|uv|texture|material|scenery|asset|locomotive|train|vehicle)\b",
     re.IGNORECASE,
 )
 _RESEARCH_PATTERN = re.compile(

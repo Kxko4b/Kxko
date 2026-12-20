@@ -54,6 +54,14 @@ ALLOWED_CLASSES = {
 }
 
 SCENERY_SHAPES = {"Block", "Ball", "Cylinder"}
+# Classes that occupy space in the 3D world. When a model creates one of these
+# without geometry properties it otherwise inherits Roblox's tiny default
+# 4x1x2 unanchored part, which falls out of the world and looks like a failed
+# build. Give every spatial part a predictable, anchored default instead.
+GEOMETRY_CLASSES = {
+    "Part", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart",
+    "Seat", "VehicleSeat", "SpawnLocation",
+}
 SCENERY_PROPERTIES = {
     "Anchored", "CanCollide", "CastShadow", "Material", "Color",
     "Shape", "Position", "Size", "Orientation", "MaterialVariant",
@@ -550,6 +558,15 @@ class RobloxStudioBridge:
                     + ", ".join(unsupported)
                     + ". Remove those names or use only the bridge's documented allowlist."
                 )
+            if class_name in GEOMETRY_CLASSES:
+                # Keep a spatial part in the world by default. Explicit values
+                # from the model always win.
+                properties.setdefault("Anchored", True)
+                properties.setdefault("Position", [0, 0, 0])
+                properties.setdefault("Size", [4, 1, 2])
+                if class_name == "Part":
+                    properties.setdefault("Shape", "Block")
+                arguments["properties"] = properties
             if class_name in {"Script", "LocalScript", "ModuleScript"}:
                 if "source" not in arguments and isinstance(properties.get("Source"), str):
                     arguments["source"] = properties.pop("Source")

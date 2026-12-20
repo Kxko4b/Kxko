@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
-from roblox_studio_bridge import RobloxStudioBridge, normalize_scenery_batch_arguments, validate_scenery_batch_arguments
+from roblox_studio_bridge import PLUGIN_PROTOCOL_VERSION, RobloxStudioBridge, normalize_scenery_batch_arguments, validate_scenery_batch_arguments
 
 
 class RobloxStudioBridgeTests(unittest.TestCase):
@@ -53,13 +53,13 @@ class RobloxStudioBridgeTests(unittest.TestCase):
             self.base + "/v1/plugin/hello",
             headers={
                 "X-Kxko-Token": self.bridge.token,
-                "X-Kxko-Plugin-Version": "2026.12.06.2",
+                "X-Kxko-Plugin-Version": PLUGIN_PROTOCOL_VERSION,
             },
         )
         with urllib.request.urlopen(request, timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
         self.assertTrue(payload["plugin_compatible"])
-        self.assertEqual(self.bridge.health()["plugin_version"], "2026.12.06.2")
+        self.assertEqual(self.bridge.health()["plugin_version"], PLUGIN_PROTOCOL_VERSION)
 
     def test_connected_legacy_plugin_is_rejected_before_commands_are_queued(self):
         self.bridge.plugin_last_seen = __import__("time").time()
@@ -141,7 +141,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertEqual(action["operation"], "scenery_batch")
         self.assertEqual(arguments["parent_path"], "game.Workspace")
         self.assertGreater(total, 200)
-        self.assertLessEqual(total, 3000)
+        self.assertLessEqual(total, 10000)
         materials = {
             part["properties"]["Material"]
             for group in arguments["groups"]
@@ -150,7 +150,7 @@ class RobloxStudioBridgeTests(unittest.TestCase):
         self.assertTrue({"Ground", "Grass", "LeafyGrass", "Wood", "WoodPlanks"}.issubset(materials))
         self.assertNotIn("Source", json.dumps(arguments))
 
-    def test_scenery_batch_accepts_more_than_350_parts_but_keeps_a_3000_part_hard_ceiling(self):
+    def test_scenery_batch_accepts_more_than_350_parts_but_keeps_a_10000_part_hard_ceiling(self):
         def group(name, count, offset):
             return {
                 "name": name,
@@ -178,8 +178,18 @@ class RobloxStudioBridgeTests(unittest.TestCase):
             "parent_path": "game.Workspace",
             "groups": [group("Detail{:02d}".format(i), 201, i * 120) for i in range(15)],
         }
-        with self.assertRaisesRegex(ValueError, "3000 parts"):
-            validate_scenery_batch_arguments(too_large)
+        # 15 x 201 = 3015 parts is now allowed; the documented ceiling is the
+        # 40 groups x 250 parts = 10 000 part maximum, so exceed that instead.
+        self.assertEqual(validate_scenery_batch_arguments(too_large), 3015)
+        way_too_large = {
+            "name": "Kxko_Scenery",
+            "parent_path": "game.Workspace",
+            "groups": [
+                group("Huge{:02d}".format(i), 250, i * 300) for i in range(41)
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "between 1 and 40"):
+            validate_scenery_batch_arguments(way_too_large)
 
     def test_scenery_batch_accepts_static_face_decals(self):
         payload = {
@@ -529,6 +539,42 @@ class RobloxStudioBridgeTests(unittest.TestCase):
                 with patch.object(self.bridge.commands, "put", side_effect=complete):
                     result = self.bridge.execute("create_instance", {key: "Part"})
                 self.assertTrue(result["success"])
+
+    def test_create_instance_gives_spatial_parts_anchored_geometry_defaults(self):
+        captured = {}
+
+        def complete(command, timeout=2):
+            captured.update(command["arguments"])
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "class_name": "Part"}
+            pending["event"].set()
+
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            self.bridge.execute("create_instance", {"class_name": "Part"})
+
+        properties = captured["properties"]
+        self.assertTrue(properties["Anchored"])
+        self.assertEqual(properties["Size"], [4, 1, 2])
+        self.assertEqual(properties["Shape"], "Block")
+
+    def test_create_instance_keeps_explicit_geometry_values(self):
+        captured = {}
+
+        def complete(command, timeout=2):
+            captured.update(command["arguments"])
+            pending = self.bridge.pending[command["id"]]
+            pending["result"] = {"success": True, "class_name": "Part"}
+            pending["event"].set()
+
+        with patch.object(self.bridge.commands, "put", side_effect=complete):
+            self.bridge.execute("create_instance", {
+                "class_name": "Part",
+                "properties": {"Size": [2, 8, 2], "Anchored": False},
+            })
+
+        properties = captured["properties"]
+        self.assertEqual(properties["Size"], [2, 8, 2])
+        self.assertFalse(properties["Anchored"])
 
     def test_create_instance_missing_class_has_actionable_error(self):
         with self.assertRaisesRegex(ValueError, "requires a class_name field"):

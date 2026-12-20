@@ -409,6 +409,96 @@ class CycleWorkspaceTests(unittest.TestCase):
         self.assertEqual(result["error_type"], "duplicate_file_content")
         self.assertEqual(Path(result["canonical_path"]), support.resolve())
 
+    def test_creative_task_blocks_unrelated_project_files(self):
+        cycle = CycleWorkspace(
+            "story-scope",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+            implementation_task=True,
+            creative_deliverable=True,
+            task_text=(
+                "Write me a german story about two boys in school. "
+                "It shouldn't have to do anything with trains."
+            ),
+        )
+        for relative in (
+            "Kxko-brief/gradle.properties",
+            "diagrams/index.html",
+            "Kxkfun/index.html",
+        ):
+            target = self.repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            result = cycle.execute(self.executor, "write_file", {
+                "path": str(target), "content": "unrelated project change\n",
+            })
+            self.assertFalse(result["success"], relative)
+            self.assertEqual(result["error_type"], "task_scope_mismatch", relative)
+            self.assertFalse(target.exists(), relative)
+
+        story = self.workspace / "stories" / "german_story_hale_russian_crush.md"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(story), "content": "Es war einmal in einer Schule...\n",
+        })
+        self.assertTrue(result["success"])
+        self.assertEqual(len(cycle._files), 1)
+
+    def test_creative_deliverable_allows_any_workspace_document_path(self):
+        cycle = CycleWorkspace(
+            "story-path", workspace_root=self.workspace, repo_root=self.repo,
+            max_mutated_files=1, implementation_task=True,
+            creative_deliverable=True, task_text="Write me a short adventure.",
+        )
+        # The filename does not need a literal "story"/"novel" token when the
+        # document lives under the task workspace.
+        deliverable = self.workspace / "creative_output" / "chapter_one.md"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(deliverable), "content": "Chapter one.\n",
+        })
+        self.assertTrue(result["success"])
+        # Source/config files stay blocked even when their path says "story".
+        source = self.repo / "story_engine" / "main.py"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        blocked = cycle.execute(self.executor, "write_file", {
+            "path": str(source), "content": "print('no')\n",
+        })
+        self.assertFalse(blocked["success"])
+        self.assertEqual(blocked["error_type"], "task_scope_mismatch")
+
+    def test_creative_finalize_skips_legacy_unrelated_staged_files(self):
+        cycle = CycleWorkspace(
+            "story-legacy",
+            workspace_root=self.workspace,
+            repo_root=self.repo,
+            max_mutated_files=1,
+            implementation_task=True,
+            creative_deliverable=True,
+            task_text="Write me a story.",
+        )
+        unrelated = self.repo / "Kxko-brief" / "gradle.properties"
+        unrelated.parent.mkdir(parents=True, exist_ok=True)
+        unrelated.write_text("old-original\n", encoding="utf-8")
+        staged_rel = "cycles/story-legacy/files/repo/Kxko-brief/gradle.properties"
+        staged = self.workspace / staged_rel
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_text("unrelated staged edit\n", encoding="utf-8")
+        cycle._files["repo:Kxko-brief/gradle.properties"] = {
+            "original_path": str(unrelated.resolve()),
+            "staged_path": staged_rel,
+            "original_existed": True,
+            "original_sha256": cycle._sha256(unrelated),
+            "staged_sha256": cycle._sha256(staged),
+        }
+        story = self.workspace / "stories" / "story.md"
+        result = cycle.execute(self.executor, "write_file", {
+            "path": str(story), "content": "A real story.\n",
+        })
+        self.assertTrue(result["success"])
+        finalized = cycle.finalize()
+        self.assertTrue(finalized["success"])
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "old-original\n")
+        self.assertEqual(story.read_text(encoding="utf-8"), "A real story.\n")
+
     def test_research_task_can_still_write_documents(self):
         cycle = CycleWorkspace(
             "research-notes",

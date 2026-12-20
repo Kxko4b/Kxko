@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
+from kxko_runtime.agent import ContinuousToolAgent
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
@@ -33,6 +34,71 @@ class RouterTests(unittest.TestCase):
         profile = route_profile_for('', '', ('assessment', 'usefulness', 'next_direction'))
         order = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=[], has_anthropic_key=True)
         self.assertEqual(order, ['ollama_decision', 'ollama'])
+
+    def test_3d_modelling_routes_to_engineering(self):
+        for task in (
+            "model a detailed steam locomotive in Blender",
+            "improve the 3D mesh and UVs on this asset",
+            "build a believable Roblox train station scene",
+        ):
+            with self.subTest(task=task):
+                self.assertEqual(
+                    route_profile_for('', task, ('goal', 'summary', 'action')),
+                    'engineering',
+                )
+
+
+class PromptCacheTests(unittest.TestCase):
+    def _agent(self, folder):
+        return ContinuousToolAgent(
+            transport=lambda *args, **kwargs: {},
+            tools=[],
+            execute_tool=lambda *args, **kwargs: {},
+            learning_memory_path=str(Path(folder) / "lessons.jsonl"),
+        )
+
+    def test_task_memory_stays_out_of_the_cached_system_prefix(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent = self._agent(folder)
+            agent._task_memory = ["Inspected Place1: 42 parts"]
+            messages = [
+                {"role": "system", "content": "STABLE SYSTEM PROMPT"},
+                {"role": "user", "content": "build the model"},
+            ]
+
+            synced = agent._sync_task_memory_prompt([dict(item) for item in messages])
+            self.assertEqual(synced[0]["content"], "STABLE SYSTEM PROMPT")
+            self.assertEqual(synced[-1]["role"], "system")
+            self.assertIn("Inspected Place1: 42 parts", synced[-1]["content"])
+
+            # A second turn must replace the tail block, not accumulate copies,
+            # and must never change the cached system prompt again.
+            synced.append({"role": "assistant", "content": "working"})
+            agent._task_memory.append("Created 8 wheels")
+            synced = agent._sync_task_memory_prompt(synced)
+            self.assertEqual(synced[0]["content"], "STABLE SYSTEM PROMPT")
+            memory_messages = [
+                item for item in synced
+                if item.get("role") == "system"
+                and item.get("content", "").startswith(agent._TASK_MEMORY_START)
+            ]
+            self.assertEqual(len(memory_messages), 1)
+            self.assertIn("Created 8 wheels", memory_messages[0]["content"])
+
+    def test_legacy_memory_block_is_removed_from_system_prompt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent = self._agent(folder)
+            agent._task_memory = ["fact one"]
+            legacy = (
+                "STABLE SYSTEM PROMPT\n\n"
+                + agent._TASK_MEMORY_START + "\n- old fact\n" + agent._TASK_MEMORY_END
+            )
+            synced = agent._sync_task_memory_prompt([{"role": "system", "content": legacy}])
+            self.assertEqual(synced[0]["content"], "STABLE SYSTEM PROMPT")
+            self.assertIn("fact one", synced[-1]["content"])
+
+
+
 
 
 class ResourcePolicyTests(unittest.TestCase):

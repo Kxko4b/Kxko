@@ -14,7 +14,11 @@ def scenery_group(name, count, offset):
                 "Material": "Wood",
                 "Color": "#765035",
                 "Shape": "Block",
-                "Position": [offset + index, 0, 0],
+                "Position": [
+                    (offset % 1900) - 950,
+                    (offset // 1900) * 40,
+                    index,
+                ],
                 "Size": [1, 1, 1],
             },
         })
@@ -33,18 +37,19 @@ class RobloxSceneryCapacityTests(unittest.TestCase):
         }
         self.assertEqual(validate_scenery_batch_arguments(payload), 400)
 
-    def test_batch_rejects_more_than_3000_parts(self):
-        self.assertEqual(MAX_SCENERY_PARTS, 3000)
+    def test_batch_accepts_the_full_group_and_part_budget(self):
+        # 40 groups x 250 parts is the documented maximum; the total cap must
+        # not reject a valid maximum-size batch.
+        self.assertEqual(MAX_SCENERY_PARTS, 10000)
         payload = {
             "name": "Kxko_Scenery",
             "parent_path": "game.Workspace",
             "groups": [
-                scenery_group("Detail{:02d}".format(index), 201, index * 120)
-                for index in range(15)
+                scenery_group("Detail{:02d}".format(index), 250, index * 300)
+                for index in range(40)
             ],
         }
-        with self.assertRaisesRegex(ValueError, "3000 parts"):
-            validate_scenery_batch_arguments(payload)
+        self.assertEqual(validate_scenery_batch_arguments(payload), 10000)
 
 
 if __name__ == "__main__":

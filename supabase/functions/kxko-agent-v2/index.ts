@@ -132,6 +132,36 @@ async function resolveModels(
   return [selected];
 }
 
+// The Windows host sends the same system prompt and tool catalogue for every
+// action in a session. Marking that pre-generated prefix as cacheable lets
+// providers that support prompt caching (Anthropic, Google) reuse it instead of
+// charging full input tokens on every tool decision. Other providers ignore the
+// markers or cache automatically, so unsupported models keep working unchanged.
+function applyPromptCache(payload: Record<string, unknown>, model: string, enabled: boolean): void {
+  if (!enabled) return;
+  const supportsExplicitCache =
+    model.startsWith("anthropic/") || model.startsWith("google/");
+  if (!supportsExplicitCache) return;
+  const messages = payload.messages;
+  if (Array.isArray(messages) && messages.length > 0) {
+    const first = messages[0] as Record<string, unknown>;
+    if (first && first.role === "system" && typeof first.content === "string") {
+      first.content = [{
+        type: "text",
+        text: first.content,
+        cache_control: { type: "ephemeral" },
+      }];
+    }
+  }
+  const tools = payload.tools;
+  if (Array.isArray(tools) && tools.length > 0) {
+    const last = tools[tools.length - 1] as Record<string, unknown>;
+    if (last && typeof last === "object") {
+      last.cache_control = { type: "ephemeral" };
+    }
+  }
+}
+
 function validMessages(value: unknown): value is Array<Record<string, unknown>> {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_MESSAGES) return false;
   return value.every((item) =>
@@ -223,11 +253,21 @@ Deno.serve(async (request: Request) => {
   const totalDeadline = Date.now() + REQUEST_TIMEOUT_MS;
   const perModelTimeout = Math.max(10_000, Math.floor(REQUEST_TIMEOUT_MS / models.length));
 
+  const promptCacheEnabled = body.prompt_cache !== false;
+
   for (const model of models) {
     const remaining = totalDeadline - Date.now();
     if (remaining <= 0) break;
 
-    payload.model = model;
+    const attemptPayload = {
+      ...payload,
+      model,
+      messages: structuredClone(body.messages),
+    };
+    if (body.tools.length > 0) {
+      attemptPayload.tools = structuredClone(body.tools);
+    }
+    applyPromptCache(attemptPayload, model, promptCacheEnabled);
     try {
       const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
@@ -237,7 +277,7 @@ Deno.serve(async (request: Request) => {
           "HTTP-Referer": "https://kxko4b.github.io",
           "X-Title": "Kxko V2",
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(attemptPayload),
         signal: AbortSignal.timeout(Math.min(perModelTimeout, remaining)),
       });
 

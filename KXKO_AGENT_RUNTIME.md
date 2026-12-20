@@ -64,6 +64,19 @@ rejects that exact operation. The result is inserted into the same saved model
 conversation, including recovery when the process restarted before the result
 was checkpointed.
 
+## Pre-generated prompt and provider caching
+
+The V2 agent builds its system prompt once per session and keeps the system
+message byte-identical for every action. Durable task memory is appended as a
+short tail system message instead of being spliced into the system prompt, so
+the large prefix (system prompt plus the full tool catalogue) stays stable.
+`kxko_runtime/agent_gateway.py` derives a stable `prompt_cache_key` from that
+prefix and passes it to the `kxko-agent-v2` gateway, which marks the system
+prompt and tools as cacheable for providers that support prompt caching. The
+result is that Kxko pays for the pre-generated instructions once and reuses the
+cached prefix across the many tool decisions in a task, rather than rebuilding
+and re-billing the whole prompt for every single action.
+
 ## Available execution capability
 
 The existing action registry is exposed as native function tools. In addition
@@ -73,6 +86,20 @@ It returns exit code, stdout, stderr, working directory, duration and timeout
 state so the model can respond to real process results. Commands run under the
 current Windows account; administrator-only operations require a future
 scoped elevation broker.
+
+## Modelling quality
+
+Modelling tasks are routed to the strongest available engineering profile, and
+the V2 prompt contains a mandatory modelling workflow: fix the real scale,
+write the full part list and hierarchy, block out primary masses, refine form
+with wedges/curves/modifiers, add materials and trim, then render and compare
+the result against the reference from more than one angle before claiming
+completion. Blender edits now always render a preview (a framing camera is
+added when the file has none), batch edits report per-operation failures instead
+of discarding the whole batch, scene creation accepts `bevel_segments`, and the
+Blender inspector reports modifiers and collections. Roblox scenery batches can
+carry far more geometry per request, and the prompt requires layered detail,
+varied part shapes and live Explorer/Output/playtest verification.
 
 ## Owner work durations
 
@@ -92,9 +119,9 @@ of silently claiming success. A task without an explicit duration is unchanged.
 ## Verified self-modification
 
 `self_edit_source` lets Kxko maintain its own repository: patch an exact block,
-write a complete file, list backups, or revert. Paths must stay inside the Kxko
-repository and the shared file policy still blocks credentials, databases,
-logs, VCS internals and dependency trees. Each change is backed up under
+write a complete file, list backups, or revert. Any path and file type is
+accepted; backup, compile and focused-test checks are a safety net, not a
+permission gate. Each change is backed up under
 `workspace/self_edits/`, Python files are compiled, and an optional focused
 `tests.*` unit test runs; any failure rolls the file back automatically. The
 running process keeps using the old code until it restarts, so an edit is

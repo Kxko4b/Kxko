@@ -1,5 +1,93 @@
 {
   "tools": {
+    "ctx_extract": {
+      "category": "workspace",
+      "created_at": "2026-12-16T01:17:59+0100",
+      "description": "Extract surrounding context around a needle string in a text file. Returns up to N occurrences with before/after character windows. Output is ASCII-sanitized so emoji-heavy files (e.g. single-file HTML games) don't break the harness printer.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "Chars after match, default 300",
+            "type": "integer"
+          },
+          "before": {
+            "description": "Chars before match, default 300",
+            "type": "integer"
+          },
+          "max_occurrences": {
+            "description": "Max matches, default 5",
+            "type": "integer"
+          },
+          "needle": {
+            "description": "Literal string to find",
+            "type": "string"
+          },
+          "path": {
+            "description": "File path relative to workspace or absolute",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "needle"
+        ],
+        "type": "object"
+      },
+      "script": "tool_ctx_extract.py",
+      "updated_at": "2026-12-16T01:18:26+0100",
+      "verified": true
+    },
+    "custom_fn_extract": {
+      "category": "html_games",
+      "created_at": "2026-12-16T05:54:29+0100",
+      "description": "Extract a named JS function (e.g. playFlappy) from a single-file HTML page by brace matching, returning its full source (non-ASCII escaped). Useful for auditing minified one-line-per-game files.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "fn": {
+            "description": "Function name, e.g. playFlappy",
+            "type": "string"
+          },
+          "path": {
+            "description": "File path relative to workspace or absolute",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "script": "tool_custom_fn_extract.py",
+      "updated_at": "2026-12-16T05:54:29+0100",
+      "verified": false
+    },
+    "custom_repo_insert_before": {
+      "category": "Self-authored tools",
+      "created_at": "2026-12-16T05:54:09+0100",
+      "description": "Insert text immediately before a unique anchor line in a repo-relative file (resolved from the Kxko repo root, parent of kxko_tools). Idempotent: returns already_present if the inserted text is already in the file. Errors if the anchor is missing or occurs more than once. Preserves the file's dominant line ending.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "description": "Exact anchor text (usually a full line) occurring exactly once",
+            "type": "string"
+          },
+          "path": {
+            "description": "File path relative to workspace or absolute",
+            "type": "string"
+          },
+          "text": {
+            "description": "Text to insert before the anchor; should normally end with a blank line",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "script": "tool_custom_repo_insert_before.py",
+      "updated_at": "2026-12-16T05:54:09+0100",
+      "verified": false
+    },
     "file_grep": {
       "category": "development",
       "created_at": "2026-12-14T20:33:21+0100",
@@ -30,6 +118,131 @@
       },
       "script": "tool_file_grep.py",
       "updated_at": "2026-12-14T20:33:25+0100",
+      "verified": true
+    },
+    "fn_extract": {
+      "category": "workspace",
+      "created_at": "2026-12-16T02:44:39+0100",
+      "description": "Extract a named JS function (e.g. playFlappy) from a single-file HTML page by brace matching, returning its full source (non-ASCII escaped). Useful for auditing minified one-line-per-game files.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "fn": {
+            "description": "Function name, e.g. playFlappy",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path to HTML file",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "fn"
+        ],
+        "type": "object"
+      },
+      "script": "tool_fn_extract.py",
+      "updated_at": "2026-12-16T02:44:55+0100",
+      "verified": true
+    },
+    "fn_slice": {
+      "category": "html_games",
+      "created_at": "2026-12-16T05:09:04+0100",
+      "description": "Return a character slice (offset/length) of a named JS function from a single-file HTML page, found by brace matching. ASCII-sanitized output. Lets you page through long minified functions without output truncation.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "fn": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "fn"
+        ],
+        "type": "object"
+      },
+      "script": "tool_fn_slice.py",
+      "updated_at": "2026-12-16T05:09:11+0100",
+      "verified": true
+    },
+    "fn_timers": {
+      "category": "html_games",
+      "created_at": "2026-12-16T05:09:28+0100",
+      "description": "For a named JS function in a single-file HTML page, return short context snippets around every timer/lifecycle call (setTimeout, setInterval, requestAnimationFrame, clear*, cancelAnimationFrame, timers.push, cleanupFns.push, addEventListener). ASCII-sanitized. Use to audit timer cleanup per game.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "type": "integer"
+          },
+          "fn": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "fn"
+        ],
+        "type": "object"
+      },
+      "script": "tool_fn_timers.py",
+      "updated_at": "2026-12-16T05:09:29+0100",
+      "verified": true
+    },
+    "html_game_audit": {
+      "category": "workspace",
+      "created_at": "2026-12-15T22:36:12+0100",
+      "description": "Audit Kxkfun index.html concisely: lists games missing saveBest, missing touch, keyboard-only, and timer cleanup. Reuse each cycle instead of re-reading the whole file.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Path to index.html",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "script": "tool_html_game_audit.py",
+      "updated_at": "2026-12-16T05:47:58+0100",
+      "verified": true
+    },
+    "html_game_check": {
+      "category": "web",
+      "created_at": "2026-12-15T21:13:26+0100",
+      "description": "Validate a single-file HTML arcade page (e.g. Kxkfun index.html): extract GAMES ids, play* functions and dispatch references, report games with no play function, duplicate ids, and basic HTML sanity (title, script balance).",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Path to index.html relative to workspace or absolute",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "script": "tool_html_game_check.py",
+      "updated_at": "2026-12-15T21:13:27+0100",
       "verified": true
     },
     "py_compile_check": {
@@ -116,6 +329,40 @@
       "updated_at": "2026-12-14T20:43:28+0100",
       "verified": true
     },
+    "roblox_scenery_builder": {
+      "category": "project",
+      "created_at": "2026-12-16T05:59:33+0100",
+      "description": "Builds a complete Roblox railway scenery scene with islands, bridge, tracks, stations, props, and driving system. Generates all necessary Lua scripts and 3D objects.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "complexity": {
+            "description": "Level of detail for the scenery",
+            "enum": [
+              "basic",
+              "detailed",
+              "ultra"
+            ],
+            "type": "string"
+          },
+          "scene_type": {
+            "description": "Type of scenery to build",
+            "enum": [
+              "railway",
+              "harbor",
+              "farm",
+              "beach"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "script": "tool_roblox_scenery_builder.py",
+      "updated_at": "2026-12-16T05:59:33+0100",
+      "verified": false
+    },
     "run_unittests": {
       "category": "development",
       "created_at": "2026-12-14T20:32:19+0100",
@@ -142,6 +389,27 @@
       },
       "script": "tool_run_unittests.py",
       "updated_at": "2026-12-14T20:32:27+0100",
+      "verified": true
+    },
+    "timer_audit": {
+      "category": "html_games",
+      "created_at": "2026-12-16T05:08:51+0100",
+      "description": "Audit timer/animation lifecycle per play* function in a single-file HTML games page: counts setInterval/setTimeout/requestAnimationFrame, whether each is stored in a variable, pushed to timers[], cleared, and whether cleanupFns/timers cleanup is registered. Concise per-function report.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Path to HTML file",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "script": "tool_timer_audit.py",
+      "updated_at": "2026-12-16T05:08:51+0100",
       "verified": true
     }
   },

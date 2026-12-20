@@ -203,7 +203,9 @@ class BlenderEditExecutionTests(unittest.TestCase):
             result_path = Path(command[command.index("--") + 4])
             result_path.write_text(json.dumps({
                 "operations_completed": 2,
+                "operations_failed": 1,
                 "results": [{"op": "move_object"}, {"op": "add_bevel_modifier"}],
+                "errors": [{"index": 2, "op": "bevel_edges", "error": "bad index"}],
                 "object_count": 4,
             }), encoding="utf-8")
             return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
@@ -221,6 +223,8 @@ class BlenderEditExecutionTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "edited")
         self.assertEqual(result["operations_completed"], 2)
+        self.assertEqual(result["operations_failed"], 1)
+        self.assertEqual(result["operation_errors"][0]["op"], "bevel_edges")
         self.assertEqual(self.blend.read_bytes(), b"updated blend")
         backup = self.workspace / result["backup_file"]
         self.assertEqual(backup.read_bytes(), b"original blend")

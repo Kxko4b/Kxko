@@ -4,6 +4,7 @@ import math
 import sys
 from pathlib import Path
 import bpy
+import bmesh
 
 
 def add_item(item):
@@ -35,6 +36,18 @@ def add_item(item):
         mesh_data = bpy.data.meshes.new((item["name"] + " Mesh")[:80])
         mesh_data.from_pydata(item["vertices"], [], item["faces"])
         mesh_data.update()
+        # Custom mesh data arrives as raw vertices/faces, so recalculate
+        # outward normals and validate topology. Without this, hand-built
+        # shapes can render inside-out or with black faces even when the
+        # coordinates are correct.
+        bm = bmesh.new()
+        bm.from_mesh(mesh_data)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(mesh_data)
+        bm.free()
+        mesh_data.update()
+        mesh_data.validate(verbose=False)
         obj = bpy.data.objects.new(item["name"][:80], mesh_data)
         bpy.context.scene.collection.objects.link(obj)
         obj.location = location
@@ -98,7 +111,7 @@ def add_item(item):
     if bevel > 0:
         modifier = obj.modifiers.new(name="Bevel", type="BEVEL")
         modifier.width = bevel
-        modifier.segments = 2
+        modifier.segments = int(item.get("bevel_segments") or 2)
         modifier.limit_method = "ANGLE"
 
     subdivision = int(item.get("subdivision") or 0)
@@ -213,7 +226,15 @@ def main():
         camera_data.lens = data["camera"]["lens"]
         scene.camera = camera
 
-    scene.render.engine = "BLENDER_EEVEE"
+    # Blender 4.2+ renamed EEVEE to BLENDER_EEVEE_NEXT and removed the old
+    # identifier. Pick the first engine this Blender build actually supports so
+    # a modelling render never fails just because of a version rename.
+    for engine_name in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+        try:
+            scene.render.engine = engine_name
+            break
+        except (TypeError, ValueError):
+            continue
     scene.render.resolution_x = data["render"]["resolution_x"]
     scene.render.resolution_y = data["render"]["resolution_y"]
     scene.render.resolution_percentage = 100

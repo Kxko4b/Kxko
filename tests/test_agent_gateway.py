@@ -48,6 +48,31 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(sent["model"], "qwen/model:free")
         self.assertTrue(sent["parallel_tool_calls"])
         self.assertEqual(sent["profile"], "engineering")
+        self.assertTrue(sent["prompt_cache"])
+        self.assertEqual(len(sent["prompt_cache_key"]), 40)
+
+    def test_prompt_cache_key_is_stable_for_the_same_prefix(self):
+        response = {
+            "model": "qwen/model:free",
+            "message": {"role": "assistant", "content": None, "tool_calls": []},
+        }
+        messages = [
+            {"role": "system", "content": "stable system prompt"},
+            {"role": "user", "content": "build"},
+        ]
+        tools = [{"type": "function", "function": {"name": "build", "parameters": {"type": "object"}}}]
+        keys = []
+        with patch("kxko_runtime.agent_gateway.urllib.request.urlopen", return_value=FakeResponse(response)) as open_url:
+            client = SupabaseToolTransport(
+                url="https://example.invalid/agent",
+                agent_secret="test-secret",
+            )
+            client(messages, tools)
+            client(messages, tools)
+        for call in open_url.call_args_list:
+            sent = json.loads(call.args[0].data.decode("utf-8"))
+            keys.append(sent["prompt_cache_key"])
+        self.assertEqual(keys[0], keys[1])
 
 
     def test_429_uses_next_configured_model_without_losing_tool_context(self):

@@ -989,6 +989,101 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertIn("ORIGINAL_INSPECTION_RESULT", second[1]["content"])
         self.assertNotIn("COMPACTED TASK HISTORY:", second[2]["content"])
 
+    def test_repeated_compaction_does_not_nest_summary_headers(self):
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {},
+            tools=[],
+            execute_tool=lambda *args: None,
+            max_conversation_messages=20,
+            keep_recent_messages=10,
+            max_conversation_chars=40000,
+        )
+        messages = [
+            {"role": "system", "content": "Permanent system rules."},
+            {"role": "user", "content": "Write the requested story."},
+        ]
+        for index in range(70):
+            call_id = "story-" + str(index)
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": call_id,
+                    "function": {"name": "write_file", "arguments": json.dumps({"index": index})},
+                }]},
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"success": True})},
+            ])
+            messages = agent._compact_messages(messages)
+        summary = messages[1]["content"]
+        self.assertEqual(summary.count("COMPACTED TASK HISTORY:"), 1)
+        self.assertNotIn("Earlier compacted history:", summary)
+        self.assertEqual(summary.count("Older turns were summarised"), 1)
+        self.assertIn("Write the requested story.", messages[2]["content"])
+
+    def test_empty_turns_while_reply_pending_pause_instead_of_looping(self):
+        calls = []
+
+        def transport(messages, tools, model):
+            calls.append(copy.deepcopy(messages))
+            return {"message": {"role": "assistant", "content": ""}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[
+                ToolSpec("phone_reply", "Reply to owner", {"type": "object"}),
+                ToolSpec("step", "Project action", {"type": "object"}),
+            ],
+            execute_tool=lambda name, args: {"success": True},
+            max_turns=50,
+        )
+        task = json.dumps({
+            "owner_messages": [{
+                "message_id": "owner-story-1",
+                "conversation_id": "chat-story",
+                "text": "Write a story and do not touch trains.",
+            }],
+        })
+        result = agent.run(system_prompt="rules", task=task)
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "owner_reply_not_delivered")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any(
+            "chat-story" in str(message.get("content"))
+            and "owner_reply_required" not in str(message.get("content"))
+            for message in result.messages
+        ))
+
+    def test_repeated_project_actions_deferred_for_owner_reply_pause(self):
+        calls = []
+        executed = []
+
+        def transport(messages, tools, model):
+            calls.append(copy.deepcopy(messages))
+            return {"message": {"role": "assistant", "tool_calls": [{
+                "id": "step-" + str(len(calls)),
+                "function": {"name": "step", "arguments": "{}"},
+            }]}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[
+                ToolSpec("phone_reply", "Reply to owner", {"type": "object"}),
+                ToolSpec("step", "Project action", {"type": "object"}),
+            ],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            max_turns=50,
+        )
+        task = json.dumps({
+            "owner_messages": [{
+                "message_id": "owner-story-2",
+                "conversation_id": "chat-story",
+                "text": "Stop the old project and write my story.",
+            }],
+        })
+        result = agent.run(system_prompt="rules", task=task)
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "owner_reply_not_delivered")
+        self.assertEqual(executed, [])
+        self.assertEqual(len(calls), 2)
+
     def test_latest_large_tool_observation_is_summarized_when_over_context(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {},
@@ -1161,6 +1256,21 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertFalse(ContinuousToolAgent._task_requests_single_file_output(
             json.dumps({"owner_instruction": "Improve the existing plugin."})
         ))
+
+    def test_creative_deliverable_detection_does_not_hijack_coding_tasks(self):
+        detect = ContinuousToolAgent._task_requests_single_creative_deliverable
+        self.assertTrue(detect(json.dumps({
+            "owner_instruction": "Write me a german story about two boys in school.",
+        })))
+        self.assertTrue(detect(json.dumps({
+            "owner_instruction": "Write a short story about a magical tool.",
+        })))
+        self.assertFalse(detect(json.dumps({
+            "owner_instruction": "Create a Python script that generates a story.",
+        })))
+        self.assertFalse(detect(json.dumps({
+            "owner_instruction": "Build a small HTML game based on the story.",
+        })))
 
     def test_action_schema_uses_canonical_required_fields_and_real_types(self):
         specs = tool_specs_from_action_fields(
@@ -1701,11 +1811,23 @@ class TaskMemoryTests(unittest.TestCase):
             {"role": "user", "content": "build"},
         ]
         agent._sync_task_memory_prompt(messages)
-        self.assertIn("KXKO TASK MEMORY START", messages[0]["content"])
-        self.assertIn("Created 3 houses", messages[0]["content"])
+        # The cached system prefix stays byte-identical; memory lives in a short
+        # tail system message so provider prompt caching is not invalidated.
+        self.assertEqual(messages[0]["content"], "base prompt")
+        self.assertIn("KXKO TASK MEMORY START", messages[-1]["content"])
+        self.assertIn("Created 3 houses", messages[-1]["content"])
         # A second sync replaces the block instead of duplicating it.
         agent._sync_task_memory_prompt(messages)
-        self.assertEqual(messages[0]["content"].count("KXKO TASK MEMORY START"), 1)
+        memory_message = messages[-1]
+        self.assertEqual(memory_message["content"].count("KXKO TASK MEMORY START"), 1)
+        self.assertEqual(
+            sum(
+                1 for item in messages
+                if item.get("role") == "system"
+                and item.get("content", "").startswith(agent._TASK_MEMORY_START)
+            ),
+            1,
+        )
 
     def test_failure_is_remembered_so_it_is_not_retried(self):
         agent = self.make_agent(
@@ -1728,7 +1850,9 @@ class TaskMemoryTests(unittest.TestCase):
         seen = []
 
         def transport(messages, tools, model):
-            seen.append(messages[0]["content"])
+            seen.append(
+                "\n".join(str(message.get("content") or "") for message in messages)
+            )
             return {"message": {"role": "assistant", "content": "Done."}}
 
         agent = self.make_agent(transport=transport)

@@ -400,6 +400,55 @@ def run(item):
     return {"op": op, "success": True}
 
 
+def render_preview(render_path):
+    """Render the edited scene from a useful angle, adding a camera if needed.
+
+    Modelling work needs visual feedback after every pass. Older code skipped the
+    preview whenever the .blend had no camera, so Kxko edited blind. Frame the
+    scene bounds with a temporary camera instead, and choose an EEVEE engine this
+    Blender build actually supports (4.2+ renamed it to BLENDER_EEVEE_NEXT).
+    """
+    scene = bpy.context.scene
+    for engine_name in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+        try:
+            scene.render.engine = engine_name
+            break
+        except (TypeError, ValueError):
+            continue
+
+    if scene.camera is None:
+        visible = [
+            item for item in scene.objects
+            if item.type in {"MESH", "CURVE", "SURFACE", "FONT", "META"}
+        ]
+        points = [
+            item.matrix_world @ Vector(corner)
+            for item in visible
+            for corner in item.bound_box
+        ]
+        if points:
+            center = sum(points, Vector((0.0, 0.0, 0.0))) / len(points)
+            radius = max((point - center).length for point in points) or 1.0
+        else:
+            center = Vector((0.0, 0.0, 0.0))
+            radius = 2.0
+        camera_data = bpy.data.cameras.new("Kxko Preview Camera")
+        camera = bpy.data.objects.new("Kxko Preview Camera", camera_data)
+        scene.collection.objects.link(camera)
+        direction = Vector((1.0, -1.4, 0.9)).normalized()
+        camera.location = center + direction * (radius * 2.8 + 1.0)
+        look = (center - camera.location).normalized()
+        camera.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
+        camera_data.lens = 50
+        scene.camera = camera
+
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str(render_path)
+    scene.render.resolution_percentage = 100
+    bpy.ops.render.render(write_still=True)
+    return render_path.is_file()
+
+
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
     if len(args) != 4:
@@ -409,28 +458,31 @@ def main():
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     results = []
+    errors = []
     for index, item in enumerate(operations):
         try:
             results.append(run(item))
         except Exception as error:
-            raise RuntimeError(
-                "Operation " + str(index + 1) + " (" + item.get("op", "unknown") +
-                ") failed: " + str(error)
-            ) from error
+            # Best-effort batches: one bad index must not discard the valid
+            # modelling work before it. Report the failure and keep going so
+            # the model can inspect the scene and retry only what failed.
+            errors.append({
+                "index": index,
+                "op": str(item.get("op", "unknown")),
+                "error": type(error).__name__ + ": " + str(error),
+            })
 
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
     preview_created = False
-    if bpy.context.scene.camera:
-        try:
-            bpy.context.scene.render.image_settings.file_format = "PNG"
-            bpy.context.scene.render.filepath = str(render_path)
-            bpy.ops.render.render(write_still=True)
-            preview_created = render_path.is_file()
-        except Exception:
-            preview_created = False
+    try:
+        preview_created = render_preview(render_path)
+    except Exception:
+        preview_created = False
     result_path.write_text(json.dumps({
         "operations_completed": len(results),
+        "operations_failed": len(errors),
         "results": results,
+        "errors": errors,
         "object_count": len(bpy.context.scene.objects),
         "preview_created": preview_created,
     }), encoding="utf-8")

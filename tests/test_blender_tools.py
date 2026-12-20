@@ -62,6 +62,7 @@ class BlenderSceneValidationTests(unittest.TestCase):
                 "faces": [[0, 1, 2]],
                 "smooth": True,
                 "bevel": 0.05,
+                "bevel_segments": 6,
                 "subdivision": 2,
                 "parent": "Body",
                 "collection": "ICMm3",
@@ -71,6 +72,7 @@ class BlenderSceneValidationTests(unittest.TestCase):
         obj = result["objects"][0]
         self.assertTrue(obj["smooth"])
         self.assertEqual(obj["bevel"], 0.05)
+        self.assertEqual(obj["bevel_segments"], 6)
         self.assertEqual(obj["subdivision"], 2)
         self.assertEqual(obj["parent"], "Body")
         self.assertEqual(obj["collection"], "ICMm3")

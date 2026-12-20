@@ -33,7 +33,7 @@ OBJECT_FIELDS = {
     "bevel_depth", "bevel_resolution", "curve_resolution", "cyclic",
     "text_body", "extrude", "text_bevel_depth", "align_x", "align_y",
     # Quality and organisation controls for deliberate modelling.
-    "smooth", "bevel", "subdivision", "parent", "collection",
+    "smooth", "bevel", "bevel_segments", "subdivision", "parent", "collection",
 }
 
 
@@ -108,6 +108,9 @@ def validate_scene(scene):
             "roughness": _number(obj.get("roughness", 0.5), label + ".roughness", 0, 1),
             "smooth": _boolean(obj.get("smooth", False), label + ".smooth"),
             "bevel": _number(obj.get("bevel", 0), label + ".bevel", 0, 2),
+            "bevel_segments": int(_number(
+                obj.get("bevel_segments", 2), label + ".bevel_segments", 1, 16
+            )),
             "subdivision": int(_number(obj.get("subdivision", 0), label + ".subdivision", 0, 3)),
             "parent": _optional_name(obj.get("parent"), label + ".parent"),
             "collection": _optional_name(obj.get("collection"), label + ".collection"),

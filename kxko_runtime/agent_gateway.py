@@ -1,6 +1,7 @@
 """Client for Kxko's staged multi-provider tool-use gateway."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import urllib.error
@@ -775,6 +776,25 @@ class SupabaseToolTransport:
         last_quota_error = None
         fallback_reason = None
 
+        # Give the provider a stable handle for the pre-generated prefix. The
+        # system prompt and tool catalogue are the same on every action, so the
+        # gateway can cache them once instead of paying to re-read them for
+        # every single tool decision.
+        cache_source = json.dumps(
+            {
+                "system": messages[0].get("content") if messages else "",
+                "tools": tools,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        prompt_cache_key = hashlib.sha256(cache_source.encode("utf-8")).hexdigest()[:40]
+        prompt_cache_enabled = (
+            os.environ.get("KXKO_AGENT_PROMPT_CACHE", "1").strip().lower()
+            not in {"0", "false", "off", "no"}
+        )
+
         for candidate in candidates:
             request_payload = {
                 "messages": messages,
@@ -782,6 +802,8 @@ class SupabaseToolTransport:
                 "model": candidate,
                 "parallel_tool_calls": True,
                 "profile": self.profile,
+                "prompt_cache_key": prompt_cache_key,
+                "prompt_cache": prompt_cache_enabled,
             }
             request = urllib.request.Request(
                 self.url,

@@ -9,6 +9,7 @@ import json
 import sys
 
 import bpy
+from mathutils import Vector
 
 MAX_OBJECTS = 3000
 MAX_MESH_OBJECTS = 300
@@ -88,6 +89,50 @@ def _material_inventory(material, seen):
     return report
 
 
+def _render_preview(scene, render_path):
+    """Render from a useful angle, adding a temporary camera when none exists.
+
+    A camera-less .blend previously produced no picture, which left Kxko
+    inspecting geometry blind. Frame the scene bounds instead so every
+    inspection returns visual evidence of the current model.
+    """
+    for engine_name in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
+        try:
+            scene.render.engine = engine_name
+            break
+        except (TypeError, ValueError):
+            continue
+    if scene.camera is None:
+        visible = [
+            item for item in scene.objects
+            if item.type in {"MESH", "CURVE", "SURFACE", "FONT", "META"}
+        ]
+        points = [
+            item.matrix_world @ Vector(corner)
+            for item in visible
+            for corner in item.bound_box
+        ]
+        if points:
+            center = sum(points, Vector((0.0, 0.0, 0.0))) / len(points)
+            radius = max((point - center).length for point in points) or 1.0
+        else:
+            center = Vector((0.0, 0.0, 0.0))
+            radius = 2.0
+        camera_data = bpy.data.cameras.new("Kxko Inspection Camera")
+        camera = bpy.data.objects.new("Kxko Inspection Camera", camera_data)
+        scene.collection.objects.link(camera)
+        direction = Vector((1.0, -1.4, 0.9)).normalized()
+        camera.location = center + direction * (radius * 2.8 + 1.0)
+        look = (center - camera.location).normalized()
+        camera.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
+        camera_data.lens = 50
+        scene.camera = camera
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str(render_path)
+    scene.render.resolution_percentage = 100
+    bpy.ops.render.render(write_still=True)
+
+
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
     if len(args) != 2:
@@ -109,6 +154,20 @@ def main():
         }
         if getattr(obj, "parent", None) is not None:
             item["parent"] = obj.parent.name[:120]
+        # Modelling decisions need to know which non-destructive modifiers are
+        # already stacked on a part (bevel, subsurf, mirror, array, boolean...).
+        if getattr(obj, "modifiers", None):
+            item["modifiers"] = [
+                {
+                    "name": modifier.name[:120],
+                    "type": modifier.type,
+                    "show_render": bool(getattr(modifier, "show_render", True)),
+                }
+                for modifier in list(obj.modifiers)[:12]
+            ]
+        collections = list(getattr(obj, "users_collection", []) or [])
+        if collections:
+            item["collections"] = [collection.name[:120] for collection in collections[:6]]
         if obj.type == "MESH":
             if mesh_objects < MAX_MESH_OBJECTS:
                 item["mesh"] = _mesh_inventory(obj.data)
@@ -146,14 +205,12 @@ def main():
         "render_error": None,
     }
 
-    if scene.camera:
-        try:
-            scene.render.image_settings.file_format = "PNG"
-            scene.render.filepath = render_path
-            bpy.ops.render.render(write_still=True)
-            output["render_file"] = render_path
-        except Exception as error:
-            output["render_error"] = type(error).__name__ + ": " + str(error)[:300]
+    try:
+        _render_preview(scene, render_path)
+        output["render_file"] = render_path
+        output["camera"] = scene.camera.name if scene.camera else None
+    except Exception as error:
+        output["render_error"] = type(error).__name__ + ": " + str(error)[:300]
 
     with open(result_path, "w", encoding="utf-8") as file:
         json.dump(output, file, ensure_ascii=False)
