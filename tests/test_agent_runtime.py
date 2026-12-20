@@ -738,10 +738,12 @@ class ContinuousAgentTests(unittest.TestCase):
             resume_tool_calls=saved["tool_calls"],
             resume_failure_counts=saved["failure_counts"],
         )
-        # The restored failure count makes the second attempt hit the reset
-        # threshold, but the guard must keep the cycle running rather than pause.
+        # The restored failure count makes the first resumed attempt hit the
+        # reset threshold, but the failure guard keeps the cycle running rather
+        # than pausing. The model then keeps reissuing the identical call, so
+        # the duplicate-call guard stops the unproductive spin on the next turns.
         self.assertEqual(second_result.status, "paused")
-        self.assertEqual(second_result.reason, "emergency_model_turn_limit")
+        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
         self.assertEqual(second_result.tool_calls, 4)
         self.assertTrue(any(
             "REPEATED TOOL FAILURE GUARD" in str(message.get("content") or "")
