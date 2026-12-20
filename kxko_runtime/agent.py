@@ -227,6 +227,32 @@ class ContinuousToolAgent:
         return owner_texts
 
     @staticmethod
+    def _task_requests_single_creative_deliverable(task: str) -> bool:
+        """Detect a request for one written creative deliverable (story/poem/etc.)."""
+        text = " ".join(ContinuousToolAgent._task_owner_texts(task)).casefold()
+        if not text.strip():
+            return False
+        creative = r"(?:short\s+)?(?:story|stories|tale|poem|poetry|novel|essay|screenplay|fairy\s*tale)"
+        code_before = re.compile(
+            r"\b(?:python|javascript|typescript|script|html|css|game|app|website|web\s+site|"
+            r"program|function|class|api|plugin|code|software|bot|mod|luau|lua|project)\b"
+        )
+        verb = re.compile(r"\b(?:write|draft|compose|author|create|make|produce|tell)\b")
+        for match in verb.finditer(text):
+            tail = text[match.end():]
+            words = tail.split()
+            # Allow a short object phrase ("me a german story", "a short story").
+            window = " ".join(words[:7])
+            hit = re.search(r"\b" + creative + r"\b", window)
+            if not hit:
+                continue
+            before_creative = window[:hit.start()]
+            if code_before.search(before_creative):
+                continue
+            return True
+        return False
+
+    @staticmethod
     def _task_requests_single_file_output(task: str) -> bool:
         """Detect an explicit one-file deliverable constraint in owner messages."""
         text = " ".join(ContinuousToolAgent._task_owner_texts(task)).casefold()
@@ -1138,9 +1164,19 @@ class ContinuousToolAgent:
         }
         summary_lines = []
         if previous_summary:
+            # Carry forward the earlier summary body without re-wrapping it in
+            # another "COMPACTED TASK HISTORY" header. Older code nested the
+            # whole previous summary as one bullet, duplicating the header and
+            # description on every compaction.
             earlier = previous_summary.removeprefix("COMPACTED TASK HISTORY:").strip()
-            if earlier:
-                summary_lines.append("- Earlier compacted history: " + earlier[:8000])
+            earlier_lines = earlier.splitlines()
+            if earlier_lines:
+                # Drop the repeated explanatory header paragraph, keep evidence.
+                header_prefix = "Older turns were summarised to preserve context length."
+                if earlier_lines and earlier_lines[0].startswith(header_prefix):
+                    remainder = earlier_lines[0][len(header_prefix):].strip()
+                    earlier_lines = ([remainder] if remainder else []) + earlier_lines[1:]
+                summary_lines.extend(line for line in earlier_lines if line.strip())
         for item in discarded:
             if item.get("role") != "assistant":
                 continue
@@ -1980,6 +2016,7 @@ class ContinuousToolAgent:
             task, workspace_root=workspace_root, repo_root=repo_root,
         )
         explicit_single_file = self._task_requests_single_file_output(task)
+        creative_deliverable = self._task_requests_single_creative_deliverable(task)
         single_file_output = explicit_single_file or named_deliverable is not None
         self._task_requires_concrete_action = (
             self._task_requests_concrete_work(task) or single_file_output
@@ -1993,6 +2030,7 @@ class ContinuousToolAgent:
         self._concrete_progress_nudges = 0
         self._successful_mutation_count = 0
         self._repeat_guard_streak = 0
+        self._owner_reply_stall_turns = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
@@ -2004,6 +2042,7 @@ class ContinuousToolAgent:
             repo_root=repo_root,
             max_mutated_files=1 if explicit_single_file else None,
             implementation_task=self._task_requires_concrete_action,
+            creative_deliverable=creative_deliverable,
             task_text=" ".join(self._task_owner_texts(task)),
         )
         if messages and messages[0].get("role") == "system":
