@@ -9205,6 +9205,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "repeated_identical_invalid_tool_call",
                 "repeated_invalid_tool_call",
                 "emergency_model_turn_limit",
+                "completion_not_verified_no_progress",
             }
         ):
             # A new, unprocessed owner instruction is an explicit request to
@@ -9401,11 +9402,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
                 "| confidence=" + str(diagnosis.get("confidence")),
             )
-        elif pause_reason == "emergency_model_turn_limit":
-            # Replaying a transcript that already consumed every model turn
-            # would hit the same ceiling immediately and spin the scheduler.
-            # Park it for the normal review cooldown; the scheduled retry
-            # branch above then starts a fresh conversation for the same goal.
+        elif pause_reason in {
+            "emergency_model_turn_limit",
+            "completion_not_verified_no_progress",
+        }:
+            # Replaying a transcript that already consumed every model turn or
+            # kept ending without verified progress would hit the same block
+            # immediately and spin the scheduler. Park it for the normal review
+            # cooldown; the scheduled retry branch above then starts a fresh
+            # conversation for the same goal.
             recovery_state = dict(saved) if isinstance(saved, dict) else {}
             already_held = bool(recovery_state.get("owner_review_hold_reported"))
             try:
@@ -9427,8 +9432,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 )
             if not already_held:
                 print(
-                    "KXKO V2: model turn ceiling reached; parked the owner task "
-                    "for a review cooldown before starting a fresh conversation.",
+                    "KXKO V2: task paused for a review cooldown before starting "
+                    "a fresh conversation.",
                     "| task=" + runtime_task_id,
                     "| reason=" + pause_reason,
                 )

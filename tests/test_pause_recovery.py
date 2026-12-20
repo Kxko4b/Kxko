@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import kxko
+from kxko_runtime.agent import ContinuousToolAgent
 from kxko_runtime.journal import TaskJournal
 
 
@@ -92,6 +93,41 @@ class TurnLimitRecoveryTests(unittest.TestCase):
                     time.time(),
                 )
                 self.assertEqual(saved["attempts"], 7)
+
+
+class CompletionStallTests(unittest.TestCase):
+    def test_repeated_unverified_final_answers_pause_without_tool_work(self):
+        calls = {"count": 0}
+
+        def transport(messages, tools, model=None):
+            calls["count"] += 1
+            return {"message": {"role": "assistant", "content": ""}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda name, arguments: {"success": True},
+            verify_completion=lambda messages, content: {
+                "verified": False,
+                "reason": "the active goal is still open",
+            },
+            max_turns=10,
+            repeat_failure_limit=2,
+        )
+        result = agent.run(
+            system_prompt="system",
+            task="Continue the active owner goal",
+            task_id="test-completion-stall",
+        )
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "completion_not_verified_no_progress")
+        self.assertEqual(result.turns, 2)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(calls["count"], 2)
+        self.assertTrue(any(
+            "COMPLETION CHECK STALL" in str(message.get("content") or "")
+            for message in result.messages
+        ))
 
 
 if __name__ == "__main__":

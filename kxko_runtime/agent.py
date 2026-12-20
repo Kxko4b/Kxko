@@ -144,6 +144,7 @@ class ContinuousToolAgent:
         # issuing the same blocked call without doing any new work must not spin
         # forever or flood the activity journal.
         self._repeat_guard_streak = 0
+        self._unverified_final_streak = 0
         self._task_requires_concrete_action = False
         self._no_progress_completion_nudges = 0
         self._concrete_progress_nudges = 0
@@ -2053,6 +2054,7 @@ class ContinuousToolAgent:
         self._concrete_progress_nudges = 0
         self._successful_mutation_count = 0
         self._repeat_guard_streak = 0
+        self._unverified_final_streak = 0
         self._owner_reply_stall_turns = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
@@ -2575,6 +2577,27 @@ class ContinuousToolAgent:
                         isinstance(verification, Mapping) and verification.get("verified") is True
                     )
                     if not verified:
+                        self._unverified_final_streak += 1
+                        if self._unverified_final_streak >= self.repeat_failure_limit:
+                            reason = "completion_not_verified_no_progress"
+                            messages.append({
+                                "role": "system",
+                                "content": (
+                                    "COMPLETION CHECK STALL: the host-side completion check rejected "
+                                    + str(self._unverified_final_streak)
+                                    + " consecutive final answers with no intervening tool work. "
+                                    "Pausing this task instead of spinning. Verification: "
+                                    + self._json_text(verification, self.result_char_limit)
+                                ),
+                            })
+                            self._checkpoint(
+                                task_id=task_id, messages=messages, model=model, turns=turns,
+                                tool_calls=tool_calls_total, status="paused", reason=reason,
+                            )
+                            return AgentResult(
+                                "paused", last_content, model, turns, tool_calls_total,
+                                messages, reason,
+                            )
                         messages.append({
                             "role": "system",
                             "content": "The host-side completion check did not verify the requested outcome. "
@@ -2623,8 +2646,9 @@ class ContinuousToolAgent:
             # blindly replaying a write, launch, delete or other side effect.
             tool_calls_total += len(calls)
             # Real tool work resets the premature-completion counter used by the
-            # owner work-duration gate.
+            # owner work-duration gate and the unverified-final-answer streak.
             self._premature_completion_nudges = 0
+            self._unverified_final_streak = 0
             with self._failure_lock:
                 self._turn_failure_signatures.clear()
             self._checkpoint(
