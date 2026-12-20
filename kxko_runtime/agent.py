@@ -2360,6 +2360,41 @@ class ContinuousToolAgent:
                 )
                 continue
 
+            pending_before_action = self._unreplied_owner_messages(messages)
+            if pending_before_action and not any(
+                call.get("name") == "phone_reply" for call in calls
+            ):
+                self._owner_reply_stall_turns += 1
+                if self._owner_reply_stall_turns >= 2:
+                    reason = "owner_reply_not_delivered"
+                    conversations = sorted({
+                        str(row.get("conversation_id") or "")
+                        for row in pending_before_action
+                        if row.get("conversation_id")
+                    })
+                    message_ids = [row["message_id"] for row in pending_before_action]
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "The owner message(s) " + ", ".join(message_ids[:10])
+                            + " in conversation(s) " + (", ".join(conversations) or "(unknown)")
+                            + " still have no delivered phone_reply. The model did not call phone_reply "
+                              "in two consecutive turns, so the task is paused instead of looping. "
+                              "Resume by reading the owner message and sending a specific phone_reply "
+                              "with the matching conversation_id and message_ids."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="paused", reason=reason,
+                    )
+                    return AgentResult(
+                        "paused", last_content, model, turns,
+                        tool_calls_total, messages, reason,
+                    )
+            else:
+                self._owner_reply_stall_turns = 0
+
             if not calls:
                 pending_owner_messages = self._unreplied_owner_messages(messages)
                 if pending_owner_messages:
