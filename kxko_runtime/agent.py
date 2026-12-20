@@ -1038,24 +1038,36 @@ class ContinuousToolAgent:
         return "\n".join(lines)
 
     def _sync_task_memory_prompt(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keep the durable memory block current in the system prompt.
+        """Keep the durable memory block current in a short tail system message.
 
-        The system message survives context compaction verbatim, so this is the
-        only place a fact can live without being summarised away.
+        The large system prompt stays byte-identical across turns so provider
+        prompt caching is not invalidated every time a new fact is learned.
+        Compaction keeps recent messages, so the tail block is preserved there.
         """
-        if not messages or messages[0].get("role") != "system":
+        if not messages:
             return messages
+        # Migrate legacy transcripts that embedded the block in messages[0].
+        if messages[0].get("role") == "system":
+            content = str(messages[0].get("content") or "")
+            start = content.find(self._TASK_MEMORY_START)
+            end = content.find(self._TASK_MEMORY_END)
+            if start != -1 and end > start:
+                cleaned = (
+                    content[:start].rstrip() + content[end + len(self._TASK_MEMORY_END):]
+                ).strip()
+                messages[0] = {**messages[0], "content": cleaned}
+        # Remove any previous tail memory message before re-appending current.
+        for index in range(len(messages) - 1, -1, -1):
+            item = messages[index]
+            if (
+                isinstance(item, Mapping)
+                and item.get("role") == "system"
+                and str(item.get("content") or "").lstrip().startswith(self._TASK_MEMORY_START)
+            ):
+                del messages[index]
         block = self._task_memory_block()
-        if not block:
-            return messages
-        content = str(messages[0].get("content") or "")
-        start = content.find(self._TASK_MEMORY_START)
-        end = content.find(self._TASK_MEMORY_END)
-        if start != -1 and end > start:
-            content = content[:start] + block + content[end + len(self._TASK_MEMORY_END):]
-        else:
-            content = content.rstrip() + "\n\n" + block
-        messages[0] = {**messages[0], "content": content}
+        if block:
+            messages.append({"role": "system", "content": block})
         return messages
 
     def _record_task_memory(

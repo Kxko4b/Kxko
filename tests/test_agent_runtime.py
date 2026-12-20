@@ -611,11 +611,18 @@ class ContinuousAgentTests(unittest.TestCase):
             execute_tool=lambda name, args: {"success": False, "error": "same error"},
             escalate_problem=lambda problem: {"diagnosis": "known"},
             repeat_failure_limit=2,
+            max_turns=3,
         )
         result = agent.run(system_prompt="s", task="try")
+        # Repeated tool failures are a strategy-change signal, not a pause:
+        # the guard resets the exhausted count and keeps the cycle active.
         self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "repeated_identical_tool_failure")
-        self.assertEqual(result.tool_calls, 2)
+        self.assertEqual(result.reason, "emergency_model_turn_limit")
+        self.assertEqual(result.tool_calls, 3)
+        self.assertTrue(any(
+            "REPEATED TOOL FAILURE GUARD" in str(message.get("content") or "")
+            for message in result.messages
+        ))
 
     def test_approval_request_pauses_session(self):
         agent = ContinuousToolAgent(
@@ -699,7 +706,7 @@ class ContinuousAgentTests(unittest.TestCase):
                 "id": "repeat",
                 "function": {"name": "compile", "arguments": "{\"project\":\"train\"}"},
             }]}}
-        first = ContinuousToolAgent(
+        agent = ContinuousToolAgent(
             transport=fail_transport,
             tools=[tool("compile")],
             execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},
@@ -710,6 +717,7 @@ class ContinuousAgentTests(unittest.TestCase):
         )
         first_result = first.run(system_prompt="s", task="compile")
         self.assertEqual(first_result.status, "paused")
+        self.assertEqual(first_result.reason, "emergency_model_turn_limit")
         saved = checkpoints[-1]
 
         resumed_checkpoints = []
@@ -730,9 +738,15 @@ class ContinuousAgentTests(unittest.TestCase):
             resume_tool_calls=saved["tool_calls"],
             resume_failure_counts=saved["failure_counts"],
         )
+        # The restored failure count makes the second attempt hit the reset
+        # threshold, but the guard must keep the cycle running rather than pause.
         self.assertEqual(second_result.status, "paused")
-        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
-        self.assertEqual(second_result.tool_calls, 2)
+        self.assertEqual(second_result.reason, "emergency_model_turn_limit")
+        self.assertEqual(second_result.tool_calls, 4)
+        self.assertTrue(any(
+            "REPEATED TOOL FAILURE GUARD" in str(message.get("content") or "")
+            for message in second_result.messages
+        ))
 
 
     def test_interrupted_tool_call_is_not_replayed_and_nvidia_diagnoses_it(self):
