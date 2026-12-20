@@ -155,6 +155,9 @@ def _schedule_roblox_visual_qa(endpoint, gateway_url, agent_key, brief):
 # A parked owner task is re-probed for a verified recovery on this cadence. The
 # scheduler must not re-enter its model session on every tick while it waits.
 OWNER_REVIEW_RETRY_SECONDS = 900
+# One notice per parked hold deadline keeps the scheduler from printing the
+# same review-hold message on every one-second idle tick.
+_V2_PARKED_HOLD_NOTICES = set()
 
 DEFAULT_MEMORY_SETTINGS = {
     "max_events": 10000,
@@ -8714,9 +8717,15 @@ def _v2_record_session_diary(task_id, goal_text, result):
 
 def _v2_record_tool_activity(task_id, messages, already_logged=None):
     """Record completed tool operations and their real host results, not model thoughts."""
-    logged = set(str(item) for item in (already_logged or []) if item)
+    # Keep insertion order so the most recently logged call IDs survive the
+    # bounded history cap. Re-sorting alphabetically before slicing could drop
+    # recent IDs and re-log old tool results on every checkpoint.
+    ordered_logged = list(dict.fromkeys(
+        str(item) for item in (already_logged or []) if item
+    ))
+    logged = set(ordered_logged)
     if not isinstance(messages, list):
-        return sorted(logged)
+        return ordered_logged[-500:]
     results_by_id = {
         str(message.get("tool_call_id")): message
         for message in messages
@@ -9013,8 +9022,10 @@ def _v2_record_tool_activity(task_id, messages, already_logged=None):
                 body,
                 "tool-call:" + call_id,
             )
-            logged.add(call_id)
-    return sorted(logged)[-500:]
+            if call_id not in logged:
+                logged.add(call_id)
+                ordered_logged.append(call_id)
+    return ordered_logged[-500:]
 
 
 
@@ -9193,6 +9204,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "repeated_identical_tool_failure",
                 "repeated_identical_invalid_tool_call",
                 "repeated_invalid_tool_call",
+                "emergency_model_turn_limit",
             }
         ):
             # A new, unprocessed owner instruction is an explicit request to
@@ -9389,6 +9401,38 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| task=" + runtime_task_id,
                 "| confidence=" + str(diagnosis.get("confidence")),
             )
+        elif pause_reason == "emergency_model_turn_limit":
+            # Replaying a transcript that already consumed every model turn
+            # would hit the same ceiling immediately and spin the scheduler.
+            # Park it for the normal review cooldown; the scheduled retry
+            # branch above then starts a fresh conversation for the same goal.
+            recovery_state = dict(saved) if isinstance(saved, dict) else {}
+            already_held = bool(recovery_state.get("owner_review_hold_reported"))
+            try:
+                existing_retry_after = float(
+                    recovery_state.get("owner_review_retry_after") or 0
+                )
+            except (TypeError, ValueError):
+                existing_retry_after = 0.0
+            if not already_held or existing_retry_after <= time.time():
+                recovery_state["owner_review_hold_reported"] = True
+                recovery_state["owner_review_retry_after"] = (
+                    time.time() + OWNER_REVIEW_RETRY_SECONDS
+                )
+                runtime_journal.checkpoint(
+                    runtime_task_id,
+                    current_step=int(runtime_task.get("current_step", 0)),
+                    attempts=int(runtime_task.get("attempts", 0)),
+                    state=recovery_state,
+                )
+            if not already_held:
+                print(
+                    "KXKO V2: model turn ceiling reached; parked the owner task "
+                    "for a review cooldown before starting a fresh conversation.",
+                    "| task=" + runtime_task_id,
+                    "| reason=" + pause_reason,
+                )
+            return True
         else:
             runtime_journal.set_status(runtime_task_id, "active")
             runtime_task = runtime_journal.get(runtime_task_id)
@@ -12239,16 +12283,22 @@ def autonomous_cycle(run_deadline=None):
         # recovery/review hold. Do not silently replace it with self-directed work.
         # The same owner goal is retried by run_kxko_v2_session() after its cooldown,
         # or immediately when the owner sends a new instruction.
-        print(
-            "KXKO V2: owner task is parked for review; self-directed work suppressed "
-            "to preserve owner-task priority.",
-            "| task=" + str(runtime_task_id),
-            "| reason=" + (parked_reason or "unspecified"),
+        hold_notice_key = (
+            str(runtime_task_id),
+            str(runtime_checkpoint.get("owner_review_retry_after") or ""),
         )
-        print(
-            "KXKO V2: owner-review hold; skipped model session and left the task paused.",
-            "| task=" + str(runtime_task_id),
-        )
+        if hold_notice_key not in _V2_PARKED_HOLD_NOTICES:
+            _V2_PARKED_HOLD_NOTICES.add(hold_notice_key)
+            print(
+                "KXKO V2: owner task is parked for review; self-directed work suppressed "
+                "to preserve owner-task priority.",
+                "| task=" + str(runtime_task_id),
+                "| reason=" + (parked_reason or "unspecified"),
+            )
+            print(
+                "KXKO V2: owner-review hold; skipped model session and left the task paused.",
+                "| task=" + str(runtime_task_id),
+            )
         return True
 
     print("Kxko is deciding...")
