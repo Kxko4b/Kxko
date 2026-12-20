@@ -706,7 +706,7 @@ class ContinuousAgentTests(unittest.TestCase):
                 "id": "repeat",
                 "function": {"name": "compile", "arguments": "{\"project\":\"train\"}"},
             }]}}
-        agent = ContinuousToolAgent(
+        first = ContinuousToolAgent(
             transport=fail_transport,
             tools=[tool("compile")],
             execute_tool=lambda name, args: {"success": False, "error": "same compiler error"},

@@ -1067,7 +1067,18 @@ class ContinuousToolAgent:
                 del messages[index]
         block = self._task_memory_block()
         if block:
-            messages.append({"role": "system", "content": block})
+            # Restore a previous memory block without disturbing the transcript:
+            # the first system prompt stays byte-identical for prompt caching, and
+            # the memory message sits right after the original user instruction so
+            # any trailing tool result remains the last message for the provider.
+            insert_at = 2 if len(messages) >= 2 else len(messages)
+            if (
+                len(messages) >= 3
+                and messages[1].get("role") == "system"
+                and str(messages[1].get("content") or "").startswith("COMPACTED TASK HISTORY:")
+            ):
+                insert_at = 3 if messages[2].get("role") == "user" else len(messages)
+            messages.insert(insert_at, {"role": "system", "content": block})
         return messages
 
     def _record_task_memory(
