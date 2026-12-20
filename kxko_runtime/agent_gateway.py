@@ -233,39 +233,182 @@ class SupabaseToolTransport:
         tools: list[dict[str, Any]],
         reason: str,
     ) -> str:
-        """Fit a loss-aware transcript and complete tool catalogue into AI Assist's limit."""
-        kept = [dict(item) for item in messages if isinstance(item, dict)]
-        reason_text = str(reason)[:1200]
+        """Fit a loss-aware transcript and complete tool catalogue into AI Assist's limit.
 
-        def compact_schema(value: Any, depth: int = 0) -> Any:
-            if depth > 8:
+        Hosted fallback must reach the free provider sweep even when the native
+        system prompt and tool catalogue are large. Keep every tool name (the
+        fallback model needs exact registered names) while reducing schemas to
+        their structural essentials, and retain the owner task plus the newest
+        meaningful observations.
+        """
+        reason_text = str(reason)[:1200]
+        max_chars = 32_000
+
+        def minimal_schema(value: Any, depth: int = 0) -> Any:
+            if depth > 6:
                 return {}
             if isinstance(value, dict):
-                result = {}
-                for key, child in value.items():
-                    if key == "description" and isinstance(child, str):
-                        result[key] = child[:180]
-                    elif key in {"examples", "default", "title"}:
-                        continue
-                    else:
-                        result[key] = compact_schema(child, depth + 1)
+                result: dict[str, Any] = {}
+                for key in ("type", "required", "enum"):
+                    if key in value:
+                        child = value[key]
+                        if key == "enum" and isinstance(child, list):
+                            result[key] = child[:12]
+                        else:
+                            result[key] = child
+                child = value.get("properties")
+                if isinstance(child, dict):
+                    result["properties"] = {
+                        str(name): minimal_schema(schema, depth + 1)
+                        for name, schema in list(child.items())[:80]
+                    }
+                for key in ("items", "additionalProperties"):
+                    child = value.get(key)
+                    if isinstance(child, dict):
+                        result[key] = minimal_schema(child, depth + 1)
+                for key in ("anyOf", "oneOf", "allOf"):
+                    child = value.get(key)
+                    if isinstance(child, list):
+                        result[key] = [minimal_schema(item, depth + 1) for item in child[:6]]
                 return result
             if isinstance(value, list):
-                return [compact_schema(item, depth + 1) for item in value[:40]]
+                return [minimal_schema(item, depth + 1) for item in value[:12]]
             return value
 
-        compact_tools = []
-        for tool in tools:
-            if not isinstance(tool, dict):
+        def tool_catalogue(description_limit: int) -> list[dict[str, Any]]:
+            catalogue = []
+            for tool in tools:
+                if not isinstance(tool, dict):
+                    continue
+                function = tool.get("function")
+                if not isinstance(function, dict):
+                    continue
+                catalogue.append({
+                    "type": "function",
+                    "function": {
+                        "name": str(function.get("name") or ""),
+                        "description": str(function.get("description") or "")[:description_limit],
+                        "parameters": minimal_schema(function.get("parameters") or {}),
+                    },
+                })
+            return catalogue
+
+        compact_tools = tool_catalogue(220)
+
+        # Remove repeated empty/noise turns before selecting recent context so
+        # the size budget is spent on actual observations and owner messages.
+        def useful(item: dict[str, Any]) -> bool:
+            role = item.get("role")
+            content = item.get("content")
+            if role == "assistant" and not item.get("tool_calls") and not (
+                isinstance(content, str) and content.strip()
+            ):
+                return False
+            if role == "system" and isinstance(content, str) and content.startswith(
+                "The host-side completion check did not verify"
+            ):
+                return False
+            return True
+
+        raw = [dict(item) for item in messages if isinstance(item, dict)]
+        cleaned: list[dict[str, Any]] = []
+        seen_system: set[str] = set()
+        for item in reversed([entry for entry in raw if useful(entry)]):
+            if item.get("role") == "system" and isinstance(item.get("content"), str):
+                key = item["content"]
+                if key in seen_system:
+                    continue
+                seen_system.add(key)
+            cleaned.append(item)
+        cleaned.reverse()
+        if not cleaned:
+            cleaned = raw[-1:]
+
+        # Preserve the leading system/task/memory messages and the newest tail.
+        protected_indexes: list[int] = list(range(min(2, len(cleaned))))
+        for index, item in enumerate(cleaned):
+            content = item.get("content")
+            if (
+                item.get("role") == "system"
+                and isinstance(content, str)
+                and (
+                    content.startswith("<!-- KXKO TASK MEMORY START -->")
+                    or content.startswith("TASK MEMORY")
+                    or content.startswith("COMPACTED TASK HISTORY:")
+                )
+            ):
+                protected_indexes.append(index)
+        protected_indexes = sorted(set(protected_indexes))
+        tail_indexes = [
+            index for index in range(max(0, len(cleaned) - 10), len(cleaned))
+            if index not in protected_indexes
+        ]
+        # Preserve the newest earlier successful observations (with their
+        # assistant tool-call envelope) so fallback models do not repeat work
+        # whose result scrolled out of the newest-message tail.
+        earlier_indexes: list[int] = []
+        successful_seen = 0
+        tail_set = set(tail_indexes)
+        for index in range(len(cleaned) - 1, -1, -1):
+            if index in protected_indexes or index in tail_set:
                 continue
-            item = dict(tool)
-            function = item.get("function")
-            if isinstance(function, dict):
-                function = dict(function)
-                function["description"] = str(function.get("description") or "")[:320]
-                function["parameters"] = compact_schema(function.get("parameters") or {})
-                item["function"] = function
-            compact_tools.append(item)
+            item = cleaned[index]
+            if item.get("role") != "tool":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str):
+                continue
+            if not (
+                '"success": true' in content.casefold()
+                or item.get("name") == "list_blender_projects"
+            ):
+                continue
+            pair = [index]
+            if index > 0 and cleaned[index - 1].get("role") == "assistant":
+                pair.insert(0, index - 1)
+            earlier_indexes = pair + earlier_indexes
+            successful_seen += 1
+            if successful_seen >= 2:
+                break
+        selected_indexes: list[int] = []
+        for index in [*protected_indexes, *earlier_indexes, *tail_indexes]:
+            if index not in selected_indexes:
+                selected_indexes.append(index)
+        selected_indexes.sort()
+        kept = [dict(cleaned[index]) for index in selected_indexes]
+
+        def truncate(text: str, limit: int) -> str:
+            if len(text) <= limit:
+                return text
+            if limit <= 120:
+                return text[:limit]
+            tail = min(500, max(60, limit // 4))
+            return (
+                text[: max(1, limit - tail - 45)]
+                + "\n[Omitted middle for multi-provider fallback]\n"
+                + text[-tail:]
+            )
+
+        # Cap each class of message while keeping protected instructions and
+        # task memory (the fallback model needs the owner goal above all else).
+        for index, item in enumerate(kept):
+            content = item.get("content")
+            role = item.get("role")
+            if not isinstance(content, str):
+                continue
+            if index in protected_indexes:
+                if role == "system":
+                    limit = 6500 if index == 0 else (4000 if content.startswith("COMPACTED") else 1200)
+                else:
+                    limit = 5000
+            elif role == "user":
+                limit = 2500
+            elif role == "system":
+                limit = 900
+            else:
+                limit = 1600
+            if len(content) > limit:
+                kept[index] = {**item, "content": truncate(content, limit)}
 
         def render() -> str:
             payload = {
@@ -275,47 +418,55 @@ class SupabaseToolTransport:
             }
             return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
 
-        # Reuse the same owner-task-preserving compaction path used for
-        # context-window recovery; never delete the original owner instruction.
-        if len(render()) > 30000:
-            kept = SupabaseToolTransport._compact_messages_for_context(kept, 22000)
-        if len(render()) > 34_000:
-            # Very large single observations are reduced without touching the
-            # current final user instruction or tool definitions.
-            for index, item in enumerate(kept):
-                content = item.get("content")
-                if isinstance(content, str) and len(content) > 9000:
-                    kept[index] = {
-                        **item,
-                        "content": content[:5000]
-                        + "\n[Earlier content omitted for multi-provider fallback]\n"
-                        + content[-2500:],
-                    }
-                    if len(render()) <= 34_000:
-                        break
-        if len(render()) > 39_000:
-            # Protect the original system rules and owner task. When an earlier
-            # compaction summary exists, protect that summary and its following
-            # original user task too; only historical messages may be shortened.
-            protected = {0}
-            if len(kept) > 1:
-                protected.add(1)
-            if (
-                len(kept) > 2
-                and kept[1].get("role") == "system"
-                and str(kept[1].get("content", "")).startswith("COMPACTED TASK HISTORY:")
-                and kept[2].get("role") == "user"
-            ):
-                protected.add(2)
-            for index in range(1, max(1, len(kept) - 5)):
-                if index in protected or len(render()) <= 39_000:
+        # Progressively reduce non-essential payload until it fits. First
+        # shorten the tool catalogue; then trim historical messages; finally
+        # keep only the protected head and the newest messages.
+        if len(render()) > max_chars:
+            compact_tools = tool_catalogue(120)
+        if len(render()) > max_chars:
+            for index in range(len(kept) - 1, -1, -1):
+                if len(render()) <= max_chars:
+                    break
+                if index in protected_indexes:
                     continue
                 content = kept[index].get("content")
-                if isinstance(content, str) and len(content) > 1200:
+                if isinstance(content, str) and len(content) > 500:
                     kept[index] = {
                         **kept[index],
-                        "content": content[:700] + "\\n[Historical content compacted]",
+                        "content": truncate(content, 500),
                     }
+        if len(render()) > max_chars:
+            compact_tools = tool_catalogue(70)
+        if len(render()) > max_chars:
+            # Drop the oldest non-protected entries, preserving complete
+            # assistant tool-call/result pairs via a final compatibility pass.
+            while len(render()) > max_chars and len(kept) > len(protected_indexes) + 2:
+                for index in range(len(protected_indexes), len(kept) - 2):
+                    if index not in protected_indexes:
+                        kept.pop(index)
+                        break
+                else:
+                    break
+            kept = SupabaseToolTransport._ollama_compatible_messages(kept)
+        if len(render()) > max_chars:
+            for index, item in enumerate(kept):
+                content = item.get("content")
+                if index in protected_indexes and isinstance(content, str) and len(content) > 2500:
+                    kept[index] = {**item, "content": truncate(content, 2500)}
+                    if len(render()) <= max_chars:
+                        break
+        if len(render()) > max_chars:
+            compact_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool["function"]["name"],
+                        "description": tool["function"]["description"][:60],
+                        "parameters": minimal_schema(tool["function"]["parameters"]),
+                    },
+                }
+                for tool in compact_tools
+            ]
         if len(render()) > 39_000:
             raise RuntimeError(
                 "Multi-provider fallback context is too large even after compacting tool schemas and history."
@@ -457,36 +608,270 @@ class SupabaseToolTransport:
             raise RuntimeError(
                 "Local-only task selected, but no approved local file/desktop tools are registered."
             )
-        # Local fallback must not inherit the entire hosted transcript. Preserve
-        # the original system/task instruction and the newest observations while
-        # dropping old tool chatter that cannot fit a small local context window.
-        local_messages = self._ollama_compatible_messages(
-            self._compact_messages_for_context(messages, 9000)
+        # Local fallback must not inherit the entire hosted transcript, but the
+        # tiny local model still needs the original system rules, the owner's
+        # task/goal, durable task memory and the newest real tool evidence.
+        # Repeated empty assistant turns and completion-check noise previously
+        # crowded out every useful observation.
+        prepared = self._ollama_compatible_messages(
+            [dict(item) for item in messages if isinstance(item, dict)]
         )
-        # Keep the original owner request even when the tail contains many tool
-        # exchanges; then retain the newest observations needed for continuation.
-        if len(local_messages) > 8:
-            first_system = local_messages[:1]
-            first_owner = next(
-                (item for item in local_messages[1:] if item.get("role") == "user"),
-                None,
+        filtered: list[dict[str, Any]] = []
+        for item in prepared:
+            role = item.get("role")
+            content = item.get("content")
+            if role == "assistant" and not item.get("tool_calls") and not (
+                isinstance(content, str) and content.strip()
+            ):
+                continue
+            if role == "system" and isinstance(content, str) and content.startswith(
+                "The host-side completion check did not verify"
+            ):
+                continue
+            filtered.append(item)
+        # Keep only the newest copy of identical system reminders.
+        deduped: list[dict[str, Any]] = []
+        seen_system: set[str] = set()
+        for item in reversed(filtered):
+            if item.get("role") == "system" and isinstance(item.get("content"), str):
+                if item["content"] in seen_system:
+                    continue
+                seen_system.add(item["content"])
+            deduped.append(item)
+        deduped.reverse()
+        filtered = deduped
+
+        first_system = next(
+            (item for item in filtered if item.get("role") == "system"), None
+        )
+        first_owner = next(
+            (item for item in filtered if item.get("role") == "user"), None
+        )
+        task_memory = [
+            item for item in filtered
+            if item.get("role") == "system"
+            and isinstance(item.get("content"), str)
+            and (
+                item["content"].startswith("<!-- KXKO TASK MEMORY START -->")
+                or item["content"].startswith("TASK MEMORY")
             )
-            tail = local_messages[-6:]
-            local_messages = first_system + ([first_owner] if first_owner else []) + tail
-            local_messages = self._ollama_compatible_messages(local_messages)
-        total_chars = 0
-        compacted_messages = []
+        ][-2:]
+        protected_ids = {
+            id(item) for item in [first_system, first_owner, *task_memory]
+            if item is not None
+        }
+        remaining_messages = [
+            item for item in filtered if id(item) not in protected_ids
+        ]
+        tail = remaining_messages[-8:]
+        tail_ids = {id(item) for item in tail}
+        # Include the two most recent successful earlier observations with
+        # their assistant tool-call envelopes so the local model knows what
+        # already worked (for example discovered .blend project paths).
+        earlier_pair_indexes: list[int] = []
+        successful_seen = 0
+        for index in range(len(remaining_messages) - 1, -1, -1):
+            item = remaining_messages[index]
+            if id(item) in tail_ids or item.get("role") != "tool":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str):
+                continue
+            looks_successful = (
+                '"success": true' in content.casefold()
+                or item.get("name") == "list_blender_projects"
+            )
+            if not looks_successful:
+                continue
+            pair = [index]
+            if index > 0 and remaining_messages[index - 1].get("role") == "assistant":
+                pair.insert(0, index - 1)
+            earlier_pair_indexes = pair + earlier_pair_indexes
+            successful_seen += 1
+            if successful_seen >= 2:
+                break
+        earlier_selected = [remaining_messages[index] for index in earlier_pair_indexes]
+        local_messages = [
+            item for item in [first_system, first_owner, *task_memory, *earlier_selected, *tail]
+            if item is not None
+        ]
+
+        def clip_middle(text: str, limit: int) -> str:
+            if len(text) <= limit:
+                return text
+            if limit <= 100:
+                return text[:limit]
+            tail_len = min(220, max(40, limit // 4))
+            return (
+                text[: max(1, limit - tail_len - 38)]
+                + "\n[Earlier local context truncated]\n"
+                + text[-tail_len:]
+            )
+
+        def compact_local_task(content: Any, limit: int = 3000) -> str | None:
+            """Keep the authoritative owner goal and relevant task state for the small model."""
+            if not isinstance(content, str):
+                return None
+            try:
+                payload = json.loads(content)
+            except (TypeError, ValueError):
+                return clip_middle(content, limit)
+            if not isinstance(payload, dict):
+                return clip_middle(content, limit)
+            essential: dict[str, Any] = {}
+            for key in ("owner_instruction", "owner_messages", "current_goal"):
+                if key in payload:
+                    value = payload[key]
+                    if key == "owner_messages" and isinstance(value, list):
+                        essential[key] = value[-3:]
+                    else:
+                        essential[key] = value
+            context = payload.get("current_context")
+            if isinstance(context, dict):
+                keep_context: dict[str, Any] = {}
+                # Do not carry stale unrelated recent_actions into a tiny local
+                # context: they can name paths from an older project and derail
+                # the current Blender task.
+                for key in (
+                    "active_and_previous_goals", "preferred_blender_file",
+                    "previous_blender_inspection", "active_project_focus",
+                    "workspace",
+                ):
+                    if key in context:
+                        keep_context[key] = context[key]
+                if keep_context:
+                    essential["current_context"] = keep_context
+            if not essential:
+                return clip_middle(content, limit)
+            rendered = json.dumps(essential, ensure_ascii=False, default=str)
+            while len(rendered) > limit:
+                # Shrink the longest leaf while keeping goal text.
+                candidates: list[tuple[int, str, str | None]] = []
+                for key, value in list(essential.items()):
+                    if isinstance(value, str):
+                        candidates.append((len(value), key, None))
+                    elif isinstance(value, dict):
+                        for subkey, subvalue in value.items():
+                            text = json.dumps(subvalue, ensure_ascii=False, default=str)
+                            candidates.append((len(text), key, subkey))
+                    elif isinstance(value, list):
+                        text = json.dumps(value, ensure_ascii=False, default=str)
+                        candidates.append((len(text), key, None))
+                if not candidates:
+                    break
+                _, key, subkey = max(candidates, key=lambda entry: entry[0])
+                if subkey is None:
+                    value = essential[key]
+                    if isinstance(value, list):
+                        essential[key] = value[-1:] if len(value) > 1 else []
+                    else:
+                        essential[key] = clip_middle(str(value), max(200, len(str(value)) // 2))
+                else:
+                    context_map = essential.get(key)
+                    if isinstance(context_map, dict) and subkey in context_map:
+                        original = json.dumps(context_map[subkey], ensure_ascii=False, default=str)
+                        context_map[subkey] = clip_middle(original, max(240, len(original) // 2))
+                new_rendered = json.dumps(essential, ensure_ascii=False, default=str)
+                if new_rendered == rendered:
+                    break
+                rendered = new_rendered
+            return rendered[:limit]
+
+        def trim_local_arguments(value: Any, limit: int = 700) -> Any:
+            if isinstance(value, str):
+                return value if len(value) <= limit else value[:limit] + "\n[Argument truncated]"
+            if isinstance(value, list):
+                return [trim_local_arguments(item, limit) for item in value[:12]]
+            if isinstance(value, dict):
+                return {
+                    key: trim_local_arguments(child, limit)
+                    for key, child in list(value.items())[:30]
+                }
+            return value
+
+        budget = 12_000
+        compacted_messages: list[dict[str, Any]] = []
+        used = 0
         for index, item in enumerate(local_messages):
+            is_first_owner = first_owner is not None and item is first_owner
+            item = dict(item)
             content = item.get("content")
             if isinstance(content, str):
-                limit = 1800 if index == 0 else 1100
-                content = content[:limit]
-                remaining = max(0, 9000 - total_chars)
-                content = content[:remaining]
-                total_chars += len(content)
-                item = {**item, "content": content}
+                if index == 0 and item.get("role") == "system":
+                    head, tail_text = 1500, 400
+                    if len(content) <= head + tail_text:
+                        clipped = content
+                    else:
+                        clipped = content[:head] + "\n[Local fallback omitted middle of system rules]\n" + content[-tail_text:]
+                elif is_first_owner and item.get("role") == "user":
+                    clipped = compact_local_task(content, 3000) or ""
+                elif item.get("role") == "system" and (
+                    content.startswith("<!-- KXKO TASK MEMORY START -->")
+                    or content.startswith("TASK MEMORY")
+                ):
+                    clipped = clip_middle(content, 1200)
+                elif item.get("role") == "system":
+                    clipped = clip_middle(content, 900)
+                elif item.get("role") == "tool":
+                    clipped = clip_middle(content, 1200)
+                else:
+                    clipped = clip_middle(content, 700)
+                item["content"] = clipped
+                used += len(clipped)
+            if isinstance(item.get("tool_calls"), list):
+                calls = []
+                for call in item["tool_calls"]:
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get("function")
+                    if isinstance(function, dict):
+                        function = dict(function)
+                        function["arguments"] = trim_local_arguments(function.get("arguments", {}))
+                        call = {**call, "function": function}
+                    calls.append(call)
+                item["tool_calls"] = calls
+                used += len(json.dumps(calls, ensure_ascii=False, default=str))
             compacted_messages.append(item)
-        local_messages = compacted_messages
+
+        # If the selected context still exceeds the local budget, shorten tool
+        # observations first (oldest to newest), then drop the oldest non-core
+        # exchange while keeping the system task, owner goal and newest result.
+        protected_count = 1 + (1 if first_owner is not None else 0) + len(task_memory)
+        for index in range(protected_count, len(compacted_messages)):
+            if used <= budget:
+                break
+            item = compacted_messages[index]
+            content = item.get("content")
+            if isinstance(content, str) and len(content) > 500:
+                trimmed = clip_middle(content, 500)
+                used -= len(content) - len(trimmed)
+                item["content"] = trimmed
+        while used > budget and len(compacted_messages) > protected_count + 2:
+            drop_index = protected_count
+            removed = compacted_messages.pop(drop_index)
+            content = removed.get("content")
+            if isinstance(content, str):
+                used -= len(content)
+            used -= len(json.dumps(removed.get("tool_calls") or [], ensure_ascii=False, default=str))
+        while used > budget:
+            changed = False
+            for index in range(protected_count, len(compacted_messages)):
+                item = compacted_messages[index]
+                content = item.get("content")
+                if isinstance(content, str) and len(content) > 220:
+                    trimmed = clip_middle(content, max(200, len(content) // 2))
+                    used -= len(content) - len(trimmed)
+                    item["content"] = trimmed
+                    changed = True
+                    if used <= budget:
+                        break
+            if not changed:
+                break
+        local_messages = self._ollama_compatible_messages(compacted_messages)
+        print(
+            "KXKO LOCAL FALLBACK CONTEXT | messages=" + str(len(local_messages))
+            + " | chars=" + str(sum(len(json.dumps(item, ensure_ascii=False, default=str)) for item in local_messages))
+        )
 
         def compact_local_schema(value: Any, depth: int = 0) -> Any:
             if depth > 7:
@@ -516,7 +901,7 @@ class SupabaseToolTransport:
             "think": False,
             "options": {
                 "temperature": 0.1,
-                "num_ctx": 4096,
+                "num_ctx": 8192,
                 "num_predict": 700,
             },
         }
