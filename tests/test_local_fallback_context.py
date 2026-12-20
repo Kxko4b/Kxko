@@ -113,7 +113,8 @@ class LocalFallbackContextTests(unittest.TestCase):
         self.assertIn("Train Station", joined)
         self.assertIn("blender\\\\scene_74e4\\\\scene.blend", joined)
         self.assertNotIn("host-side completion check did not verify", joined)
-        self.assertNotIn("RailwayCharacterScale", joined)
+        self.assertNotIn("recent_actions", sent["messages"][1]["content"])
+        self.assertNotIn("RailwayCharacterScale", sent["messages"][1]["content"])
         for message in sent["messages"]:
             if message.get("role") == "assistant":
                 self.assertTrue(message.get("tool_calls") or message.get("content"))

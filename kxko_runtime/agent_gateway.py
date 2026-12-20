@@ -244,7 +244,7 @@ class SupabaseToolTransport:
         reason_text = str(reason)[:1200]
         max_chars = 32_000
 
-        def minimal_schema(value: Any, depth: int = 0) -> Any:
+        def minimal_schema(value: Any, depth: int = 0, property_limit: int = 24) -> Any:
             if depth > 6:
                 return {}
             if isinstance(value, dict):
@@ -257,25 +257,27 @@ class SupabaseToolTransport:
                         else:
                             result[key] = child
                 child = value.get("properties")
-                if isinstance(child, dict):
+                if isinstance(child, dict) and property_limit > 0:
                     result["properties"] = {
-                        str(name): minimal_schema(schema, depth + 1)
-                        for name, schema in list(child.items())[:80]
+                        str(name): minimal_schema(schema, depth + 1, property_limit)
+                        for name, schema in list(child.items())[:property_limit]
                     }
+                if depth == 0 and isinstance(child, dict) and len(child) > property_limit:
+                    result["omitted_property_count"] = max(0, len(child) - property_limit)
                 for key in ("items", "additionalProperties"):
                     child = value.get(key)
                     if isinstance(child, dict):
-                        result[key] = minimal_schema(child, depth + 1)
+                        result[key] = minimal_schema(child, depth + 1, property_limit)
                 for key in ("anyOf", "oneOf", "allOf"):
                     child = value.get(key)
                     if isinstance(child, list):
-                        result[key] = [minimal_schema(item, depth + 1) for item in child[:6]]
+                        result[key] = [minimal_schema(item, depth + 1, property_limit) for item in child[:6]]
                 return result
             if isinstance(value, list):
-                return [minimal_schema(item, depth + 1) for item in value[:12]]
+                return [minimal_schema(item, depth + 1, property_limit) for item in value[:12]]
             return value
 
-        def tool_catalogue(description_limit: int) -> list[dict[str, Any]]:
+        def tool_catalogue(description_limit: int, property_limit: int = 24) -> list[dict[str, Any]]:
             catalogue = []
             for tool in tools:
                 if not isinstance(tool, dict):
@@ -288,12 +290,14 @@ class SupabaseToolTransport:
                     "function": {
                         "name": str(function.get("name") or ""),
                         "description": str(function.get("description") or "")[:description_limit],
-                        "parameters": minimal_schema(function.get("parameters") or {}),
+                        "parameters": minimal_schema(
+                            function.get("parameters") or {}, 0, property_limit
+                        ),
                     },
                 })
             return catalogue
 
-        compact_tools = tool_catalogue(220)
+        compact_tools = tool_catalogue(220, 24)
 
         # Remove repeated empty/noise turns before selecting recent context so
         # the size budget is spent on actual observations and owner messages.
@@ -426,7 +430,9 @@ class SupabaseToolTransport:
         # shorten the tool catalogue; then trim historical messages; finally
         # keep only the protected head and the newest messages.
         if len(render()) > max_chars:
-            compact_tools = tool_catalogue(120)
+            compact_tools = tool_catalogue(120, 14)
+        if len(render()) > max_chars:
+            compact_tools = tool_catalogue(90, 8)
         if len(render()) > max_chars:
             for index in range(len(kept) - 1, -1, -1):
                 if len(render()) <= max_chars:
@@ -440,7 +446,7 @@ class SupabaseToolTransport:
                         "content": truncate(content, 500),
                     }
         if len(render()) > max_chars:
-            compact_tools = tool_catalogue(70)
+            compact_tools = tool_catalogue(70, 4)
         if len(render()) > max_chars:
             # Drop the oldest non-essential entries, preserving the protected
             # head, earlier successful observations and newest messages.
@@ -468,17 +474,37 @@ class SupabaseToolTransport:
                     if len(render()) <= max_chars:
                         break
         if len(render()) > max_chars:
+            compact_tools = tool_catalogue(50, 2)
+        if len(render()) > max_chars:
+            compact_tools = tool_catalogue(35, 0)
+        if len(render()) > max_chars:
+            # Last-resort structural catalogue: exact names and required keys
+            # still let the fallback model issue valid next actions.
             compact_tools = [
                 {
                     "type": "function",
                     "function": {
                         "name": tool["function"]["name"],
-                        "description": tool["function"]["description"][:60],
-                        "parameters": minimal_schema(tool["function"]["parameters"]),
+                        "description": tool["function"]["description"][:35],
+                        "parameters": {
+                            "type": "object",
+                            "required": tool["function"]["parameters"].get("required", []),
+                        },
                     },
                 }
                 for tool in compact_tools
             ]
+        if len(render()) > max_chars:
+            for index in sorted(essential_positions, reverse=True):
+                if index >= len(kept):
+                    continue
+                item = kept[index]
+                content = item.get("content")
+                limit = 3000 if index == 0 else (2600 if item.get("role") == "user" else 900)
+                if isinstance(content, str) and len(content) > limit:
+                    kept[index] = {**item, "content": truncate(content, limit)}
+                    if len(render()) <= max_chars:
+                        break
         if len(render()) > 39_000:
             raise RuntimeError(
                 "Multi-provider fallback context is too large even after compacting tool schemas and history."
