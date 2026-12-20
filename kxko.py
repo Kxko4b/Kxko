@@ -9636,8 +9636,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "organise a train. The project is saved and re-rendered so you can visually verify it."
         ),
         "inspect_blender_file": (
-            "Inspect and render an existing Blender file before changing it. Use the object "
-            "inventory and preview to plan careful improvements to the exact file."
+            "Inspect and render an existing workspace .blend file before changing it. "
+            "The path MUST be an exact workspace-relative .blend file discovered with "
+            "list_blender_projects (for example blender\\scene_xxx\\scene.blend). "
+            "Never pass Roblox paths, Roblox object names, directories, or non-.blend files. "
+            "If you do not know the exact .blend path, call list_blender_projects first. "
+            "Use the object inventory and preview to plan careful improvements to that file."
         ),
         "add_blender_objects_to_file": (
             "Add a batch of objects to the exact existing Blender file, with a recovery backup. "

@@ -376,6 +376,10 @@ class SupabaseToolTransport:
                 selected_indexes.append(index)
         selected_indexes.sort()
         kept = [dict(cleaned[index]) for index in selected_indexes]
+        essential_positions = {
+            position for position, source_index in enumerate(selected_indexes)
+            if source_index in set(protected_indexes) or source_index in set(earlier_indexes)
+        }
 
         def truncate(text: str, limit: int) -> str:
             if len(text) <= limit:
@@ -438,15 +442,23 @@ class SupabaseToolTransport:
         if len(render()) > max_chars:
             compact_tools = tool_catalogue(70)
         if len(render()) > max_chars:
-            # Drop the oldest non-protected entries, preserving complete
-            # assistant tool-call/result pairs via a final compatibility pass.
-            while len(render()) > max_chars and len(kept) > len(protected_indexes) + 2:
-                for index in range(len(protected_indexes), len(kept) - 2):
-                    if index not in protected_indexes:
-                        kept.pop(index)
-                        break
-                else:
+            # Drop the oldest non-essential entries, preserving the protected
+            # head, earlier successful observations and newest messages.
+            while len(render()) > max_chars and len(kept) > len(essential_positions) + 1:
+                drop_position = next(
+                    (
+                        position for position in range(len(kept) - 2)
+                        if position not in essential_positions
+                    ),
+                    None,
+                )
+                if drop_position is None:
                     break
+                kept.pop(drop_position)
+                essential_positions = {
+                    position if position < drop_position else position - 1
+                    for position in essential_positions if position != drop_position
+                }
             kept = SupabaseToolTransport._ollama_compatible_messages(kept)
         if len(render()) > max_chars:
             for index, item in enumerate(kept):

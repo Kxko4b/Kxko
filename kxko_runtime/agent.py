@@ -547,6 +547,32 @@ class ContinuousToolAgent:
                             "error_type": "search_query_required",
                             "error": "search_files requires a non-empty query."}
 
+        if tool_name in {"inspect_blender_file", "blender_edit", "add_blender_objects_to_file"}:
+            path = payload.get("path")
+            if not isinstance(path, str) or not path.strip():
+                return {
+                    "success": False,
+                    "status": "invalid_arguments",
+                    "error_type": "blend_path_required",
+                    "error": (
+                        tool_name + " requires path to an existing workspace-relative .blend "
+                        "file. Call list_blender_projects first and pass the exact discovered "
+                        ".blend path; Roblox paths and object names are invalid."
+                    ),
+                }
+            if not path.strip().casefold().endswith(".blend"):
+                return {
+                    "success": False,
+                    "status": "invalid_arguments",
+                    "error_type": "blend_path_required",
+                    "error": (
+                        "Only existing workspace .blend files can be inspected or updated. "
+                        "Received non-.blend path " + repr(path) + " for " + tool_name + ". "
+                        "Call list_blender_projects to discover the exact .blend path and "
+                        "do not pass Roblox paths or object names."
+                    ),
+                }
+
         if tool_name == "run_shell":
             shell = payload.get("shell")
             if not isinstance(shell, str) or shell.casefold() not in {"powershell", "cmd", "python"}:
@@ -637,6 +663,21 @@ class ContinuousToolAgent:
                 "the conversation to make one relevant implementation change or run a "
                 "meaningful test. If neither is possible, report the exact blocker."
             )
+        if name == "inspect_blender_file" and failed:
+            if (
+                "only existing .blend" in detail.casefold()
+                or "does not exist in the workspace" in detail.casefold()
+                or "workspace-relative .blend" in detail.casefold()
+            ):
+                return (
+                    "inspect_blender_file accepts only an existing workspace-relative .blend "
+                    "file. The requested target is not a .blend file in the workspace (Roblox "
+                    "paths and object names are invalid here). Do not retry this path or a "
+                    "cosmetic variant. Call list_blender_projects to discover the exact "
+                    ".blend path, then inspect that discovered file. Reuse any earlier "
+                    "inspection result already present in the conversation instead of "
+                    "repeating an identical failed call."
+                )
         if name == "write_file" and failed:
             if "missing fields" in detail.casefold() or "malformed write_file" in detail.casefold():
                 return (

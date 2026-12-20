@@ -366,20 +366,66 @@ def create_scene(scene, workspace, *, blender_executable=None, timeout_seconds=N
     }
 
 
+def _existing_blend_examples(root, limit=6):
+    """Return a short list of real workspace .blend paths for corrective hints."""
+    examples = []
+    try:
+        candidates = list(Path(root).glob("*.blend"))
+        candidates.extend(Path(root).glob("blender/**/*.blend"))
+        for item in sorted(candidates, key=lambda path: str(path).casefold()):
+            if item.is_file():
+                relative = str(item.relative_to(root))
+                if relative not in examples:
+                    examples.append(relative)
+            if len(examples) >= limit:
+                break
+    except OSError:
+        return []
+    return examples
+
+
+def _invalid_blend_path_message(root, relative_path, reason):
+    examples = _existing_blend_examples(root)
+    hint = (
+        " Existing workspace .blend files: " + ", ".join(examples) + "."
+        if examples else " Call list_blender_projects to discover an existing .blend path."
+    )
+    return (
+        reason + " Received path " + repr(relative_path) + ". "
+        "inspect_blender_file, blender_edit and add_blender_objects_to_file only accept "
+        "an existing workspace-relative .blend file discovered with list_blender_projects; "
+        "Roblox paths, object names and non-.blend files are never valid here."
+        + hint
+    )
+
+
 def _existing_workspace_blend(relative_path, workspace):
     if not isinstance(relative_path, str) or not relative_path.strip():
-        raise ValueError("A workspace-relative Blender filename is required.")
+        raise ValueError(
+            "A workspace-relative .blend filename is required. "
+            "Call list_blender_projects to discover an exact .blend path first."
+        )
     candidate = Path(relative_path)
     if candidate.is_absolute():
-        raise ValueError("Use a workspace-relative .blend path.")
+        raise ValueError("Use a workspace-relative .blend path returned by list_blender_projects.")
     root = Path(workspace).resolve()
     target = (root / candidate).resolve()
     if not target.is_relative_to(root):
         raise ValueError("Blender file path escapes the approved workspace.")
     if target.suffix.casefold() != ".blend":
-        raise ValueError("Only existing .blend files can be inspected or updated.")
+        raise ValueError(
+            _invalid_blend_path_message(
+                root, relative_path,
+                "Only existing .blend files can be inspected or updated.",
+            )
+        )
     if not target.is_file():
-        raise FileNotFoundError("The requested .blend file does not exist in the workspace.")
+        raise FileNotFoundError(
+            _invalid_blend_path_message(
+                root, relative_path,
+                "The requested .blend file does not exist in the workspace.",
+            )
+        )
     return root, target
 
 
