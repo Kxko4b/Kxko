@@ -10,23 +10,31 @@ const TOTAL_UPSTREAM_BUDGET_MS = 80000;
 
 // Cerebras is disabled by default to prevent unexpected paid usage.
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
+// Automatic fallback sweeps only call free/free-tier providers and models.
+// OpenAI is a paid API and is excluded unless the owner explicitly opts in.
+// Other configured free-tier credentials are all included in the sweep.
+const PAID_PROVIDERS_ENABLED = (Deno.env.get("KXKO_ALLOW_PAID_PROVIDERS") ?? "false")
+  .trim().toLowerCase() === "true";
 
 const DEFAULT_ROUTING: Record<string, string> = {
   // Qwen on Groq is Kxko's preferred hosted decision model. Keep it first;
-  // subsequent independent credentials are fallbacks when its quota is exhausted.
+  // subsequent independent configured free credentials are fallbacks when its
+  // quota is exhausted. Add every available free provider credential.
   "Kxko_Api#1": "groq",
   "Kxko_Api#3": "gemini",
   "KXKO_API#7": "cohere",
   "Kxko_Api#5": "cloudflare",
   "KXKO_API#10": "requesty",
   OPENROUTER_API_KEY: "openrouter",
-  "KXKO_API#11": "openai",
+  // Paid providers are opt-in only; do not call them in automatic fallback.
+  ...(PAID_PROVIDERS_ENABLED ? { "KXKO_API#11": "openai" } : {}),
   // Kxko_Api#6 is reserved exclusively for explicit NVIDIA problem escalation.
 };
 
 // Only configured providers with supported request adapters are allowed.
 const ALLOWED_PROVIDERS = new Set([
-  "openrouter", "groq", "gemini", "cloudflare", "cohere", "requesty", "nvidia", "openai", "novita", "sambanova",
+  "openrouter", "groq", "gemini", "cloudflare", "cohere", "requesty", "nvidia", "novita", "sambanova",
+  ...(PAID_PROVIDERS_ENABLED ? ["openai"] : []),
   ...(CEREBRAS_PAID_ENABLED ? ["cerebras"] : []),
 ]);
 
@@ -1606,9 +1614,14 @@ Deno.serve(async (req) => {
     (item.provider !== "cerebras" || CEREBRAS_PAID_ENABLED)
   );
   const disabledPaid = configuredCredentials.filter((item) =>
-    item.provider === "cerebras" && !CEREBRAS_PAID_ENABLED
+    (item.provider === "cerebras" && !CEREBRAS_PAID_ENABLED) ||
+    (item.provider === "openai" && !PAID_PROVIDERS_ENABLED)
   );
-  const unsupported = configuredCredentials.filter((item) => !ALLOWED_PROVIDERS.has(item.provider));
+  const unsupported = configuredCredentials.filter((item) =>
+    !ALLOWED_PROVIDERS.has(item.provider) &&
+    !(item.provider === "openai" && !PAID_PROVIDERS_ENABLED) &&
+    !(item.provider === "cerebras" && !CEREBRAS_PAID_ENABLED)
+  );
   const expectedNames = Object.keys(routeMap);
 
   console.log("[KXKO_AI] credential_inventory", JSON.stringify(expectedNames.map((name) => {

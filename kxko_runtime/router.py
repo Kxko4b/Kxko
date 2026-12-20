@@ -37,6 +37,11 @@ def _unique(items: Iterable[str]) -> list[str]:
     return result
 
 
+_PAID_PROVIDERS = {
+    "anthropic", "anthropic_fast", "anthropic_reasoning", "openai",
+}
+
+
 def provider_order_for(
     *,
     profile: str,
@@ -44,12 +49,23 @@ def provider_order_for(
     configured_order: Iterable[str],
     complex_order: Iterable[str],
     has_anthropic_key: bool,
+    allow_paid: bool = False,
 ) -> list[str]:
-    """Return a short, capability-matched route with no safety-model detour."""
+    """Return a short, capability-matched route with no safety-model detour.
+
+    Paid providers/models are excluded from automatic fallback unless the owner
+    explicitly opts in with allow_paid=True (KXKO_ALLOW_PAID_PROVIDERS=true).
+    """
     local_decision = ["ollama_decision", "ollama"]
     local_engineering = ["ollama_coder"]
-    fast_hosted = ["anthropic_fast"] if has_anthropic_key else []
-    reasoning_hosted = ["anthropic_reasoning"] if has_anthropic_key else []
+    fast_hosted = ["anthropic_fast"] if has_anthropic_key and allow_paid else []
+    reasoning_hosted = ["anthropic_reasoning"] if has_anthropic_key and allow_paid else []
+    configured_order = list(configured_order)
+    complex_order = list(complex_order)
+    if not allow_paid:
+        configured_primary = "" if configured_primary in _PAID_PROVIDERS else configured_primary
+        configured_order = [item for item in configured_order if item not in _PAID_PROVIDERS]
+        complex_order = [item for item in complex_order if item not in _PAID_PROVIDERS]
 
     if profile == "evaluation":
         preferred = local_decision

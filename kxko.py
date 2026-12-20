@@ -4095,6 +4095,8 @@ class AIProvider:
                 configured_order=self.provider_order,
                 complex_order=self.complex_task_provider_order,
                 has_anthropic_key=bool(os.environ.get('ANTHROPIC_API_KEY', '').strip()),
+                allow_paid=os.environ.get('KXKO_ALLOW_PAID_PROVIDERS', '').strip().casefold()
+                in {'1', 'true', 'yes', 'on'},
             )
         if not resource_plan.allow_large_local_model:
             order = [provider for provider in order if provider != 'ollama_coder']
