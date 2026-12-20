@@ -139,6 +139,11 @@ class ContinuousToolAgent:
         self.learning_memory_path.parent.mkdir(parents=True, exist_ok=True)
         # Stop observation-only loops before they consume the whole overnight run.
         self._read_only_observation_streak = 0
+        # Consecutive calls blocked by the exact-duplicate guard. Guard blocks
+        # are control-flow signals (not tool failures), but a model that keeps
+        # issuing the same blocked call without doing any new work must not spin
+        # forever or flood the activity journal.
+        self._repeat_guard_streak = 0
         self._task_requires_concrete_action = False
         self._no_progress_completion_nudges = 0
         self._concrete_progress_nudges = 0
@@ -1431,6 +1436,10 @@ class ContinuousToolAgent:
             isinstance(result, Mapping)
             and result.get("error_type") == "repeated_tool_call_no_progress"
         )
+        if guard_blocked:
+            self._repeat_guard_streak += 1
+        else:
+            self._repeat_guard_streak = 0
         try:
             failed = bool(self.is_tool_failure(result))
         except Exception:
@@ -1983,6 +1992,7 @@ class ContinuousToolAgent:
         self._no_progress_completion_nudges = 0
         self._concrete_progress_nudges = 0
         self._successful_mutation_count = 0
+        self._repeat_guard_streak = 0
         messages = list(resume_messages or [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
@@ -2742,6 +2752,30 @@ class ContinuousToolAgent:
                 return AgentResult(
                     "approval_required", last_content, model, turns,
                     tool_calls_total, messages, "owner_approval_required"
+                )
+
+            # A real tool failure is only a strategy-change signal and never
+            # pauses the owner's work cycle. Consecutive calls rejected by the
+            # exact-duplicate guard are different: the model is spending turns
+            # retrying the same blocked request with no new action at all.
+            if self._repeat_guard_streak >= self.repeat_failure_limit:
+                reason = "repeated_identical_tool_failure"
+                self._repeat_guard_streak = 0
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "REPEATED DUPLICATE-CALL GUARD: the model requested the same already-blocked "
+                        "tool call " + str(self.repeat_failure_limit) + " more times without doing "
+                        "new work. Pausing this task so it does not spin on an unproductive call."
+                    ),
+                })
+                self._checkpoint(
+                    task_id=task_id, messages=messages, model=model, turns=turns,
+                    tool_calls=tool_calls_total, status="paused", reason=reason,
+                )
+                return AgentResult(
+                    "paused", last_content, model, turns,
+                    tool_calls_total, messages, reason,
                 )
 
             # Stop a model that keeps issuing the exact same failed tool call,
