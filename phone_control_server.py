@@ -478,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                     ) + "\n"
                     f"Examples: {'include concrete examples when they improve understanding' if include_examples else 'only include examples when explicitly requested'}.\n"
                     f"Accuracy: {'never guess; separate verified facts from assumptions and state uncertainty' if strict_accuracy else 'be helpful while noting material uncertainty'}.\n"
-                                        f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\\n"
+                    f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\\n"
                     f"Tone: {tone}. Adapt the level of formality accordingly.\\n"
                     f"Initiative: {initiative}. " + {
                         "normal": "Answer the request and suggest a next step only when useful.",
