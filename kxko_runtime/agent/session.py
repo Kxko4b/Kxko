@@ -44,6 +44,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         escalate_problem: Callable[[dict[str, Any]], Any] | None = None,
         checkpoint: Callable[[dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        stop_reason: Callable[[], str] | None = None,
         resource_check: Callable[[], Any] | None = None,
         verify_completion: Callable[[list[dict[str, Any]], str], Any] | None = None,
         is_tool_failure: Callable[[Any], bool] | None = None,
@@ -75,6 +76,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         self.escalate_problem = escalate_problem
         self.checkpoint = checkpoint
         self.should_stop = should_stop or (lambda: False)
+        self.stop_reason = stop_reason or (lambda: "cancelled_by_owner")
         self.resource_check = resource_check
         self.verify_completion = verify_completion
         self.is_tool_failure = is_tool_failure or self._is_failure
@@ -292,7 +294,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         while True:
             dynamic_parallel_limit = self.max_parallel_tools
             if self.should_stop():
-                reason = "cancelled_by_owner"
+                reason = str(self.stop_reason() or "cancelled_by_owner")[:200]
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="cancelled", reason=reason)
                 return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
@@ -319,7 +321,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         turns=turns, tool_calls=tool_calls_total,
                     )
                     if self.should_stop():
-                        reason = "cancelled_by_owner"
+                        reason = str(self.stop_reason() or "cancelled_by_owner")[:200]
                         self._checkpoint(
                             task_id=task_id, messages=messages, model=model, turns=turns,
                             tool_calls=tool_calls_total, status="cancelled", reason=reason,
@@ -374,7 +376,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             )
             # A stop command may arrive during the inbox poll itself.
             if self.should_stop():
-                reason = "cancelled_by_owner"
+                reason = str(self.stop_reason() or "cancelled_by_owner")[:200]
                 self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                  tool_calls=tool_calls_total, status="cancelled", reason=reason)
                 return AgentResult("cancelled", last_content, model, turns, tool_calls_total, messages, reason)
@@ -385,7 +387,38 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                 response = self._transport_with_owner_poll(messages, tools, model)
                 assistant, returned_model, finish_reason = self._extract_message(response)
                 model = returned_model or model
+                # A replacement task can arrive while the provider request is in
+                # flight. Inject it and stop before dispatching stale tool calls.
+                self._poll_owner_inbox()
+                if self.should_stop():
+                    messages = self._inject_live_owner_messages(
+                        task_id=task_id, messages=messages, model=model,
+                        turns=turns, tool_calls=tool_calls_total,
+                    )
+                    reason = str(self.stop_reason() or "cancelled_by_owner")[:200]
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="cancelled", reason=reason,
+                    )
+                    return AgentResult(
+                        "cancelled", last_content, model, turns,
+                        tool_calls_total, messages, reason,
+                    )
             except Exception as error:
+                if self.should_stop():
+                    messages = self._inject_live_owner_messages(
+                        task_id=task_id, messages=messages, model=model,
+                        turns=turns, tool_calls=tool_calls_total,
+                    )
+                    reason = str(self.stop_reason() or "cancelled_by_owner")[:200]
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="cancelled", reason=reason,
+                    )
+                    return AgentResult(
+                        "cancelled", last_content, model, turns,
+                        tool_calls_total, messages, reason,
+                    )
                 failure = {
                     "kind": "model_transport_failure",
                     "error": type(error).__name__ + ": " + str(error),
