@@ -67,6 +67,48 @@ class V2HostIntegrationTests(unittest.TestCase):
             self.assertEqual(kxko._v2_provider_retry_remaining(task, current_time=1010), 0)
 
 
+    def test_local_desktop_inbox_insert_wakes_runtime_only_once(self):
+        seen = {"previous-message"}
+        kxko.RUNTIME_WAKE_EVENT.clear()
+        with patch.object(
+            kxko, "_pending_owner_message_ids",
+            side_effect=[
+                {"previous-message", "desktop-message-1"},
+                {"previous-message", "desktop-message-1"},
+                {"desktop-message-2"},
+            ],
+        ):
+            first = kxko._wake_runtime_for_new_owner_messages(seen)
+            self.assertEqual(first, {"desktop-message-1"})
+            self.assertTrue(kxko.RUNTIME_WAKE_EVENT.is_set())
+
+            kxko.RUNTIME_WAKE_EVENT.clear()
+            second = kxko._wake_runtime_for_new_owner_messages(seen)
+            self.assertEqual(second, set())
+            self.assertFalse(kxko.RUNTIME_WAKE_EVENT.is_set())
+
+            third = kxko._wake_runtime_for_new_owner_messages(seen)
+            self.assertEqual(third, {"desktop-message-2"})
+            self.assertTrue(kxko.RUNTIME_WAKE_EVENT.is_set())
+
+    def test_local_desktop_inbox_watcher_stays_active_without_phone_polling(self):
+        stop_watcher = __import__("threading").Event()
+        calls = []
+
+        def local_only_poll(*, include_permissions=False):
+            calls.append(include_permissions)
+            stop_watcher.set()
+            return []
+
+        with (
+            patch.object(kxko, "phone_enabled", return_value=False),
+            patch.object(kxko, "receive_phone_messages", side_effect=local_only_poll),
+            patch.object(kxko, "_pending_owner_message_ids", return_value=set()),
+        ):
+            kxko.watch_owner_inbox(stop_watcher, poll_seconds=0.25)
+
+        self.assertEqual(calls, [False])
+
     def test_owner_review_hold_allows_the_pending_one_shot_clean_retry(self):
         task = {
             "status": "paused",
