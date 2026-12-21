@@ -244,6 +244,7 @@ function createWindow() {
 
 ipcMain.handle("kxko:browser-layout", (_event, payload = {}) => {
   browserVisible = payload.visible === true;
+  lastBrowserBounds = payload.bounds || null;
   if (browserVisible && !activeBrowserTab()) createBrowserTab();
   if (browserVisible) setBrowserViewBounds(payload.bounds);
   else setBrowserViewBounds(null);
@@ -369,6 +370,12 @@ ipcMain.handle("kxko:send-message", async (_event, conversationId, body, options
     contextDepth: options.contextDepth || "normal",
     examples: options.examples !== false,
     accuracy: options.accuracy !== false,
+    personality: options.personality || "balanced",
+    tone: options.tone || "adaptive",
+    initiative: options.initiative || "normal",
+    clarify: options.clarify !== false,
+    formatting: options.formatting !== false,
+    modelPreference: options.modelPreference || "automatic",
     attachments: Array.isArray(options.attachments) ? options.attachments : []
   });
 });
