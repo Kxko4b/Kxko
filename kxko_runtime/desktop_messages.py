@@ -60,7 +60,7 @@ _FAILURE_REPORT = re.compile(
 )
 _DESIRED_BEHAVIOUR = re.compile(
     r"\b(?:should|needs?\s+to|need\s+you\s+to|i\s+want\s+(?:you\s+to|it\s+to))\b"
-    r".{0,100}\b(?:show|display|appear|dock|scroll|answer|respond|work|test|"
+    r".{0,100}\b(?:show|shown|showing|display|displayed|displaying|appear|appeared|appearing|visible|dock|docked|scroll|scrolling|answer|answering|respond|responding|work|working|test|"
     r"click|inspect|open|run|build|create|fix|change|update)\b",
     re.IGNORECASE,
 )
