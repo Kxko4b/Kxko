@@ -17,6 +17,8 @@ _RESEARCH_PATTERN = re.compile(
 
 def route_profile_for(system: object, user: object, required_fields: Iterable[str] = ()) -> str:
     fields = set(required_fields or ())
+    if "phone_reply" in fields:
+        return "owner_answer"
     if {"assessment", "usefulness", "next_direction"}.issubset(fields):
         return "evaluation"
     text = str(user).casefold()
@@ -67,7 +69,12 @@ def provider_order_for(
         configured_order = [item for item in configured_order if item not in _PAID_PROVIDERS]
         complex_order = [item for item in complex_order if item not in _PAID_PROVIDERS]
 
-    if profile == "evaluation":
+    if profile == "owner_answer":
+        # Owner-facing answers should use the hosted free reasoning route first
+        # when available, then the configured primary local model. The tiny
+        # decision model remains a last-resort fallback, not the default writer.
+        preferred = fast_hosted + ["openrouter_assist", configured_primary] + local_decision
+    elif profile == "evaluation":
         preferred = local_decision
     elif profile == "engineering":
         # Keep a compact decision model after the coder specialist. Under
