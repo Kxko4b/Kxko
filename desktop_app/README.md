@@ -40,7 +40,7 @@ Uses the Windows media session already supported by Kxko. It can report the curr
 Connect a fine-grained personal access token. The current integration verifies the account and exposes read-only account/repository discovery. Give the token only the minimum metadata/repository-read permissions needed for the repositories Kxko should see. Repository editing and pull-request writes are not part of this desktop connector yet.
 
 ### Supabase
-Connect a scoped Supabase personal access token. Project discovery requires **Projects — Read only**. The optional SQL tool additionally requires **Database — Read only** on the project. It calls Supabase's experimental read-only query endpoint as supabase_read_only_user; it accepts one bounded SQL statement and does not provide migrations, writes, or deployment. Table references in queries must be schema-qualified, for example public.your_table.
+Connect a scoped Supabase personal access token. Project discovery requires **Projects — Read only**. The optional SQL tool additionally requires **Database — Read only** on the project. It calls Supabase's experimental read-only query endpoint as supabase_read_only_user; it accepts one bounded SQL statement, blocks common side-effect functions, and does not provide migrations, table writes, or deployment. Table references in queries must be schema-qualified, for example public.your_table.
 
 ### Google Workspace
 Connect using a Google OAuth client with application type **Desktop app**. Enable Gmail API, Google Drive API and Google Calendar API in the Google Cloud project, and add your account as a test user while the OAuth app is in testing. Kxko uses a loopback redirect with PKCE and read-only scopes:
