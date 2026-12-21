@@ -507,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
                         attachment_notes.append(display_name)
                         attachment_prompt.append(str(stored_path))
                 mode_guidance = {
-                    "chat": "Answer conversationally. Do not use tools or modify files unless explicitly requested.",
+                    "chat": "Answer ordinary questions conversationally and directly. When the owner explicitly asks you to perform work, inspect something, research, fix, build, edit, or test, carry it out with the appropriate tools instead of merely describing what could be done.",
                     "agent": "Act as an agent: plan the task, use the appropriate tools, make progress, and verify results.",
                     "code": "Prioritize inspecting the relevant source, making focused code changes, and running relevant checks.",
                     "research": "Research the question, compare reliable evidence, and distinguish verified facts from uncertainty.",
@@ -558,7 +558,8 @@ class Handler(BaseHTTPRequestHandler):
                 visible_body = body
                 if attachment_notes:
                     visible_body += ("\n\n" if visible_body else "") + "Images attached: " + ", ".join(attachment_notes)
-                agent_body = settings_header + (body or "Please inspect the attached image(s) and describe what you see.")
+                owner_message = body or "Please inspect the attached image(s) and describe what you see."
+                agent_body = settings_header + "[OWNER MESSAGE]\n" + owner_message
                 with sqlite3.connect(AGENT_DB, timeout=5) as con:
                     exists = con.execute(
                         "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
