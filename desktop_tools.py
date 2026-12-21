@@ -267,10 +267,13 @@ def _kxko_desktop_process_id():
     state_path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck" / "desktop_app.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        pid = int(state.get("pid", 0))
+        pids = state.get("pids", [state.get("pid", 0)])
+        if not isinstance(pids, list):
+            pids = [state.get("pid", 0)]
+        pids = {int(value) for value in pids if str(value).isdigit() and int(value) > 0}
         executable = str(state.get("executable", ""))
         started_at = float(state.get("started_at", 0)) / 1000.0
-        if pid <= 0 or not executable or time.time() - started_at > 7 * 24 * 3600:
+        if not pids or not executable or time.time() - started_at > 7 * 24 * 3600:
             return None
     except (OSError, ValueError, TypeError):
         return None
@@ -288,13 +291,22 @@ def _kxko_desktop_process_id():
     try:
         buffer = ctypes.create_unicode_buffer(32768)
         size = wintypes.DWORD(len(buffer))
-        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return None
-        actual = os.path.normcase(os.path.abspath(buffer.value))
-        expected = os.path.normcase(os.path.abspath(executable))
-        return pid if actual == expected else None
-    finally:
-        kernel32.CloseHandle(handle)
+    for pid in pids:
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            continue
+        try:
+            buffer = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buffer))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                continue
+            actual = os.path.normcase(os.path.abspath(buffer.value))
+            expected = os.path.normcase(os.path.abspath(executable))
+            if actual == expected:
+                return pid
+        finally:
+            kernel32.CloseHandle(handle)
+    return None
 
 
 def desktop_action(action, config, budget_state, approved_permission=False):
