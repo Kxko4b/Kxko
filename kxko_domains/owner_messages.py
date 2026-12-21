@@ -7,7 +7,7 @@ import uuid
 
 from kxko_runtime.desktop_messages import (
     split_desktop_request_body, desktop_message_requests_execution,
-    classify_desktop_message_intent,
+    desktop_message_has_explicit_action_request, classify_desktop_message_intent,
 )
 
 
@@ -52,6 +52,11 @@ def owner_task_replaces_active_work(messages):
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
         return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
+        return True
+    # Phone messages use the same direct-imperative detector as desktop chat.
+    # This catches requests such as "Model the BR648 in Blender" without
+    # maintaining a second, incomplete list of action verbs below.
+    if desktop_message_has_explicit_action_request(body):
         return True
     # Explicitly stopping a sticky commitment is itself an owner task-control action.
     if owner_explicitly_stops_persistent_work(body):
