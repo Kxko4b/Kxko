@@ -858,12 +858,17 @@ if (window.kxkoDesktop?.getAppInfo) {
 window.kxkoDesktop.onBrowserState(renderBrowserState);
 window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
 window.kxkoDesktop.onBrowserOpenRequest(command=>{
-  if(!command||typeof command.url!=="string")return;
+  if(!command)return;
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+  activeWorkspaceView = "chats";
   setBrowserDockVisible(true);
-  setValue("browser-address",command.url);
-  window.kxkoDesktop.browserNavigate(command.url);
-  setConnection("Kxko opened a page in the built-in browser","online");
+  if (typeof command.url === "string" && command.url) {
+    setValue("browser-address",command.url);
+    window.kxkoDesktop.browserNavigate(command.url);
+    setConnection("Kxko opened a page in the built-in browser","online");
+  } else if (command.kind === "browser_action") {
+    setConnection("Kxko is inspecting the visible website","online");
+  }
 });
 document.getElementById("browser-close").addEventListener("click",()=>setBrowserDockVisible(false));
 document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
