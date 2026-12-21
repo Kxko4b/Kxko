@@ -66,6 +66,71 @@ class V2HostIntegrationTests(unittest.TestCase):
         with patch.dict(os.environ, {"KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS": "300"}):
             self.assertEqual(kxko._v2_provider_retry_remaining(task, current_time=1010), 0)
 
+    def test_owner_review_hold_allows_the_pending_one_shot_clean_retry(self):
+        task = {
+            "status": "paused",
+            "checkpoint": {
+                "owner_review_hold_reported": True,
+                "owner_goal_resume_attempted": False,
+                "owner_review_retry_after": 2000.0,
+            },
+        }
+        active_goal = (7, "Continue the owner's project", "active")
+        self.assertFalse(
+            kxko._v2_should_park_owner_review_hold(
+                task, active_goal, [], current_time=1500.0,
+            )
+        )
+
+    def test_owner_review_hold_parks_after_the_one_shot_retry_was_used(self):
+        task = {
+            "status": "paused",
+            "checkpoint": {
+                "owner_review_hold_reported": True,
+                "owner_goal_resume_attempted": True,
+                "owner_review_retry_after": 2000.0,
+            },
+        }
+        active_goal = (7, "Continue the owner's project", "active")
+        self.assertTrue(
+            kxko._v2_should_park_owner_review_hold(
+                task, active_goal, [], current_time=1500.0,
+            )
+        )
+
+    def test_owner_review_hold_does_not_park_when_a_new_owner_message_exists(self):
+        task = {
+            "status": "paused",
+            "checkpoint": {
+                "owner_review_hold_reported": True,
+                "owner_goal_resume_attempted": True,
+                "owner_review_retry_after": 2000.0,
+            },
+        }
+        active_goal = (7, "Continue the owner's project", "active")
+        self.assertFalse(
+            kxko._v2_should_park_owner_review_hold(
+                task, active_goal, [("message-1", "chat-1", "message", "Continue.")],
+                current_time=1500.0,
+            )
+        )
+
+    def test_owner_review_hold_does_not_park_when_review_cooldown_has_expired(self):
+        task = {
+            "status": "paused",
+            "checkpoint": {
+                "owner_review_hold_reported": True,
+                "owner_goal_resume_attempted": True,
+                "owner_review_retry_after": 1400.0,
+            },
+        }
+        active_goal = (7, "Continue the owner's project", "active")
+        self.assertFalse(
+            kxko._v2_should_park_owner_review_hold(
+                task, active_goal, [], current_time=1500.0,
+            )
+        )
+
     def test_diary_action_publishes_entry_to_the_app_diary_feed(self):
         with tempfile.TemporaryDirectory() as directory:
             diary_path = Path(directory) / "diary.txt"

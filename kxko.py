@@ -3377,6 +3377,36 @@ def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
     return retry_after <= now_value
 
 
+def _v2_should_park_owner_review_hold(
+    runtime_task, active_goal, owner_task_messages=None, current_time=None,
+):
+    """Park an owner task only after its one clean retry was used or is unavailable.
+
+    A reported review hold intentionally allows one fresh-session retry of an
+    active owner goal. The scheduler must not hide that retry behind its own
+    hold guard; doing so strands the task in a no-work loop.
+    """
+    if not isinstance(runtime_task, dict) or runtime_task.get("status") != "paused":
+        return False
+    checkpoint = runtime_task.get("checkpoint", {})
+    if not isinstance(checkpoint, dict) or not checkpoint.get("owner_review_hold_reported"):
+        return False
+    if owner_task_messages:
+        return False
+    if _v2_owner_review_retry_due(runtime_task, active_goal, current_time=current_time):
+        return False
+
+    goal_is_active = (
+        isinstance(active_goal, (list, tuple))
+        and len(active_goal) >= 3
+        and str(active_goal[2]).casefold() == "active"
+    )
+    clean_retry_available = (
+        goal_is_active and not bool(checkpoint.get("owner_goal_resume_attempted"))
+    )
+    return not clean_retry_available
+
+
 def roblox_plugin_repair_requested(messages, goals=None):
     """Recognise a focused Rail Builder repair even while Place1 remains active."""
     if roblox_plugin_repair_explicitly_paused(messages):
@@ -12605,20 +12635,8 @@ def autonomous_cycle(run_deadline=None):
     )
     if (
         continuous_agent_enabled()
-        and isinstance(runtime_task, dict)
-        and runtime_task.get("status") == "paused"
-        and isinstance(runtime_checkpoint, dict)
-        and runtime_checkpoint.get("owner_review_hold_reported")
-        and not owner_task_messages
-        # The one-shot clean retry is implemented inside
-        # run_kxko_v2_session(). Let that session execute once when the
-        # active owner goal has not used its retry yet; otherwise this
-        # scheduler-level guard makes the recovery branch unreachable.
-        and not _v2_owner_review_retry_due(runtime_task, active_goal)
-        and not (
-            active_goal
-            and not runtime_checkpoint.get("owner_goal_resume_attempted")
-            and not runtime_checkpoint.get("owner_review_hold_reported")
+        and _v2_should_park_owner_review_hold(
+            runtime_task, active_goal, owner_task_messages,
         )
     ):
         parked_session = runtime_checkpoint.get("agent_session")
