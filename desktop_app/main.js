@@ -424,12 +424,20 @@ async function clickVisibleBrowserTarget(contents, target) {
   contents.sendInputEvent({type:"mouseDown",x,y,button:"left",clickCount:1});
   contents.sendInputEvent({type:"mouseUp",x,y,button:"left",clickCount:1});
   await sleep(650);
-  const after = await inspectVisibleBrowserPage(contents);
+  let after = null;
+  let afterNote = "";
+  try {
+    after = await inspectVisibleBrowserPage(contents);
+  } catch (error) {
+    // Navigation can destroy the old document execution context after a valid click.
+    afterNote = "The page changed while the click was being processed.";
+  }
   return {
     success:true,
     clicked:{label:match.label,tag:match.tag,href:match.href||""},
     click_point:{x,y},
-    after:{title:after.title,url:after.url,text:String(after.text||"").slice(0,5000)},
+    after:after ? {title:after.title,url:after.url,text:String(after.text||"").slice(0,5000)} : null,
+    note:afterNote,
     source_untrusted:true
   };
 }
