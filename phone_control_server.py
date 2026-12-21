@@ -1,6 +1,6 @@
 """Local Wi-Fi control server for the Kxko phone control deck."""
 from __future__ import annotations
-import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime, sqlite3, uuid
+import argparse, base64, binascii, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime, sqlite3, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -16,10 +16,13 @@ ACTIVITY_FILE = STATE_DIR / "activity.json"
 TOOL_ACTIVITY_FILE = BASE / "activity_events.jsonl"
 SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"
 AGENT_DB = ROOT / "memory" / "kxko.db"
+WORKSPACE = ROOT / "workspace"
+RUNTIME_EVENT_FILE = STATE_DIR / "agent_runtime.jsonl"
+RUNTIME_STATE_FILE = STATE_DIR / "agent_runtime.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
-MAX_BODY = 65536
+MAX_BODY = 12 * 1024 * 1024
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
 MEDIA_KEYS = {"media.play_pause": 0xB3, "media.previous": 0xB1, "media.next": 0xB0}
 def load_config():
@@ -224,6 +227,56 @@ class Handler(BaseHTTPRequestHandler):
             except OSError: return self.reply(404, {"error": "Asset not found."})
         if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications") or path.startswith("/api/chat/"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            if path == "/api/chat/runtime":
+                runtime_state = {}
+                try:
+                    runtime_state = json.loads(RUNTIME_STATE_FILE.read_text(encoding="utf-8"))
+                    if not isinstance(runtime_state, dict): runtime_state = {}
+                except (OSError, ValueError):
+                    pass
+                events = []
+                try:
+                    for line in RUNTIME_EVENT_FILE.read_text(encoding="utf-8").splitlines()[-120:]:
+                        try:
+                            item = json.loads(line)
+                            if isinstance(item, dict): events.append(item)
+                        except ValueError:
+                            continue
+                except OSError:
+                    pass
+                configured = {}
+                try:
+                    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
+                    if isinstance(config, dict):
+                        configured = {
+                            "local": str(config.get("model") or "not configured")[:160],
+                            "coding": str(config.get("coding_model") or "not configured")[:160],
+                            "decision": str(config.get("decision_model") or "not configured")[:160],
+                            "gateway_default": "openrouter/free",
+                        }
+                except (OSError, ValueError):
+                    pass
+                return self.reply(200, {"ok": True, "status": safe_status(), "runtime": runtime_state, "events": events, "configured_models": configured})
+            if path == "/api/chat/projects":
+                items = []
+                try:
+                    WORKSPACE.mkdir(parents=True, exist_ok=True)
+                    for child in sorted(WORKSPACE.iterdir(), key=lambda item: item.name.casefold()):
+                        if child.name.startswith(".") or child.name == "desktop_attachments":
+                            continue
+                        try:
+                            stat = child.stat()
+                            items.append({
+                                "name": child.name,
+                                "path": str(child.relative_to(ROOT)).replace("\\\\", "/"),
+                                "kind": "folder" if child.is_dir() else "file",
+                                "updated_at": datetime.datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+                            })
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
+                return self.reply(200, {"ok": True, "projects": items[:100]})
             if path == "/api/chat/conversations":
                 try:
                     with sqlite3.connect(AGENT_DB, timeout=5) as con:
@@ -302,10 +355,73 @@ class Handler(BaseHTTPRequestHandler):
                 uuid.UUID(conversation_id)
                 payload = self.read_body()
                 body = str(payload.get("body") or "").strip()
-                if not body or len(body) > 12000:
-                    return self.reply(400, {"error": "Message must contain 1–12000 characters."})
+                attachments = payload.get("attachments", [])
+                if not isinstance(attachments, list) or len(attachments) > 4:
+                    return self.reply(400, {"error": "Attach up to four images per message."})
+                if not body and not attachments:
+                    return self.reply(400, {"error": "Write a message or attach an image."})
+                if len(body) > 12000:
+                    return self.reply(400, {"error": "Message must contain at most 12000 characters."})
+                mode = str(payload.get("mode") or "agent").lower()
+                effort = str(payload.get("effort") or "medium").lower()
+                if mode not in {"chat", "agent", "code", "research"}:
+                    return self.reply(400, {"error": "Unsupported mode."})
+                if effort not in {"low", "medium", "high"}:
+                    return self.reply(400, {"error": "Unsupported effort level."})
                 message_id = str(uuid.uuid4())
                 timestamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+                attachment_notes = []
+                attachment_prompt = []
+                if attachments:
+                    attachment_dir = WORKSPACE / "desktop_attachments" / conversation_id
+                    attachment_dir.mkdir(parents=True, exist_ok=True)
+                    allowed_mimes = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+                    total_bytes = 0
+                    for item in attachments:
+                        if not isinstance(item, dict):
+                            return self.reply(400, {"error": "Invalid image attachment."})
+                        mime = str(item.get("mime") or "").lower()
+                        extension = allowed_mimes.get(mime)
+                        encoded = str(item.get("data") or "")
+                        if not extension or not encoded or len(encoded) > 7_000_000:
+                            return self.reply(400, {"error": "Unsupported image or image too large."})
+                        try:
+                            image_bytes = base64.b64decode(encoded, validate=True)
+                        except (ValueError, binascii.Error):
+                            return self.reply(400, {"error": "An image attachment was not valid base64."})
+                        total_bytes += len(image_bytes)
+                        if len(image_bytes) > 5 * 1024 * 1024 or total_bytes > 8 * 1024 * 1024:
+                            return self.reply(413, {"error": "Images must be at most 5 MB each and 8 MB total."})
+                        stored_name = uuid.uuid4().hex + extension
+                        stored_path = attachment_dir / stored_name
+                        stored_path.write_bytes(image_bytes)
+                        display_name = Path(str(item.get("name") or "image")).name[:100]
+                        attachment_notes.append(display_name)
+                        attachment_prompt.append(str(stored_path))
+                mode_guidance = {
+                    "chat": "Answer conversationally. Do not use tools or modify files unless explicitly requested.",
+                    "agent": "Act as an agent: plan the task, use the appropriate tools, make progress, and verify results.",
+                    "code": "Prioritize inspecting the relevant source, making focused code changes, and running relevant checks.",
+                    "research": "Research the question, compare reliable evidence, and distinguish verified facts from uncertainty.",
+                }[mode]
+                effort_guidance = {
+                    "low": "Use the shortest safe route and only essential checks.",
+                    "medium": "Use balanced analysis and verify important results.",
+                    "high": "Work thoroughly: inspect context, consider alternatives, test changes, and verify the outcome before reporting.",
+                }[effort]
+                settings_header = (
+                    "[Desktop request settings]\n"
+                    f"Mode: {mode}. {mode_guidance}\n"
+                    f"Effort: {effort}. {effort_guidance}\n"
+                    "These settings apply to this request only.\n\n"
+                )
+                if attachment_prompt:
+                    settings_header += "[Attached images — inspect these files with available vision/image tools before responding]\n"
+                    settings_header += "\n".join(attachment_prompt) + "\n\n"
+                visible_body = body
+                if attachment_notes:
+                    visible_body += ("\n\n" if visible_body else "") + "Images attached: " + ", ".join(attachment_notes)
+                agent_body = settings_header + (body or "Please inspect the attached image(s) and describe what you see.")
                 with sqlite3.connect(AGENT_DB, timeout=5) as con:
                     exists = con.execute(
                         "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
@@ -314,15 +430,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(404, {"error": "Conversation not found."})
                     con.execute(
                         "INSERT INTO desktop_messages(id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)",
-                        (message_id, conversation_id, body, timestamp)
+                        (message_id, conversation_id, visible_body, timestamp)
                     )
                     con.execute(
                         "INSERT INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, 'message', ?, ?)",
-                        (message_id, conversation_id, body, timestamp)
+                        (message_id, conversation_id, agent_body, timestamp)
                     )
                     con.execute(
                         "UPDATE desktop_conversations SET title=CASE WHEN title='New chat' THEN ? ELSE title END, updated_at=? WHERE id=?",
-                        (body[:72], timestamp, conversation_id)
+                        ((body or "Image attachment")[:72], timestamp, conversation_id)
                     )
                 return self.reply(202, {"ok": True, "message_id": message_id, "status": "queued"})
             except ValueError:
