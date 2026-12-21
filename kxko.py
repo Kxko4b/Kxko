@@ -3108,13 +3108,12 @@ def roblox_game_mode_active():
 
 
 def safe_path(relative, approved_path=None):
-    """Resolve any path the signed-in Windows account can access.
+    """Resolve broad owner-accessible paths after protected credential checks.
 
-    The owner removed the workspace boundary, the protected-file policy and the
-    one-time approval requirement. Relative paths still resolve against the
-    workspace so existing calls behave predictably, and absolute paths are used
-    as given. ``approved_path`` is accepted for call-site compatibility but no
-    longer gates anything.
+    There is no workspace boundary or one-time approval gate. Credential and
+    private-key paths are denied centrally in execute_action before resolution.
+    Relative paths resolve against the workspace; absolute paths are used as
+    given. ``approved_path`` remains accepted for call-site compatibility.
     """
     if not isinstance(relative, str) or not relative.strip():
         raise ValueError("A non-empty path is required.")
