@@ -3970,7 +3970,7 @@ class AIProvider:
         attempt_limit = 1 if structured_decision else 2
         output_limit = min(
             self.max_tokens,
-            1024 if "action" in required_fields else 384
+            1024 if ("action" in required_fields or "phone_reply" in required_fields) else 384
         )
         for attempt in range(attempt_limit):
             timeout = self._timeout(budget, "ollama")
