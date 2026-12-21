@@ -1,6 +1,9 @@
 const appInfo = document.getElementById("app-version");
 const title = document.getElementById("active-title");
 const welcome = document.getElementById("welcome");
+const chatView = document.getElementById("chat-view");
+const chatScroll = document.getElementById("chat-scroll");
+const browserView = document.getElementById("browser-view");
 const messageList = document.getElementById("message-list");
 const input = document.getElementById("message-input");
 const conversations = document.getElementById("conversation-list");
@@ -18,6 +21,7 @@ let busy = false;
 let requestPending = false;
 let liveProgressEvents = [];
 let requestStartedAt = 0;
+let autoFollowChat = true;
 const CHAT_SETTINGS_KEY = "kxko-desktop-settings-v3";
 const DEFAULT_CHAT_SETTINGS = {
   answerStyle:"balanced", contextDepth:"normal", examples:true, accuracy:true,
@@ -133,7 +137,7 @@ function renderInlineMarkdown(parent, source) {
         link.rel = "noopener noreferrer";
         link.addEventListener("click", event => {
           event.preventDefault();
-          switchView("browser");
+          openBrowserDock();
           setValue("browser-address", parsed.href);
           window.kxkoDesktop.browserNavigate(parsed.href);
         });
@@ -303,6 +307,24 @@ function renderMarkdown(container, source) {
   }
 }
 
+function chatIsNearBottom(threshold = 150) {
+  if (!chatScroll) return true;
+  return chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight <= threshold;
+}
+function scrollChatToBottom(force = false) {
+  if (!chatScroll || (!force && !autoFollowChat)) return;
+  requestAnimationFrame(() => {
+    if (!chatScroll || (!force && !autoFollowChat)) return;
+    chatScroll.scrollTo({top: chatScroll.scrollHeight, behavior: "auto"});
+  });
+}
+if (chatScroll) chatScroll.addEventListener("scroll", () => {
+  autoFollowChat = chatIsNearBottom();
+}, {passive: true});
+if (typeof ResizeObserver !== "undefined" && messageList) {
+  const chatResizeObserver = new ResizeObserver(() => scrollChatToBottom());
+  chatResizeObserver.observe(messageList);
+}
 function addMessage(message) {
   const node = make("article", "chat-message " + (message.role === "user" ? "from-user" : "from-assistant"));
   node.append(make("div", "message-role", message.role === "user" ? "You" : "Kxko"));
@@ -314,20 +336,21 @@ function addMessage(message) {
     body.textContent = message.body || "";
   }
   node.append(body);
+  for (const image of body.querySelectorAll("img")) image.addEventListener("load", () => scrollChatToBottom(), {once:true});
   messageList.append(node);
 }
 function renderMessages(items) {
   const signature = items.map(item => item.id).join("|");
-  if (signature === lastMessageSignature) return;
+  if (signature === lastMessageSignature) { scrollChatToBottom(); return; }
   lastMessageSignature = signature;
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
   const last = items[items.length - 1];
   if (requestPending && last?.role === 'user') renderInlineProgress();
   if (last?.role === 'assistant') requestPending = false;
-  messageList.scrollTop = messageList.scrollHeight;
   welcome.hidden = items.length > 0;
   messageList.hidden = items.length === 0;
+  scrollChatToBottom();
 }
 async function refreshMessages() {
   if (!activeConversationId || busy) return;
@@ -369,12 +392,14 @@ async function loadConversations() {
   }
 }
 async function openConversation(id, name) {
+  autoFollowChat = true;
   activeConversationId = id;
   activeConversationTitle = name || "Chat";
   title.textContent = activeConversationTitle;
   await loadConversations();
   lastMessageSignature = "";
   await refreshMessages();
+  scrollChatToBottom(true);
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshMessages, 1500);
 }
@@ -431,7 +456,7 @@ function renderInlineProgress(){
   if(!events.length) list.append(make("div","inline-progress-item","Preparing a response…"));
   card.append(list);
   messageList.append(card);
-  messageList.scrollTop=messageList.scrollHeight;
+  scrollChatToBottom();
 }
 async function sendCurrentMessage() {
   const body = input.value.trim();
@@ -443,6 +468,8 @@ async function sendCurrentMessage() {
   }
   busy = true;
   requestPending = true;
+  autoFollowChat = true;
+  scrollChatToBottom(true);
   requestStartedAt = Date.now();
   liveProgressEvents = [];
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
@@ -472,6 +499,7 @@ async function sendCurrentMessage() {
     await refreshMessages();
     setConnection("Request queued for Kxko", "online");
     messageList.hidden = false; welcome.hidden = true; renderInlineProgress();
+    scrollChatToBottom(true);
   } finally {
     busy = false;
     sendButton.disabled = false;
@@ -780,17 +808,54 @@ async function amazonAction(action){
   await refreshIntegrations();
 }
 
+function openBrowserDock() {
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+  activeWorkspaceView = "chats";
+  setBrowserDockVisible(true);
+}
+function setBrowserDockVisible(visible) {
+  if (!browserView) return;
+  browserView.hidden = !visible;
+  chatView?.classList.toggle("browser-open", visible);
+  if (!chatView?.hidden) {
+    title.textContent = visible
+      ? ((activeConversationTitle && activeConversationTitle !== "New chat" ? activeConversationTitle : "New chat") + " · Browser")
+      : activeConversationTitle;
+  }
+  document.querySelectorAll(".nav-item").forEach(button => {
+    button.classList.toggle("active", button.dataset.view === (visible ? "browser" : activeWorkspaceView));
+  });
+  if (visible) requestAnimationFrame(updateBrowserLayout);
+  else window.kxkoDesktop.browserLayout({visible:false});
+}
 function switchView(view) {
-  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
-  document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === view));
-  title.textContent = view === "chats" ? activeConversationTitle : view[0].toUpperCase() + view.slice(1);
-  if(view!=="browser")window.kxkoDesktop.browserLayout({visible:false});
-  if (view === "browser") updateBrowserLayout();
+  if (view === "browser") {
+    const shouldOpen = browserView?.hidden ?? true;
+    for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+    activeWorkspaceView = "chats";
+    setBrowserDockVisible(shouldOpen);
+    return;
+  }
+  activeWorkspaceView = view;
+  for (const section of document.querySelectorAll(".view")) {
+    section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
+  }
+  if (view === "chats") {
+    setBrowserDockVisible(false);
+    title.textContent = activeConversationTitle;
+  } else {
+    setBrowserDockVisible(false);
+    title.textContent = view[0].toUpperCase() + view.slice(1);
+  }
+  document.querySelectorAll(".nav-item").forEach(button => {
+    button.classList.toggle("active", button.dataset.view === view);
+  });
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
   if (view === "integrations") refreshIntegrations();
   if (view === "settings") refreshRuntime();
 }
+
 if (window.kxkoDesktop?.getAppInfo) {
   window.kxkoDesktop.getAppInfo().then(info => { appInfo.textContent = "Version " + info.version + " · " + info.platform; }).catch(() => { appInfo.textContent = "Desktop workspace"; });
 }
@@ -798,12 +863,17 @@ if (window.kxkoDesktop?.getAppInfo) {
 window.kxkoDesktop.onBrowserState(renderBrowserState);
 window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
 window.kxkoDesktop.onBrowserOpenRequest(command=>{
-  if(!command||typeof command.url!=="string")return;
-  switchView("browser");
-  setValue("browser-address",command.url);
-  window.kxkoDesktop.browserNavigate(command.url);
-  setConnection("Kxko opened a page in the built-in browser","online");
+  if(!command)return;
+  openBrowserDock();
+  if (typeof command.url === "string" && command.url) {
+    setValue("browser-address",command.url);
+    window.kxkoDesktop.browserNavigate(command.url);
+    setConnection("Kxko opened a page in the built-in browser","online");
+  } else if (command.kind === "browser_action") {
+    setConnection("Kxko is inspecting the visible website","online");
+  }
 });
+document.getElementById("browser-close").addEventListener("click",()=>setBrowserDockVisible(false));
 document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
 document.getElementById("browser-back").addEventListener("click",()=>window.kxkoDesktop.browserBack());
 document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());

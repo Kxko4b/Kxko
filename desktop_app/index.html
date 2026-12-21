@@ -37,60 +37,66 @@
       </header>
 
       <section class="view chat-view" id="chat-view">
-        <div class="chat-scroll" id="chat-scroll">
-          <div class="welcome" id="welcome">
-            <div class="welcome-orb"><span>K</span></div>
-            <div class="eyebrow">YOUR AI WORKSPACE</div>
-            <h1>What are we working on?</h1>
-            <p>Chat, build, research and get things done with Kxko.</p>
-            <div class="suggestions">
-              <button class="suggestion" data-prompt="Help me plan a project"><span>✳</span><strong>Plan a project</strong><small>Turn an idea into clear steps</small></button>
-              <button class="suggestion" data-prompt="Help me understand a difficult topic"><span>⌘</span><strong>Learn something</strong><small>Explore a topic together</small></button>
-              <button class="suggestion" data-prompt="Help me debug some code"><span>⌁</span><strong>Write or debug code</strong><small>Work through a technical problem</small></button>
-            </div>
+        <div class="chat-workspace" id="chat-workspace">
+          <aside class="browser-view" id="browser-view" hidden>
+            <div class="browser-toolbar">
+                      <div class="browser-controls"><button class="browser-icon" id="browser-back" title="Back">‹</button><button class="browser-icon" id="browser-forward" title="Forward">›</button><button class="browser-icon" id="browser-reload" title="Reload">↻</button></div>
+                      <form id="browser-address-form" class="browser-address-form"><span>⌕</span><input id="browser-address" autocomplete="off" spellcheck="false" placeholder="Search or enter an address"><button type="submit">Go</button></form>
+                      <button class="browser-icon" id="browser-new-tab" title="New tab">＋</button>
+                      <button class="browser-icon" id="browser-bookmark" title="Bookmark this page">☆</button>
+                      <button class="browser-icon" id="browser-history" title="History">◷</button>
+                      <button class="browser-icon" id="browser-downloads" title="Downloads">↓</button><button class="browser-icon browser-close" id="browser-close" title="Close browser panel" aria-label="Close browser panel">×</button>
+                    </div>
+                    <div class="browser-tabs" id="browser-tabs"></div>
+                    <div class="browser-bookmarks" id="browser-bookmarks"></div>
+                    <div class="browser-panel" id="browser-panel" hidden></div>
+                    <div class="browser-host" id="browser-host"><div class="browser-empty">Your built-in browser is ready.</div></div>
+          </aside>
+          <div class="chat-column" id="chat-column">
+            <div class="chat-scroll" id="chat-scroll">
+                      <div class="welcome" id="welcome">
+                        <div class="welcome-orb"><span>K</span></div>
+                        <div class="eyebrow">YOUR AI WORKSPACE</div>
+                        <h1>What are we working on?</h1>
+                        <p>Chat, build, research and get things done with Kxko.</p>
+                        <div class="suggestions">
+                          <button class="suggestion" data-prompt="Help me plan a project"><span>✳</span><strong>Plan a project</strong><small>Turn an idea into clear steps</small></button>
+                          <button class="suggestion" data-prompt="Help me understand a difficult topic"><span>⌘</span><strong>Learn something</strong><small>Explore a topic together</small></button>
+                          <button class="suggestion" data-prompt="Help me debug some code"><span>⌁</span><strong>Write or debug code</strong><small>Work through a technical problem</small></button>
+                        </div>
+                      </div>
+                      <div class="message-list" id="message-list" hidden aria-live="polite"></div>
+                    </div>
+            
+                    <div class="composer-wrap">
+                      <div class="attachment-preview" id="attachment-preview" hidden></div>
+                      <form id="composer" class="composer">
+                        <textarea id="message-input" rows="1" placeholder="Message Kxko…" aria-label="Message Kxko" disabled></textarea>
+                        <div class="composer-footer">
+                          <div class="composer-tools">
+                            <button type="button" class="tool-btn" id="attach-button">＋ <span>Attach images</span></button>
+                            <label class="control-label">Mode
+                              <select id="mode-select" aria-label="Mode">
+                                <option value="agent">Agent</option><option value="chat" selected>Chat</option><option value="code">Code</option><option value="research">Research</option>
+                              </select>
+                            </label>
+                            <label class="control-label">Effort
+                              <select id="effort-select" aria-label="Effort">
+                                <option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option>
+                              </select>
+                            </label>
+                          </div>
+                          <div class="send-side"><button class="send-btn" type="submit" disabled aria-label="Send message">↑</button></div>
+                        </div>
+                      </form>
+                      <p class="composer-footnote">High effort asks Kxko to inspect, test and verify more thoroughly. Actual model/provider may change during fallback.</p>
+                    </div>
           </div>
-          <div class="message-list" id="message-list" hidden aria-live="polite"></div>
-        </div>
-
-        <div class="composer-wrap">
-          <div class="attachment-preview" id="attachment-preview" hidden></div>
-          <form id="composer" class="composer">
-            <textarea id="message-input" rows="1" placeholder="Message Kxko…" aria-label="Message Kxko" disabled></textarea>
-            <div class="composer-footer">
-              <div class="composer-tools">
-                <button type="button" class="tool-btn" id="attach-button">＋ <span>Attach images</span></button>
-                <label class="control-label">Mode
-                  <select id="mode-select" aria-label="Mode">
-                    <option value="agent">Agent</option><option value="chat" selected>Chat</option><option value="code">Code</option><option value="research">Research</option>
-                  </select>
-                </label>
-                <label class="control-label">Effort
-                  <select id="effort-select" aria-label="Effort">
-                    <option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option>
-                  </select>
-                </label>
-              </div>
-              <div class="send-side"><button class="send-btn" type="submit" disabled aria-label="Send message">↑</button></div>
-            </div>
-          </form>
-          <p class="composer-footnote">High effort asks Kxko to inspect, test and verify more thoroughly. Actual model/provider may change during fallback.</p>
         </div>
       </section>
+      
 
-      <section class="view browser-view" id="browser-view" hidden>
-        <div class="browser-toolbar">
-          <div class="browser-controls"><button class="browser-icon" id="browser-back" title="Back">‹</button><button class="browser-icon" id="browser-forward" title="Forward">›</button><button class="browser-icon" id="browser-reload" title="Reload">↻</button></div>
-          <form id="browser-address-form" class="browser-address-form"><span>⌕</span><input id="browser-address" autocomplete="off" spellcheck="false" placeholder="Search or enter an address"><button type="submit">Go</button></form>
-          <button class="browser-icon" id="browser-new-tab" title="New tab">＋</button>
-          <button class="browser-icon" id="browser-bookmark" title="Bookmark this page">☆</button>
-          <button class="browser-icon" id="browser-history" title="History">◷</button>
-          <button class="browser-icon" id="browser-downloads" title="Downloads">↓</button>
-        </div>
-        <div class="browser-tabs" id="browser-tabs"></div>
-        <div class="browser-bookmarks" id="browser-bookmarks"></div>
-        <div class="browser-panel" id="browser-panel" hidden></div>
-        <div class="browser-host" id="browser-host"><div class="browser-empty">Your built-in browser is ready.</div></div>
-      </section>
+      
 
       <section class="view data-view" id="projects-view" hidden>
         <div class="data-heading"><div class="eyebrow">WORKSPACE</div><h1>Projects</h1><p>Folders and files in Kxko's local workspace.</p><button class="secondary-button" id="refresh-projects">Refresh projects</button></div>
@@ -133,10 +139,7 @@
         <div class="data-heading"><div class="eyebrow">LIVE WORK LOG</div><h1>Activity</h1><p>Real tool calls, file work and inspections performed by Kxko.</p><button class="secondary-button" id="refresh-activity">Refresh activity</button></div>
         <div class="activity-list" id="activity-list"><div class="empty-card">Loading activity…</div></div>
       </section>
-    </main>
-  </div>
-
-  <section class="view data-view settings-view" id="settings-view" hidden>
+<section class="view data-view settings-view" id="settings-view" hidden>
     <div class="data-heading"><div class="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Control how Kxko responds, works and uses connected services.</p></div>
     <div class="settings-workspace">
       <nav class="settings-nav" id="settings-nav">
@@ -205,5 +208,7 @@
       </div>
     </div>
   </section>
+    </main>
+  </div>
 </body>
 </html>
