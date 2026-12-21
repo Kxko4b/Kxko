@@ -261,22 +261,23 @@ def _screen_size():
 
 
 def _kxko_desktop_process_id():
-    """Trust only the app PID whose live executable matches our main-process marker."""
+    """Trust only live Electron PIDs whose executable matches our main-process marker."""
     if os.name != "nt":
         return None
     state_path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck" / "desktop_app.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        pids = state.get("pids", [state.get("pid", 0)])
-        if not isinstance(pids, list):
-            pids = [state.get("pid", 0)]
-        pids = {int(value) for value in pids if str(value).isdigit() and int(value) > 0}
+        raw_pids = state.get("pids", [state.get("pid", 0)])
+        if not isinstance(raw_pids, list):
+            raw_pids = [state.get("pid", 0)]
+        pids = {int(value) for value in raw_pids if str(value).isdigit() and int(value) > 0}
         executable = str(state.get("executable", ""))
         started_at = float(state.get("started_at", 0)) / 1000.0
         if not pids or not executable or time.time() - started_at > 7 * 24 * 3600:
             return None
     except (OSError, ValueError, TypeError):
         return None
+
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -285,14 +286,10 @@ def _kxko_desktop_process_id():
     ]
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(0x1000, False, pid)
-    if not handle:
-        return None
-    try:
-        buffer = ctypes.create_unicode_buffer(32768)
-        size = wintypes.DWORD(len(buffer))
+
+    expected = os.path.normcase(os.path.abspath(executable))
     for pid in pids:
-        handle = kernel32.OpenProcess(0x1000, False, pid)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             continue
         try:
@@ -301,13 +298,11 @@ def _kxko_desktop_process_id():
             if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
                 continue
             actual = os.path.normcase(os.path.abspath(buffer.value))
-            expected = os.path.normcase(os.path.abspath(executable))
             if actual == expected:
                 return pid
         finally:
             kernel32.CloseHandle(handle)
     return None
-
 
 def desktop_action(action, config, budget_state, approved_permission=False):
     """Run one guarded desktop action. budget_state is a dict with a 'used' counter."""
