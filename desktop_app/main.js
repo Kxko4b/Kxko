@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, WebContentsView, session, screen } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 
 let mainWindow;
 let pointerOverlay;
@@ -13,6 +14,7 @@ const browserTabs = new Map();
 let activeBrowserTabId = null;
 let nextBrowserTabId = 1;
 let browserVisible = false;
+let browserDownloadsWired = false;
 const CONTROL_BASE = "http://127.0.0.1:8765";
 
 function readPairingToken() {
@@ -117,6 +119,44 @@ function setBrowserViewBounds(rect) {
     tab.view.setBounds(tab.id === activeBrowserTabId ? bounds : {x:0,y:0,width:0,height:0});
   }
 }
+function wireBrowserDownloads(browserSession) {
+  if (browserDownloadsWired) return;
+  browserDownloadsWired = true;
+  browserSession.on("will-download", (_event, item) => {
+    const id = randomUUID();
+    const filename = String(item.getFilename() || "download").slice(0,240);
+    const record = () => ({
+      id,
+      filename,
+      state: item.getState(),
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes(),
+      savePath: item.getSavePath() || "",
+    });
+    try {
+      item.setSaveDialogOptions({
+        title: "Save browser download",
+        buttonLabel: "Save",
+        defaultPath: path.join(app.getPath("downloads"), filename),
+      });
+    } catch {}
+    const publish = () => {
+      const current = record();
+      if (current.totalBytes > 100 * 1024 * 1024) {
+        try { item.cancel(); } catch {}
+        current.state = "cancelled";
+        current.error = "Downloads are limited to 100 MB in this browser session.";
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("kxko:browser-download", current);
+      }
+    };
+    publish();
+    item.on("updated", publish);
+    item.once("done", publish);
+  });
+}
+
 function createBrowserTab(initialUrl = "https://www.google.com") {
   if (!mainWindow) throw new Error("The Kxko window is not ready.");
   const id = "browser-" + nextBrowserTabId++;
@@ -148,6 +188,7 @@ function createBrowserTab(initialUrl = "https://www.google.com") {
     if (isMainFrame && code !== -3) { tab.loading = false; tab.title = "Page unavailable"; tab.url = validatedURL || tab.url; sendBrowserState(); }
   });
   const browserSession = session.fromPartition("persist:kxko-browser");
+  wireBrowserDownloads(browserSession);
   browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browserSession.setPermissionCheckHandler(() => false);
   activeBrowserTabId = id;
