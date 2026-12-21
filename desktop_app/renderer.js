@@ -336,20 +336,21 @@ function addMessage(message) {
     body.textContent = message.body || "";
   }
   node.append(body);
+  for (const image of body.querySelectorAll("img")) image.addEventListener("load", () => scrollChatToBottom(), {once:true});
   messageList.append(node);
 }
 function renderMessages(items) {
   const signature = items.map(item => item.id).join("|");
-  if (signature === lastMessageSignature) return;
+  if (signature === lastMessageSignature) { scrollChatToBottom(); return; }
   lastMessageSignature = signature;
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
   const last = items[items.length - 1];
   if (requestPending && last?.role === 'user') renderInlineProgress();
   if (last?.role === 'assistant') requestPending = false;
-  messageList.scrollTop = messageList.scrollHeight;
   welcome.hidden = items.length > 0;
   messageList.hidden = items.length === 0;
+  scrollChatToBottom();
 }
 async function refreshMessages() {
   if (!activeConversationId || busy) return;
@@ -391,12 +392,14 @@ async function loadConversations() {
   }
 }
 async function openConversation(id, name) {
+  autoFollowChat = true;
   activeConversationId = id;
   activeConversationTitle = name || "Chat";
   title.textContent = activeConversationTitle;
   await loadConversations();
   lastMessageSignature = "";
   await refreshMessages();
+  scrollChatToBottom(true);
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshMessages, 1500);
 }
@@ -453,7 +456,7 @@ function renderInlineProgress(){
   if(!events.length) list.append(make("div","inline-progress-item","Preparing a response…"));
   card.append(list);
   messageList.append(card);
-  messageList.scrollTop=messageList.scrollHeight;
+  scrollChatToBottom();
 }
 async function sendCurrentMessage() {
   const body = input.value.trim();
@@ -465,6 +468,8 @@ async function sendCurrentMessage() {
   }
   busy = true;
   requestPending = true;
+  autoFollowChat = true;
+  scrollChatToBottom(true);
   requestStartedAt = Date.now();
   liveProgressEvents = [];
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
@@ -494,6 +499,7 @@ async function sendCurrentMessage() {
     await refreshMessages();
     setConnection("Request queued for Kxko", "online");
     messageList.hidden = false; welcome.hidden = true; renderInlineProgress();
+    scrollChatToBottom(true);
   } finally {
     busy = false;
     sendButton.disabled = false;
