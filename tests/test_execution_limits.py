@@ -148,7 +148,7 @@ class ExecutionBudgetTests(unittest.TestCase):
              patch.object(
                  kxko.AIProvider,
                  "_request_ollama_json_with_deadline",
-                 return_value={"message": {"content": "{\\"ok\\": true}"}},
+                 return_value={"message": {"content": json.dumps({"ok": True})}},
              ) as request:
             self.assertEqual(provider.generate_json("system", {}, budget=budget), {"ok": True})
         self.assertAlmostEqual(request.call_args.args[3], 4.25)
@@ -394,9 +394,6 @@ class FailureHandlingTests(unittest.TestCase):
                  patch.object(kxko, "database"), \
                  patch.object(kxko, "get_goals", return_value=[]), \
                  patch.object(kxko, "get_projects", return_value=[]), \
-                 patch.object(kxko, "install_plugin", return_value={
-                     "success": True, "status": "ok", "message": "",
-                 }), \
                  patch.object(kxko, "PersistentRuntime", side_effect=fast_runtime_factory), \
                  patch_main_host(), \
                  patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \
