@@ -1118,11 +1118,11 @@ def activate_replacement_owner_task(messages):
     if owner_instruction_is_continuation(task_description):
         with database_connection() as con:
             active_goal = con.execute(
-                "SELECT id, description, status FROM goals "
+                "SELECT id, description FROM goals "
                 "WHERE status IN ('active','paused') ORDER BY updated DESC LIMIT 1"
             ).fetchone()
             if active_goal:
-                goal_id, goal_description, goal_status = active_goal
+                goal_id, goal_description = active_goal
                 goal_text = str(goal_description or "").casefold()
                 continuation_text = task_description.casefold()
                 model_terms = ("blender", "br648", "koploper", "train", "dmu", "modeling", "modelling", "3d")
