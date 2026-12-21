@@ -169,6 +169,7 @@ class OwnerTaskIsolationTests(unittest.TestCase):
                 "local_datetime": "2026-12-21T18:01:43+01:00",
                 "unix_timestamp": 1797872503,
             },
+            "projects": [{"modified": 1797872000.123456}],
             "owner_messages": [{
                 "message_id": "4da9ce50-33a1-4018-9236-c08a65174460",
                 "text": "Call me on +1 (206) 555-0100",
@@ -178,6 +179,7 @@ class OwnerTaskIsolationTests(unittest.TestCase):
         safe = kxko._v2_sanitise_messages(messages)
         parsed = json.loads(safe[0]["content"])
         self.assertEqual(parsed["current_time"]["unix_timestamp"], 1797872503)
+        self.assertEqual(parsed["projects"][0]["modified"], 1797872000.123456)
         self.assertEqual(
             parsed["owner_messages"][0]["message_id"],
             "4da9ce50-33a1-4018-9236-c08a65174460",

@@ -231,10 +231,13 @@ def _v2_redact_text(value, max_string_chars=200000):
     text_value = str(value)
     protected = {}
 
-    def protect(match):
+    def protect_value(original):
         token = "__KXKO_PROTECTED_" + str(len(protected)) + "__"
-        protected[token] = match.group(0)
+        protected[token] = original
         return token
+
+    def protect(match):
+        return protect_value(match.group(0))
 
     text_value = re.sub(
         r"\b\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d"
@@ -243,8 +246,8 @@ def _v2_redact_text(value, max_string_chars=200000):
         text_value,
     )
     text_value = re.sub(
-        r"(?<=[:\[,])(\s*)(-?\d{8,14})(?=\s*[,}\]])",
-        lambda m: m.group(1) + protect(m),
+        r"(?<=[:\[,])(\s*)(-?\d{8,14}(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}\]])",
+        lambda m: m.group(1) + protect_value(m.group(2)),
         text_value,
     )
     text_value = _core_redaction.apply_redaction_patterns(text_value)
