@@ -42,6 +42,9 @@ class DesktopMessageRoutingTests(unittest.TestCase):
             "How does a database index work?",
             "How do I build a website?",
             "How do I fix a broken Python script?",
+            "Can you tell me how to model a train in Blender?",
+            "Show me how to model a train in Blender.",
+            "I want to learn how to model in Blender.",
             "Explain the difference between mitosis and meiosis.",
             "Why does rain form?",
         ):
@@ -58,6 +61,11 @@ class DesktopMessageRoutingTests(unittest.TestCase):
             "The settings don't show.",
             "The assistant isn't answering my requests.",
             "The browser should be docked beside chat.",
+            "Can you model a train in Blender?",
+            "model in blender",
+            "Please model a detailed British steam locomotive in Blender.",
+            "Sculpt a wheel assembly in Blender.",
+            "Render the finished locomotive.",
         ):
             with self.subTest(message=message):
                 self.assertTrue(desktop_message_requests_execution(message))
