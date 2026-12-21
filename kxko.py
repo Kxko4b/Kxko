@@ -11020,11 +11020,15 @@ def main():
             print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
             return RuntimeStep(reason="owner_stop")
 
-        if succeeded:
-            if continuous_agent_enabled():
-                print("KXKO V2: persistent tool session handled this dispatch.")
-            else:
-                continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
+        if succeeded and continuous_agent_enabled():
+            print("KXKO V2: persistent tool session handled this dispatch.")
+
+        # One owner-work dispatch is the only execution unit. Do not invoke
+        # continue_active_task_batch() here: it re-enters autonomous_cycle()
+        # several times inside one supervisor dispatch, recreating the nested
+        # cycle scheduler that the persistent runtime replaces. Legacy task
+        # checkpoints remain readable; the next PersistentRuntime dispatch
+        # resumes them through the single owner-work path.
 
         completed_dispatches += 1
         delay = 0.1
