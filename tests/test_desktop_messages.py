@@ -76,6 +76,66 @@ class DesktopMessageRoutingTests(unittest.TestCase):
         self.assertEqual(creation["intent"], "execute")
         self.assertEqual(how_to["intent"], "answer")
 
+
+    def test_direct_task_correction_overrides_a_wrong_semantic_answer_route(self):
+        message = "Nono. you should model the BR648 in blender"
+
+        result = classify_desktop_message_intent(
+            message,
+            [
+                {"role": "assistant", "body": "I am working on Roblox Studio."},
+                {"role": "user", "body": message},
+            ],
+            lambda *args, **kwargs: {
+                "intent": "answer",
+                "confidence": 0.99,
+                "reason": "The owner is continuing a conversation.",
+            },
+        )
+
+        self.assertEqual(result["intent"], "execute")
+        self.assertIn("direct owner instruction", result["reason"].lower())
+        from kxko_runtime.desktop_messages import (
+            desktop_message_has_explicit_action_request,
+            desktop_message_is_explicit_task_correction,
+        )
+        self.assertTrue(desktop_message_has_explicit_action_request(message))
+        self.assertTrue(desktop_message_is_explicit_task_correction(message))
+
+    def test_direct_requests_are_execute_but_how_to_questions_remain_answers(self):
+        def answer_classifier(*args, **kwargs):
+            return {"intent": "answer", "confidence": 0.99, "reason": "Model said answer."}
+
+        direct = classify_desktop_message_intent(
+            "You should model the BR648 in Blender.", [], answer_classifier
+        )
+        how_to = classify_desktop_message_intent(
+            "How do I model the BR648 in Blender?", [], answer_classifier
+        )
+        status = classify_desktop_message_intent(
+            "What are you currently doing?", [], answer_classifier
+        )
+
+        self.assertEqual(direct["intent"], "execute")
+        self.assertEqual(how_to["intent"], "answer")
+        self.assertEqual(status["intent"], "answer")
+
+    def test_correction_detector_requires_a_new_action(self):
+        from kxko_runtime.desktop_messages import desktop_message_is_explicit_task_correction
+
+        self.assertTrue(desktop_message_is_explicit_task_correction(
+            "No, I mean, model the BR648 in Blender."
+        ))
+        self.assertTrue(desktop_message_is_explicit_task_correction(
+            "Actually, you should create the station in Blender."
+        ))
+        self.assertFalse(desktop_message_is_explicit_task_correction(
+            "No, what are you currently doing?"
+        ))
+        self.assertFalse(desktop_message_is_explicit_task_correction(
+            "No, how do I model a train?"
+        ))
+
     def test_semantic_classifier_accepts_only_supported_routes(self):
         for result in (
             {"intent": "maybe", "confidence": 0.8, "reason": "unclear"},
