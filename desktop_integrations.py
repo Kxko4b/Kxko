@@ -544,6 +544,54 @@ def google_calendar_upcoming(max_results: int = 20) -> dict[str, Any]:
     return {"success": True, "events": events, "count": len(events)}
 
 
+def github_repositories(max_results: int = 20) -> dict[str, Any]:
+    token = _secret("github")
+    if not token:
+        return {"success": False, "error": "Connect GitHub in Kxko Settings → Integrations first."}
+    max_results = max(1, min(100, int(max_results)))
+    data = _request_json(
+        "https://api.github.com/user/repos?" + urllib.parse.urlencode({
+            "sort": "updated", "direction": "desc", "per_page": max_results,
+            "affiliation": "owner,collaborator,organization_member",
+        }),
+        token, host="api.github.com",
+    )
+    if not isinstance(data, list):
+        return {"success": False, "error": "GitHub returned an unexpected repository list."}
+    repos = [
+        {
+            "full_name": str(item.get("full_name") or "")[:180],
+            "description": str(item.get("description") or "")[:500],
+            "private": bool(item.get("private")),
+            "default_branch": str(item.get("default_branch") or "")[:100],
+            "html_url": str(item.get("html_url") or "")[:500],
+            "updated_at": str(item.get("updated_at") or "")[:80],
+        }
+        for item in data if isinstance(item, dict)
+    ]
+    return {"success": True, "repositories": repos, "count": len(repos)}
+
+
+def supabase_project_details(project_ref: str) -> dict[str, Any]:
+    token = _secret("supabase")
+    if not token:
+        return {"success": False, "error": "Connect Supabase in Kxko Settings → Integrations first."}
+    ref = str(project_ref or "").strip()
+    if not ref or len(ref) > 64 or not all(ch.isalnum() or ch in "-_" for ch in ref):
+        raise ValueError("Invalid Supabase project reference.")
+    data = _request_json(
+        "https://api.supabase.com/v1/projects/" + urllib.parse.quote(ref, safe=""),
+        token, host="api.supabase.com",
+    )
+    if not isinstance(data, dict):
+        return {"success": False, "error": "Supabase returned unexpected project metadata."}
+    permitted = (
+        "id", "ref", "name", "organization_id", "region", "status",
+        "created_at", "database", "cloud_provider",
+    )
+    return {"success": True, "project": {key: data.get(key) for key in permitted if key in data}}
+
+
 def integration_status() -> dict[str, Any]:
     store = _read_store()
     google = store.get("google") if isinstance(store.get("google"), dict) else {}
