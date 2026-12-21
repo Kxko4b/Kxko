@@ -92,10 +92,150 @@ function make(tag, className, value) {
   if (value !== undefined) node.textContent = value;
   return node;
 }
+function renderInlineMarkdown(parent, source) {
+  const pattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))|(!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\))|(\*\*(.+?)\*\*)|(\*([^*]+)\*)|(~~(.+?)~~)|(https?:\/\/[^\s<>]+)/g;
+  let cursor = 0, match;
+  while ((match = pattern.exec(source)) !== null) {
+    if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
+    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[12];
+    if (linkUrl || bareUrl) {
+      const href = linkUrl || bareUrl;
+      try {
+        const parsed = new URL(href);
+        if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("unsafe URL");
+        const link = document.createElement("a");
+        link.href = parsed.href;
+        link.textContent = match[2] || bareUrl;
+        link.rel = "noopener noreferrer";
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          switchView("browser");
+          setValue("browser-address", parsed.href);
+          window.kxkoDesktop.browserNavigate(parsed.href);
+        });
+        parent.append(link);
+      } catch { parent.append(document.createTextNode(match[0])); }
+    } else if (imageUrl) {
+      try {
+        const parsed = new URL(imageUrl);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new Error("unsafe image");
+        const img = document.createElement("img");
+        img.src = parsed.href;
+        img.alt = match[5] || "Attached image";
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        img.className = "markdown-image";
+        parent.append(img);
+      } catch { parent.append(document.createTextNode(match[0])); }
+    } else if (match[8]) {
+      const strong = document.createElement("strong");
+      strong.textContent = match[8];
+      parent.append(strong);
+    } else if (match[10]) {
+      const em = document.createElement("em");
+      em.textContent = match[10];
+      parent.append(em);
+    } else if (match[11]) {
+      const del = document.createElement("del");
+      del.textContent = match[11];
+      parent.append(del);
+    }
+    cursor = pattern.lastIndex;
+  }
+  if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
+}
+function renderMarkdown(container, source) {
+  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+  const fence = String.fromCharCode(96).repeat(3);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index++; continue; }
+    if (line.trimStart().startsWith(fence)) {
+      const language = line.trim().slice(fence.length).trim().slice(0, 40);
+      index++;
+      const codeLines = [];
+      while (index < lines.length && !lines[index].trimStart().startsWith(fence)) codeLines.push(lines[index++]);
+      if (index < lines.length) index++;
+      const block = make("section", "markdown-code-block");
+      const header = make("div", "markdown-code-header");
+      header.append(make("span", "", language || "Code"));
+      const copy = make("button", "", "Copy");
+      copy.type = "button";
+      const codeText = codeLines.join("\n");
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(codeText);
+          copy.textContent = "Copied";
+          setTimeout(() => { copy.textContent = "Copy"; }, 1200);
+        } catch { copy.textContent = "Unavailable"; }
+      });
+      header.append(copy);
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = codeText;
+      if (language) code.dataset.language = language;
+      pre.append(code);
+      block.append(header, pre);
+      container.append(block);
+      continue;
+    }
+    const heading = line.match(/^ {0,3}(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const el = document.createElement("h" + heading[1].length);
+      renderInlineMarkdown(el, heading[2].replace(/\s+#+\s*$/, ""));
+      container.append(el);
+      index++;
+      continue;
+    }
+    if (/^ {0,3}(---+|___+|\*\*\*+)\s*$/.test(line)) {
+      container.append(document.createElement("hr"));
+      index++;
+      continue;
+    }
+    const listMatch = line.match(/^ {0,3}([-*+]|\d+\.)\s+(.+)$/);
+    if (listMatch) {
+      const ordered = /^\d/.test(listMatch[1]);
+      const list = document.createElement(ordered ? "ol" : "ul");
+      const itemPattern = ordered ? /^ {0,3}\d+\.\s+(.+)$/ : /^ {0,3}[-*+]\s+(.+)$/;
+      while (index < lines.length) {
+        const item = lines[index].match(itemPattern);
+        if (!item) break;
+        const li = document.createElement("li");
+        renderInlineMarkdown(li, item[1]);
+        list.append(li);
+        index++;
+      }
+      container.append(list);
+      continue;
+    }
+    const paragraphLines = [line];
+    index++;
+    while (index < lines.length && lines[index].trim() &&
+      !/^ {0,3}(#{1,4}\s|[-*+]\s|\d+\.\s|>|---+$)/.test(lines[index]) &&
+      !lines[index].trimStart().startsWith(fence)) {
+      paragraphLines.push(lines[index++]);
+    }
+    const paragraph = document.createElement("p");
+    paragraphLines.forEach((value, lineIndex) => {
+      if (lineIndex) paragraph.append(document.createElement("br"));
+      renderInlineMarkdown(paragraph, value);
+    });
+    container.append(paragraph);
+  }
+}
+
 function addMessage(message) {
   const node = make("article", "chat-message " + (message.role === "user" ? "from-user" : "from-assistant"));
   node.append(make("div", "message-role", message.role === "user" ? "You" : "Kxko"));
-  node.append(make("div", "message-body", message.body || ""));
+  const body = make("div", "message-body");
+  if (message.role === "assistant") {
+    body.classList.add("markdown-body");
+    renderMarkdown(body, message.body || "");
+  } else {
+    body.textContent = message.body || "";
+  }
+  node.append(body);
   messageList.append(node);
 }
 function renderMessages(items) {
