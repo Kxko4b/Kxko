@@ -1,6 +1,6 @@
 """Local Wi-Fi control server for the Kxko phone control deck."""
 from __future__ import annotations
-import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime
+import argparse, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime, sqlite3, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -14,7 +14,7 @@ BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 STATUS_FILE = BASE / "desktop_status.json"
 ACTIVITY_FILE = STATE_DIR / "activity.json"
 TOOL_ACTIVITY_FILE = BASE / "activity_events.jsonl"
-SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"
+SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"\nAGENT_DB = ROOT / "memory" / "kxko.db"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
@@ -221,8 +221,32 @@ class Handler(BaseHTTPRequestHandler):
                 kind = "image/svg+xml; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
-        if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications"):
+        if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications") or path.startswith("/api/chat/"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            if path == "/api/chat/conversations":
+                try:
+                    with sqlite3.connect(AGENT_DB, timeout=5) as con:
+                        rows = con.execute(
+                            "SELECT id, title, created_at, updated_at FROM desktop_conversations ORDER BY updated_at DESC LIMIT 100"
+                        ).fetchall()
+                    return self.reply(200, {"ok": True, "conversations": [
+                        {"id": row[0], "title": row[1], "created_at": row[2], "updated_at": row[3]} for row in rows
+                    ]})
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "Kxko database is not ready. Start the Kxko agent first."})
+            if path.startswith("/api/chat/conversations/") and path.endswith("/messages"):
+                conversation_id = path[len("/api/chat/conversations/"):-len("/messages")].strip("/")
+                try:
+                    with sqlite3.connect(AGENT_DB, timeout=5) as con:
+                        rows = con.execute(
+                            "SELECT id, role, body, created_at FROM desktop_messages WHERE conversation_id=? ORDER BY created_at, rowid",
+                            (conversation_id,)
+                        ).fetchall()
+                    return self.reply(200, {"ok": True, "messages": [
+                        {"id": row[0], "role": row[1], "body": row[2], "created_at": row[3]} for row in rows
+                    ]})
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "Kxko database is not ready."})
             if path == "/api/activity":
                 return self.reply(200, {"ok": True, "items": self.server.activity.recent()})
             if path == "/api/media":
@@ -257,6 +281,53 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "received": len(clean), "last_sync": self.server.discord_last_sync})
             except (ValueError, UnicodeError, json.JSONDecodeError) as error:
                 return self.reply(400, {"error": str(error)[:160]})
+        if request_path == "/api/chat/conversations":
+            try:
+                payload = self.read_body()
+                conversation_id = str(uuid.uuid4())
+                title = str(payload.get("title") or "New chat").strip()[:120] or "New chat"
+                timestamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+                with sqlite3.connect(AGENT_DB, timeout=5) as con:
+                    con.execute(
+                        "INSERT INTO desktop_conversations(id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                        (conversation_id, title, timestamp, timestamp)
+                    )
+                return self.reply(201, {"ok": True, "conversation": {"id": conversation_id, "title": title}})
+            except sqlite3.Error:
+                return self.reply(503, {"error": "Kxko database is not ready. Start the Kxko agent first."})
+        if request_path.startswith("/api/chat/conversations/") and request_path.endswith("/messages"):
+            conversation_id = request_path[len("/api/chat/conversations/"):-len("/messages")].strip("/")
+            try:
+                uuid.UUID(conversation_id)
+                payload = self.read_body()
+                body = str(payload.get("body") or "").strip()
+                if not body or len(body) > 12000:
+                    return self.reply(400, {"error": "Message must contain 1–12000 characters."})
+                message_id = str(uuid.uuid4())
+                timestamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+                with sqlite3.connect(AGENT_DB, timeout=5) as con:
+                    exists = con.execute(
+                        "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
+                    ).fetchone()
+                    if not exists:
+                        return self.reply(404, {"error": "Conversation not found."})
+                    con.execute(
+                        "INSERT INTO desktop_messages(id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)",
+                        (message_id, conversation_id, body, timestamp)
+                    )
+                    con.execute(
+                        "INSERT INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, 'message', ?, ?)",
+                        (message_id, conversation_id, body, timestamp)
+                    )
+                    con.execute(
+                        "UPDATE desktop_conversations SET title=CASE WHEN title='New chat' THEN ? ELSE title END, updated_at=? WHERE id=?",
+                        (body[:72], timestamp, conversation_id)
+                    )
+                return self.reply(202, {"ok": True, "message_id": message_id, "status": "queued"})
+            except ValueError:
+                return self.reply(400, {"error": "Invalid conversation ID."})
+            except sqlite3.Error:
+                return self.reply(503, {"error": "Kxko database is not ready. Start the Kxko agent first."})
         if request_path != "/api/action": return self.reply(404, {"error": "Not found."})
         try:
             action = self.read_body().get("action")
