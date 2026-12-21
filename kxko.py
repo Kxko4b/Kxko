@@ -7593,39 +7593,60 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 str(item)[:100] for item in arguments.get("message_ids", [])
                 if isinstance(item, str) and item.strip()
             })
-            if owner_task_messages:
-                latest_owner_message = owner_task_messages[-1]
-                if isinstance(latest_owner_message, (list, tuple)) and len(latest_owner_message) > 1:
-                    expected_message_id = str(latest_owner_message[0] or "").strip()
-                    expected_conversation_id = str(latest_owner_message[1] or "").strip()
-                    if expected_message_id and expected_conversation_id:
-                        # Bind every owner reply to the exact injected message.
-                        # The model does not need to invent or restate its IDs.
-                        message_ids = [expected_message_id]
-                        conversation_id = expected_conversation_id
+            requested_ids = set(message_ids)
+            pending_rows = pending_phone_messages(limit=40)
+            matching_pending = [
+                row for row in pending_rows
+                if isinstance(row, (list, tuple)) and len(row) > 1
+                and str(row[0] or "").strip() in requested_ids
+            ]
+            if not matching_pending and not requested_ids and len(pending_rows) == 1:
+                matching_pending = [pending_rows[0]]
+            if matching_pending:
+                latest_owner_message = matching_pending[-1]
             else:
-                # The owner may message Kxko while an existing task is running.
-                # Resolve the live-injected ID against the pending local inbox;
-                # never trust a model-generated or stale conversation target.
-                pending_rows = pending_phone_messages(limit=40)
-                requested_ids = set(message_ids)
-                matching_rows = [
-                    row for row in pending_rows
-                    if isinstance(row, (list, tuple)) and len(row) > 1
-                    and str(row[0] or "").strip() in requested_ids
-                ]
-                if not matching_rows and not requested_ids and len(pending_rows) == 1:
-                    matching_rows = [pending_rows[0]]
-                if not matching_rows:
+                processed_rows = []
+                if requested_ids:
+                    placeholders = ",".join("?" for _ in requested_ids)
+                    with database_connection() as con:
+                        processed_rows = con.execute(
+                            "SELECT id, conversation_id FROM phone_inbox "
+                            "WHERE processed_at IS NOT NULL AND id IN (" + placeholders + ")",
+                            tuple(sorted(requested_ids)),
+                        ).fetchall()
+                    if processed_rows and len(processed_rows) == len(requested_ids):
+                        # Another path (for example the autonomous chat answer) already
+                        # acknowledged these owner messages. Treat the reply as satisfied
+                        # instead of looping on a stale pending requirement.
+                        return {
+                            "success": True,
+                            "delivered": True,
+                            "already_processed": True,
+                            "channel": "desktop"
+                            if any(
+                                str(row[1] or "") == conversation_id
+                                for row in processed_rows
+                            )
+                            else "phone",
+                            "conversation_id": conversation_id
+                            or str(processed_rows[-1][1] or ""),
+                            "message_ids_processed": sorted(str(row[0]) for row in processed_rows),
+                            "note": "These owner messages were already answered or acknowledged; no duplicate reply was sent.",
+                        }
+                if owner_task_messages:
+                    latest_owner_message = owner_task_messages[-1]
+                else:
                     raise ValueError(
                         "phone_reply must reference a currently pending owner message "
                         "injected into this session."
                     )
-                latest_owner_message = matching_rows[-1]
+            if isinstance(latest_owner_message, (list, tuple)) and len(latest_owner_message) > 1:
                 expected_message_id = str(latest_owner_message[0] or "").strip()
                 expected_conversation_id = str(latest_owner_message[1] or "").strip()
                 if not expected_message_id or not expected_conversation_id:
                     raise ValueError("The pending owner message has no valid reply target.")
+                # Bind the reply to the exact owner message; never trust a
+                # model-generated or stale conversation target.
                 message_ids = [expected_message_id]
                 conversation_id = expected_conversation_id
             if not conversation_id or not body:
@@ -8499,16 +8520,33 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         # Poll between model turns so owner corrections are not stuck waiting
         # for a long-running task to finish.
         receive_phone_messages(include_permissions=False)
-        return [
-            {
+        rows = []
+        for row in pending_phone_messages(limit=40):
+            if not isinstance(row, (list, tuple)) or len(row) <= 3:
+                continue
+            owner_text = split_desktop_request_body(str(row[3]))[0].strip()
+            if not owner_text and str(row[2]) == "desktop_chat":
+                owner_text = "Please inspect the attached image(s) and describe what you see."
+            if not owner_text:
+                continue
+            rows.append({
                 "message_id": str(row[0]),
                 "conversation_id": str(row[1]),
                 "type": str(row[2]),
-                "text": str(row[3]),
-            }
-            for row in pending_phone_messages(limit=40)
-            if isinstance(row, (list, tuple)) and len(row) > 3
-        ]
+                "text": owner_text,
+            })
+        return rows
+
+    def owner_message_is_pending(message_id):
+        target = str(message_id or "").strip()
+        if not target:
+            return False
+        with database_connection() as con:
+            row = con.execute(
+                "SELECT 1 FROM phone_inbox WHERE id=? AND processed_at IS NULL",
+                (target,),
+            ).fetchone()
+        return row is not None
 
     agent = ContinuousToolAgent(
         transport=budgeted_v2_transport,
@@ -8521,6 +8559,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         is_tool_failure=action_result_failed,
         before_tool_execute=before_tool_execute,
         poll_owner_messages=poll_live_owner_messages,
+        owner_message_pending=owner_message_is_pending,
         acknowledge_owner_messages=mark_phone_messages_processed,
         max_parallel_tools=4,
         max_conversation_messages=140,
@@ -9132,8 +9171,7 @@ def autonomous_cycle(run_deadline=None):
                 row[0],
                 row[1],
                 "desktop_task" if row[0] in semantic_task_ids else row[2],
-                split_desktop_request_body(row[3])[0]
-                if row[2] in {"desktop_chat", "desktop_task"} else row[3],
+                split_desktop_request_body(row[3])[0],
             )
             for row in phone_messages
             if row[0] not in answered_chat_ids

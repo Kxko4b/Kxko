@@ -676,7 +676,19 @@ class AgentExecutionMixin:
                     processed = result.get("message_ids_processed", [])
                     if isinstance(processed, list):
                         replied_ids.update(str(message_id) for message_id in processed if message_id)
-        return [row for message_id, row in pending.items() if message_id not in replied_ids]
+        pending_rows = [row for message_id, row in pending.items() if message_id not in replied_ids]
+        if self.owner_message_pending is not None:
+            still_pending = []
+            for row in pending_rows:
+                try:
+                    if self.owner_message_pending(row["message_id"]):
+                        still_pending.append(row)
+                except Exception:
+                    # If the host cannot confirm inbox state, keep the conservative
+                    # behaviour and require the transcript's delivered reply.
+                    still_pending.append(row)
+            pending_rows = still_pending
+        return pending_rows
 
     def _owner_reply_required_result(self, pending: list[dict[str, str]]) -> dict[str, Any]:
         ids = [row["message_id"] for row in pending]

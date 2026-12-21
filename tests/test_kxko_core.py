@@ -98,6 +98,15 @@ class RedactionTests(unittest.TestCase):
         rendered = core_redaction.redact_sensitive({"api_key": "secret-value"})
         self.assertNotIn("secret-value", rendered)
 
+    def test_redaction_preserves_uuids_while_redacting_phone_numbers(self):
+        message_id = "4da9ce50-33a1-4018-9236-c08a65174460"
+        rendered = core_redaction.redact_sensitive(
+            "message_id=" + message_id + " contact +1 (206) 555-0100"
+        )
+        self.assertIn(message_id, rendered)
+        self.assertIn("[REDACTED_PHONE]", rendered)
+        self.assertNotIn("555-0100", rendered)
+
 
 class StorageFoundationTests(unittest.TestCase):
     def test_bootstrap_creates_schema_idempotently_with_wal(self):

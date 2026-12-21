@@ -236,8 +236,7 @@ def _v2_redact_text(value, max_string_chars=200000):
         protect,
         text_value,
     )
-    for pattern, replacement in _REDACTION_PATTERNS:
-        text_value = pattern.sub(replacement, text_value)
+    text_value = _core_redaction.apply_redaction_patterns(text_value)
     for token, original in protected_dates.items():
         text_value = text_value.replace(token, original)
     return text_value[:max_string_chars]

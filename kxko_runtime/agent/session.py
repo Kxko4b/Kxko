@@ -49,6 +49,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         is_tool_failure: Callable[[Any], bool] | None = None,
         before_tool_execute: Callable[[dict[str, Any]], None] | None = None,
         poll_owner_messages: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+        owner_message_pending: Callable[[str], bool] | None = None,
         acknowledge_owner_messages: Callable[[Iterable[str]], Any] | None = None,
         owner_poll_interval_seconds: float = 3.0,
         max_parallel_tools: int = 4,
@@ -79,6 +80,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         self.is_tool_failure = is_tool_failure or self._is_failure
         self.before_tool_execute = before_tool_execute
         self.poll_owner_messages = poll_owner_messages
+        self.owner_message_pending = owner_message_pending
         self.acknowledge_owner_messages = acknowledge_owner_messages
         self.owner_poll_interval_seconds = max(0.25, min(15.0, float(owner_poll_interval_seconds)))
         self._owner_message_buffer: dict[str, Mapping[str, Any]] = {}
