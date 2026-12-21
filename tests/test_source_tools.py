@@ -112,6 +112,29 @@ class RepositorySourceToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             kxko.execute_action({"type": "read_file", "path": str(secret)})
 
+    def test_credential_store_paths_remain_denied(self):
+        protected_paths = (
+            self.root / ".env",
+            self.root / ".env.production.local",
+            self.root / "credentials.json",
+            self.root / "oauth_token.txt",
+            self.root / "id_ed25519",
+            self.root / "private.pem",
+            self.root / ".ssh" / "config",
+        )
+        for path in protected_paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("NOT A REAL SECRET\n", encoding="utf-8")
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    kxko.execute_action({"type": "read_file", "path": str(path)})
+
+    def test_safe_environment_examples_remain_readable(self):
+        sample = self.root / ".env.example"
+        sample.write_text("PUBLIC_SETTING=example\n", encoding="utf-8")
+        result = kxko.execute_action({"type": "read_file", "path": str(sample)})
+        self.assertIn("PUBLIC_SETTING=example", result)
+
     def test_write_file_can_create_repository_source_file(self):
         target = self.root / "src" / "new_module.py"
         result = kxko.execute_action({
