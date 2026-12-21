@@ -44,7 +44,7 @@ def split_desktop_request_body(body: object) -> tuple[str, str]:
 _ACTION_VERBS = re.compile(
     r"\b(?:build|create|develop|implement|write|code|fix|repair|debug|test|run|"
     r"change|update|modify|improve|make|generate|design|install|configure|deploy|"
-    r"open|browse|click|inspect|verify|research|investigate|search|find|look\\s+up|check|confirm|read|"
+    r"open|browse|click|inspect|verify|research|investigate|search|find|look\s+up|check|confirm|read|"
     r"edit|add|remove|delete|set\s+up|look\s+into|work\s+on|continue|resume|"
     r"launch|start|begin|compare\s+sources)\b",
     re.IGNORECASE,
