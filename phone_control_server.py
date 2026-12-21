@@ -370,6 +370,13 @@ class Handler(BaseHTTPRequestHandler):
                         token = str(payload.get("token") or "")
                         result = desktop_integrations.connect(provider, token)
                         return self.reply(200, {"ok": True, "result": result})
+                    if operation == "start" and provider == "google":
+                        payload = self.read_body()
+                        result = desktop_integrations.begin_google_oauth(
+                            str(payload.get("client_id") or ""),
+                            str(payload.get("client_secret") or ""),
+                        )
+                        return self.reply(200, {"ok": True, "result": result})
                     if operation == "disconnect":
                         desktop_integrations.disconnect(provider)
                         return self.reply(200, {"ok": True, "message": "Integration disconnected."})
