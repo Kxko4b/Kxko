@@ -24,12 +24,12 @@ The desktop client reads the pairing token from %LOCALAPPDATA%\KxkoControlDeck\c
 
 ## Workspace
 
-- **Chat:** persistent conversations, Chat / Agent / Code / Research modes, Low / Medium / High effort, image attachments, compact progress events and rich Markdown answers.
-- **Browser:** embedded Chromium tabs, address/search bar, back/forward/reload, bookmarks, local history, download status and save prompts. Only HTTP(S) URLs are accepted; site permission requests are denied by default.
-- **Visible cursor:** a transparent click-through overlay displays real desktop mouse movement/click telemetry emitted by the guarded desktop-input tool. It is not a simulated activity indicator. The current overlay follows the primary display.
+- **Chat:** persistent conversations, Chat / Agent / Code / Research modes, Low / Medium / High effort, image attachments, compact progress events, rich Markdown answers and automatic follow-to-bottom while the reader is already at the bottom.
+- **Browser:** an optional Chromium pane docked to the left of chat. Kxko opens it when it needs to show a research page or test a website; it can also be opened manually. It includes tabs, address/search bar, back/forward/reload, bookmarks, local history, download status and save prompts. Only HTTP(S) URLs are accepted; site permission requests are denied by default.
+- **Visible cursor:** website tests show an animated cursor inside the visible browser pane and send actual input events to the BrowserView. The separate transparent overlay displays native desktop mouse movement/click telemetry and follows the primary display.
 - **Projects:** lists top-level files and folders in Kxko's local workspace.
 - **Activity:** displays recorded Kxko tool-use events.
-- **Settings:** General, Behaviour, Responses, Models & intelligence, Browser, Agent & permissions, Appearance, Privacy and Advanced preferences.
+- **Settings:** a full in-workspace, scrollable page with General, Behaviour, Responses, Models & intelligence, Browser, Agent & permissions, Appearance, Privacy and Advanced preferences.
 
 ## Integrations
 
@@ -76,4 +76,4 @@ The desktop workflow runs Python compilation, Electron JavaScript syntax checks,
 - Projects view is a workspace browser, not a full editor.
 - GitHub and Supabase connectors are read-only; Google Workspace access is read-only. Google OAuth requires the user's own OAuth client setup.
 - Desktop cursor overlay currently tracks the primary display; multi-monitor cursor overlays are not implemented.
-- Website DOM automation is not yet a full separate browser-control protocol; Kxko can open pages in the embedded browser and use its existing browser/desktop tools.
+- Visible browser inspection returns the page's visible text and button/link labels. Safe, uniquely labelled non-submit button/link clicks are visibly animated and checked afterwards. Form submissions and labels indicating sensitive actions are blocked.
