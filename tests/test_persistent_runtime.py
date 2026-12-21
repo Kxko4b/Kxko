@@ -45,11 +45,17 @@ class PersistentRuntimeTests(unittest.TestCase):
 
         def dispatch():
             calls.append(1)
+            if len(calls) == 1:
+                return None
             stop.set()
-            return RuntimeStep()
+            return RuntimeStep(worked=True)
 
-        runtime = PersistentRuntime(dispatch, stop_event=stop)
-        self.assertEqual(runtime.run(), 1)
+        runtime = PersistentRuntime(
+            dispatch,
+            stop_event=stop,
+            wait=lambda event, timeout: False,
+        )
+        self.assertEqual(runtime.run(), 2)
 
 
 if __name__ == "__main__":
