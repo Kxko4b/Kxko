@@ -115,7 +115,7 @@ class PersistentRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(runtime.run(max_dispatches=2), 2)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(waits, [])
+        self.assertEqual(len(waits), 1)
 
 
 if __name__ == "__main__":
