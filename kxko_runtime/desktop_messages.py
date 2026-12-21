@@ -43,10 +43,12 @@ def split_desktop_request_body(body: object) -> tuple[str, str]:
 
 _ACTION_VERBS = re.compile(
     r"\b(?:build|create|develop|implement|write|code|fix|repair|debug|test|run|"
-    r"change|update|modify|improve|make|generate|design|install|configure|deploy|"
-    r"open|browse|click|inspect|verify|research|investigate|search|find|look\s+up|check|confirm|read|"
-    r"edit|add|remove|delete|set\s+up|look\s+into|work\s+on|continue|resume|"
-    r"launch|start|begin|compare\s+sources)\b",
+    r"change|update|modify|improve|make|generate|design|model|sculpt|mesh|"
+    r"texture|rig|animate|render|retopologize|retopology|uv\s+unwrap|"
+    r"install|configure|deploy|open|browse|click|inspect|verify|research|"
+    r"investigate|search|find|look\s+up|check|confirm|read|edit|add|remove|"
+    r"delete|set\s+up|look\s+into|work\s+on|continue|resume|launch|start|"
+    r"begin|compare\s+sources)\b",
     re.IGNORECASE,
 )
 _FAILURE_REPORT = re.compile(
@@ -65,8 +67,11 @@ _DESIRED_BEHAVIOUR = re.compile(
     re.IGNORECASE,
 )
 _INFORMATIONAL_OPENING = re.compile(
-    r"^\s*(?:what\s+is|what\s+are|why\s+(?:is|are|does|do)|how\s+do\s+i|"
-    r"how\s+does|how\s+can\s+i|explain|describe|tell\s+me\s+about|"
+    r"^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:explain|describe|"
+    r"tell\s+me\s+how)|show\s+me\s+how|teach\s+me\s+how|"
+    r"i\s+want\s+to\s+learn\s+(?:how\s+)?to|what\s+is|what\s+are|"
+    r"why\s+(?:is|are|does|do)|how\s+do\s+i|how\s+does|how\s+can\s+i|"
+    r"explain|describe|tell\s+me\s+about|"
     r"compare\s+(?:the\s+)?(?:difference|meaning))\b",
     re.IGNORECASE,
 )
@@ -79,8 +84,8 @@ def desktop_message_requests_execution(body: object) -> bool:
     if not text:
         return False
     if _INFORMATIONAL_OPENING.search(text):
-        # "How do I build/fix/run X?" asks for an explanation, not for Kxko
-        # to take over the task. Owners can explicitly ask Kxko to do the work.
+        # "How do I model a train?" asks for instructions, not for Kxko to take
+        # over the task. "Can you model a train?" is a direct creation request.
         return False
     return bool(
         _ACTION_VERBS.search(text)
