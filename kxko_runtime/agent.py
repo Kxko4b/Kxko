@@ -235,6 +235,8 @@ class ContinuousToolAgent:
     def _task_requests_new_blender_model(cls, task: str) -> bool:
         """Identify a request to create a new Blender asset, not edit a named file."""
         text = cls._latest_owner_instruction(task).casefold()
+        if re.match(r"^\\s*(?:how\\s+(?:do|can|should)\\s+i|what\\s+is|why\\s+(?:does|is))\\b", text):
+            return False
         if "blender" not in text:
             return False
         if re.search(r"\.blend\b|\bexisting\s+(?:blender\s+)?(?:file|project|model|scene)\b", text):
@@ -1704,11 +1706,13 @@ class ContinuousToolAgent:
 
         guard_blocked = (
             isinstance(result, Mapping)
-            and result.get("error_type") in {
-                "repeated_tool_call_no_progress",
-                "new_blender_asset_requires_creation",
-            }
+            and result.get("error_type") == "repeated_tool_call_no_progress"
         )
+        task_guidance_blocked = (
+            isinstance(result, Mapping)
+            and result.get("error_type") == "new_blender_asset_requires_creation"
+        )
+        control_flow_blocked = guard_blocked or task_guidance_blocked
         if guard_blocked:
             self._repeat_guard_streak += 1
         else:
@@ -1721,11 +1725,11 @@ class ContinuousToolAgent:
         # failure of Blender or the underlying inspection capability. Keep it
         # visible as blocked activity, but do not feed it into failure learning.
         try:
-            record_tool_activity(name, arguments, result, failed=failed and not guard_blocked)
+            record_tool_activity(name, arguments, result, failed=failed and not control_flow_blocked)
         except Exception:
             # Activity is best-effort and must never interfere with tool execution.
             pass
-        if not failed and not guard_blocked:
+        if not failed and not control_flow_blocked:
             if self._is_blender_mutating_action(name, arguments):
                 self._successful_blender_mutation_count += 1
             if mutating_action:
@@ -1762,8 +1766,8 @@ class ContinuousToolAgent:
                 # A successful edit makes the next Explorer/read observation fresh.
                 self._observation_signatures.clear()
                 self._observation_results.clear()
-        self._record_task_memory(name, arguments, operation, result, failed or guard_blocked)
-        if failed and not guard_blocked:
+        self._record_task_memory(name, arguments, operation, result, failed or control_flow_blocked)
+        if failed and not control_flow_blocked:
             signature_arguments = call["arguments"]
             if (
                 call["name"] == "roblox_studio"
