@@ -30,5 +30,5 @@ jobs:
           node --check desktop_app/renderer.js
       - name: Run desktop telemetry and phone API tests
         run: |
-          python -m unittest tests.test_desktop_runtime -v
+          python -m unittest discover -s tests -p "test_desktop_runtime.py" -v
           python -m unittest discover -s tests -p "test_phone_control_server.py" -v
