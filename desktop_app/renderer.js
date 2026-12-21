@@ -808,17 +808,40 @@ async function amazonAction(action){
   await refreshIntegrations();
 }
 
+function setBrowserDockVisible(visible) {
+  if (!browserView) return;
+  browserView.hidden = !visible;
+  chatView?.classList.toggle("browser-open", visible);
+  document.querySelectorAll(".nav-item").forEach(button => {
+    button.classList.toggle("active", button.dataset.view === (visible ? "browser" : "chats"));
+  });
+  title.textContent = visible
+    ? ((activeConversationTitle && activeConversationTitle !== "New chat" ? activeConversationTitle : "New chat") + " · Browser")
+    : activeConversationTitle;
+  if (visible) requestAnimationFrame(updateBrowserLayout);
+  else window.kxkoDesktop.browserLayout({visible:false});
+}
 function switchView(view) {
-  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
-  document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === view));
-  title.textContent = view === "chats" ? activeConversationTitle : view[0].toUpperCase() + view.slice(1);
-  if(view!=="browser")window.kxkoDesktop.browserLayout({visible:false});
-  if (view === "browser") updateBrowserLayout();
+  if (view === "browser") {
+    const shouldOpen = browserView?.hidden ?? true;
+    for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+    setBrowserDockVisible(shouldOpen);
+    return;
+  }
+  for (const section of document.querySelectorAll(".view")) {
+    section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
+  }
+  if (view !== "chats") setBrowserDockVisible(false);
+  else {
+    title.textContent = activeConversationTitle;
+    document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === "chats"));
+  }
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
   if (view === "integrations") refreshIntegrations();
   if (view === "settings") refreshRuntime();
 }
+
 if (window.kxkoDesktop?.getAppInfo) {
   window.kxkoDesktop.getAppInfo().then(info => { appInfo.textContent = "Version " + info.version + " · " + info.platform; }).catch(() => { appInfo.textContent = "Desktop workspace"; });
 }
@@ -827,11 +850,13 @@ window.kxkoDesktop.onBrowserState(renderBrowserState);
 window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
 window.kxkoDesktop.onBrowserOpenRequest(command=>{
   if(!command||typeof command.url!=="string")return;
-  switchView("browser");
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+  setBrowserDockVisible(true);
   setValue("browser-address",command.url);
   window.kxkoDesktop.browserNavigate(command.url);
   setConnection("Kxko opened a page in the built-in browser","online");
 });
+document.getElementById("browser-close").addEventListener("click",()=>setBrowserDockVisible(false));
 document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
 document.getElementById("browser-back").addEventListener("click",()=>window.kxkoDesktop.browserBack());
 document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());
