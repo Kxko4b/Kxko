@@ -157,6 +157,10 @@ ipcMain.handle("kxko:send-message", async (_event, conversationId, body, options
     body,
     mode: options.mode || "agent",
     effort: options.effort || "medium",
+    answerStyle: options.answerStyle || "balanced",
+    contextDepth: options.contextDepth || "normal",
+    examples: options.examples !== false,
+    accuracy: options.accuracy !== false,
     attachments: Array.isArray(options.attachments) ? options.attachments : []
   });
 });

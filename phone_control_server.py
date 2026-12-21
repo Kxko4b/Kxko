@@ -364,10 +364,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "Message must contain at most 12000 characters."})
                 mode = str(payload.get("mode") or "agent").lower()
                 effort = str(payload.get("effort") or "medium").lower()
+                answer_style = str(payload.get("answerStyle") or "balanced").lower()
+                context_depth = str(payload.get("contextDepth") or "normal").lower()
+                include_examples = payload.get("examples") is not False
+                strict_accuracy = payload.get("accuracy") is not False
                 if mode not in {"chat", "agent", "code", "research"}:
                     return self.reply(400, {"error": "Unsupported mode."})
                 if effort not in {"low", "medium", "high"}:
                     return self.reply(400, {"error": "Unsupported effort level."})
+                if answer_style not in {"concise", "balanced", "detailed"} or context_depth not in {"normal", "deep"}:
+                    return self.reply(400, {"error": "Unsupported answer settings."})
+                if type(include_examples) is not bool or type(strict_accuracy) is not bool:
+                    return self.reply(400, {"error": "Answer settings must be boolean values."})
                 message_id = str(uuid.uuid4())
                 timestamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
                 attachment_notes = []
@@ -413,6 +421,17 @@ class Handler(BaseHTTPRequestHandler):
                     "[Desktop request settings]\n"
                     f"Mode: {mode}. {mode_guidance}\n"
                     f"Effort: {effort}. {effort_guidance}\n"
+                    f"Answer style: {answer_style}. " + {
+                        "concise": "Be compact but complete; do not omit necessary reasoning.",
+                        "balanced": "Give a clear direct answer with enough explanation to be useful.",
+                        "detailed": "Explain the reasoning clearly, cover important edge cases, and structure longer answers.",
+                    }[answer_style] + "\n"
+                    f"Context depth: {context_depth}. " + (
+                        "Use the full relevant recent conversation history to resolve references and avoid repeating failed assumptions."
+                        if context_depth == "deep" else "Use relevant recent conversation context."
+                    ) + "\n"
+                    f"Examples: {'include concrete examples when they improve understanding' if include_examples else 'only include examples when explicitly requested'}.\n"
+                    f"Accuracy: {'never guess; separate verified facts from assumptions and state uncertainty' if strict_accuracy else 'be helpful while noting material uncertainty'}.\n"
                     "These settings apply to this request only.\n\n"
                 )
                 if attachment_prompt:

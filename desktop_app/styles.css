@@ -98,3 +98,18 @@
 .dialog-close{float:right;border:0;background:transparent;color:#aaa;font-size:23px;cursor:pointer}
 @media(max-width:900px){.work-inspector{grid-template-columns:1fr}.topbar{padding:0 14px}.model-badge{max-width:220px}.composer-tools{gap:5px}}
 @media(max-width:620px){.sidebar{width:70px;min-width:70px}.sidebar .brand-row>span,.sidebar .new-chat,.sidebar .search-box,.sidebar .sidebar-label,.sidebar .nav-item:not(.active),.sidebar .history-heading,.sidebar .conversation-list,.sidebar .user-card>div,.sidebar .user-card button,.sidebar .version{display:none}.sidebar .brand-row{justify-content:center}.sidebar .sidebar-toggle{display:none}.sidebar .nav-item.active{font-size:0}.welcome h1{font-size:25px}.suggestions{grid-template-columns:1fr}.topbar-right{gap:5px}.model-badge{max-width:135px}.connection-label{display:none}.composer-wrap{width:calc(100% - 20px)}.work-inspector{width:calc(100% - 20px)}}
+
+.inline-progress{width:min(780px,calc(100% - 40px));margin:12px auto 28px;padding:13px 16px 15px;border:1px solid #343a2a;border-radius:12px;background:linear-gradient(110deg,#191d15,#171717 70%);animation:progress-in .25s ease-out}
+.inline-progress-heading{display:flex;align-items:center;gap:9px;font-size:12px;color:#dce9b7}
+.progress-glow{color:var(--accent);font-size:17px;animation:glow-pulse 1.8s ease-in-out infinite}
+.inline-progress-note{margin:4px 0 8px 26px;color:#92988a;font-size:11px}
+.inline-progress-items{display:grid;gap:5px;margin-left:25px}
+.inline-progress-item{display:flex;gap:8px;align-items:baseline;color:#a8aa9e;font-size:11px;animation:progress-in .3s ease-out}
+.progress-tick{color:var(--accent);font-size:16px;line-height:1}
+@keyframes glow-pulse{0%,100%{opacity:.55;text-shadow:0 0 0 transparent}50%{opacity:1;text-shadow:0 0 12px #d8f36a88}}
+@keyframes progress-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.settings-grid{display:grid;gap:13px;margin:18px 0}
+.settings-grid label{display:grid;gap:6px;color:#bbb;font-size:12px}
+.settings-grid select{background:#202020;color:#eee;border:1px solid #3a3a3a;border-radius:7px;padding:8px}
+.settings-grid .setting-check{display:flex;align-items:center;gap:9px}
+.setting-check input{accent-color:var(--accent)}

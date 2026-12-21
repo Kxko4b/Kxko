@@ -15,6 +15,13 @@ let activeConversationId = null;
 let activeConversationTitle = "New chat";
 let pollTimer = null;
 let busy = false;
+let requestPending = false;
+let liveProgressEvents = [];
+const CHAT_SETTINGS_KEY = 'kxko-chat-settings-v2';
+const DEFAULT_CHAT_SETTINGS = {answerStyle:'balanced',contextDepth:'normal',examples:true,accuracy:true};
+function getChatSettings(){try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||'{}')}}catch{return {...DEFAULT_CHAT_SETTINGS}}}
+function loadChatSettings(){const s=getChatSettings();document.getElementById('setting-answer-style').value=s.answerStyle;document.getElementById('setting-context-depth').value=s.contextDepth;document.getElementById('setting-examples').checked=s.examples;document.getElementById('setting-accuracy').checked=s.accuracy}
+function saveChatSettings(){localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify({answerStyle:document.getElementById('setting-answer-style').value,contextDepth:document.getElementById('setting-context-depth').value,examples:document.getElementById('setting-examples').checked,accuracy:document.getElementById('setting-accuracy').checked}))}
 let lastMessageSignature = "";
 let lastRuntimeSignature = "";
 
@@ -41,6 +48,9 @@ function renderMessages(items) {
   lastMessageSignature = signature;
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
+  const last = items[items.length - 1];
+  if (requestPending && last?.role === 'user') renderInlineProgress();
+  if (last?.role === 'assistant') requestPending = false;
   messageList.scrollTop = messageList.scrollHeight;
   welcome.hidden = items.length > 0;
   messageList.hidden = items.length === 0;
@@ -54,6 +64,7 @@ async function refreshMessages() {
   }
   renderMessages(result.messages || []);
   if ((result.messages || []).some(item => item.role === "assistant")) setConnection("Kxko online", "online");
+  else if (requestPending) renderInlineProgress();
 }
 async function refreshAgentStatus() {
   const result = await window.kxkoDesktop.getAgentStatus();
@@ -127,6 +138,7 @@ async function attachImages() {
   }
   renderAttachmentPreview();
 }
+function renderInlineProgress(){const old=messageList.querySelector('.inline-progress');if(old)old.remove();const card=make('section','inline-progress');const head=make('div','inline-progress-heading');head.append(make('span','progress-glow','✦'),make('strong','','Kxko is working'));card.append(head,make('p','inline-progress-note','Live progress · the final answer will appear here when ready.'));const list=make('div','inline-progress-items');const events=liveProgressEvents.slice(-5);for(const e of events){const row=make('div','inline-progress-item');row.append(make('span','progress-tick',e.outcome==='failed'?'!':'·'),make('span','',e.summary||e.action||e.model||'Working'));list.append(row)}if(!events.length)list.append(make('div','inline-progress-item','Reading the request and preparing the next step…'));card.append(list);messageList.append(card)}
 async function sendCurrentMessage() {
   const body = input.value.trim();
   if ((!body && !pendingAttachments.length) || busy) return;
@@ -136,6 +148,7 @@ async function sendCurrentMessage() {
     await openConversation(result.conversation.id, result.conversation.title);
   }
   busy = true;
+  requestPending = true;
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
   const names = attachments.map(item => item.name);
   input.value = "";
@@ -146,6 +159,7 @@ async function sendCurrentMessage() {
     const result = await window.kxkoDesktop.sendMessage(activeConversationId, body, {
       mode: document.getElementById("mode-select").value,
       effort: document.getElementById("effort-select").value,
+      ...getChatSettings(),
       attachments
     });
     if (!result.ok) {
@@ -161,6 +175,7 @@ async function sendCurrentMessage() {
     lastMessageSignature = "";
     await refreshMessages();
     setConnection("Request queued for Kxko", "online");
+    messageList.hidden = false; welcome.hidden = true; renderInlineProgress();
     if (names.length) document.getElementById("steps-details").open = true;
   } finally {
     busy = false;
@@ -172,6 +187,8 @@ function renderRuntime(result) {
   if (!result.ok) return;
   const runtime = result.runtime || {};
   const events = result.events || [];
+  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind)).slice(-8);
+  if (requestPending && activeConversationId && !busy) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
     : runtime.model || (result.configured_models?.local ? "Live model not reported · local fallback " + result.configured_models.local : "waiting for telemetry");
@@ -256,6 +273,7 @@ if (window.kxkoDesktop?.getAppInfo) {
 document.getElementById("new-chat").addEventListener("click", createConversation);
 document.getElementById("clear-history").addEventListener("click", async () => {
   activeConversationId = null;
+  requestPending = false;
   activeConversationTitle = "New chat";
   title.textContent = activeConversationTitle;
   lastMessageSignature = "";
@@ -276,6 +294,7 @@ document.getElementById("refresh-projects").addEventListener("click", loadProjec
 document.getElementById("refresh-activity").addEventListener("click", loadActivity);
 document.getElementById("settings-button").addEventListener("click", () => document.getElementById("settings-dialog").showModal());
 document.getElementById("settings-refresh").addEventListener("click", refreshRuntime);
+document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();document.getElementById("settings-dialog").close();setConnection("Settings saved","online")});
 document.getElementById("sidebar-toggle").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("collapsed"));
 composer.addEventListener("submit", event => { event.preventDefault(); sendCurrentMessage(); });
 input.addEventListener("keydown", event => {
@@ -285,6 +304,7 @@ input.addEventListener("input", () => { input.style.height = "auto"; input.style
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); createConversation(); }
 });
+loadChatSettings();
 setConnection("Connecting to Kxko…", "connecting");
 refreshAgentStatus();
 refreshRuntime();
