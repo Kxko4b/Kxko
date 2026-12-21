@@ -466,6 +466,7 @@ async function sendCurrentMessage() {
     if (!result.ok) { setConnection(result.error || "Could not create conversation", "offline"); return; }
     await openConversation(result.conversation.id, result.conversation.title);
   }
+
   busy = true;
   requestPending = true;
   autoFollowChat = true;
@@ -474,36 +475,71 @@ async function sendCurrentMessage() {
   liveProgressEvents = [];
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
   const names = attachments.map(item => item.name);
+  const visibleBody = body || (names.length ? "Images attached: " + names.join(", ") : "Image analysis");
   input.value = "";
   input.style.height = "auto";
   renderAttachmentPreview();
   sendButton.disabled = true;
+
+  // Render immediately so a slow local API never makes Send look unresponsive.
+  addMessage({id: "pending-" + requestStartedAt, role: "user", body: visibleBody});
+  const optimisticMessage = messageList.lastElementChild;
+  messageList.hidden = false;
+  welcome.hidden = true;
+  renderInlineProgress();
+  scrollChatToBottom(true);
+
+  let queued = false;
   try {
-    const result = await window.kxkoDesktop.sendMessage(activeConversationId, body, {
-      mode: document.getElementById("mode-select").value,
-      effort: document.getElementById("effort-select").value,
-      ...getChatSettings(),
-      attachments
-    });
-    if (!result.ok) {
-      input.value = body;
-      pendingAttachments.push(...attachments);
+    let result;
+    try {
+      result = await window.kxkoDesktop.sendMessage(activeConversationId, body, {
+        mode: document.getElementById("mode-select").value,
+        effort: document.getElementById("effort-select").value,
+        ...getChatSettings(),
+        attachments
+      });
+    } catch (error) {
+      result = {ok: false, error: String(error?.message || error || "The send request failed.")};
+    }
+
+    if (!result?.ok) {
+      // Preserve anything typed while the request was in flight as well as the
+      // original draft and attachments. Never silently discard a failed send.
+      const typedDuringSend = input.value.trim();
+      input.value = [body, typedDuringSend].filter(Boolean).join("\n\n");
+      for (const attachment of attachments) {
+        if (pendingAttachments.length >= 4) break;
+        pendingAttachments.push(attachment);
+      }
       renderAttachmentPreview();
-      setConnection(result.error || "Message could not be sent", "offline");
+      optimisticMessage?.remove();
+      messageList.querySelector(".inline-progress")?.remove();
+      requestPending = false;
+      setConnection(result?.error || "Message could not be sent. Your draft was restored.", "offline");
+      if (!messageList.children.length) {
+        messageList.hidden = true;
+        welcome.hidden = false;
+      }
       return;
     }
+
+    queued = true;
     activeConversationTitle = body.slice(0, 72) || "Image analysis";
     title.textContent = activeConversationTitle;
-    await loadConversations();
-    lastMessageSignature = "";
-    await refreshMessages();
     setConnection("Request queued for Kxko", "online");
-    messageList.hidden = false; welcome.hidden = true; renderInlineProgress();
-    scrollChatToBottom(true);
   } finally {
     busy = false;
     sendButton.disabled = false;
     input.focus();
+  }
+
+  if (queued) {
+    await loadConversations();
+    // Replace the optimistic bubble with the authoritative database message.
+    lastMessageSignature = "";
+    await refreshMessages();
+    scrollChatToBottom(true);
   }
 }
 function renderRuntime(result) {
