@@ -1118,11 +1118,11 @@ def activate_replacement_owner_task(messages):
     if owner_instruction_is_continuation(task_description):
         with database_connection() as con:
             active_goal = con.execute(
-                "SELECT id, description FROM goals WHERE status='active' "
-                "ORDER BY updated DESC LIMIT 1"
+                "SELECT id, description, status FROM goals "
+                "WHERE status IN ('active','paused') ORDER BY updated DESC LIMIT 1"
             ).fetchone()
             if active_goal:
-                goal_id, goal_description = active_goal
+                goal_id, goal_description, goal_status = active_goal
                 goal_text = str(goal_description or "").casefold()
                 continuation_text = task_description.casefold()
                 model_terms = ("blender", "br648", "koploper", "train", "dmu", "modeling", "modelling", "3d")
@@ -1133,7 +1133,7 @@ def activate_replacement_owner_task(messages):
                         "UPDATE goals SET description=CASE "
                         "WHEN instr(lower(description), lower(?))=0 "
                         "THEN substr(description || char(10) || 'Owner continuation: ' || ?, 1, 2000) "
-                        "ELSE description END, updated=? WHERE id=? AND status='active'",
+                        "ELSE description END, status='active', updated=? WHERE id=?",
                         (task_description, task_description, timestamp, goal_id),
                     )
                     # Resume only the paused Blender/train project that matches
