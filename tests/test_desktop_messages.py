@@ -38,7 +38,10 @@ class DesktopMessageRoutingTests(unittest.TestCase):
     def test_questions_stay_in_chat(self):
         for message in (
             "What is photosynthesis?",
+            "What is code?",
             "How does a database index work?",
+            "How do I build a website?",
+            "How do I fix a broken Python script?",
             "Explain the difference between mitosis and meiosis.",
             "Why does rain form?",
         ):
