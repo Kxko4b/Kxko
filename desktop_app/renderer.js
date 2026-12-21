@@ -1,6 +1,9 @@
 const appInfo = document.getElementById("app-version");
 const title = document.getElementById("active-title");
 const welcome = document.getElementById("welcome");
+const chatView = document.getElementById("chat-view");
+const chatScroll = document.getElementById("chat-scroll");
+const browserView = document.getElementById("browser-view");
 const messageList = document.getElementById("message-list");
 const input = document.getElementById("message-input");
 const conversations = document.getElementById("conversation-list");
@@ -18,6 +21,7 @@ let busy = false;
 let requestPending = false;
 let liveProgressEvents = [];
 let requestStartedAt = 0;
+let autoFollowChat = true;
 const CHAT_SETTINGS_KEY = "kxko-desktop-settings-v3";
 const DEFAULT_CHAT_SETTINGS = {
   answerStyle:"balanced", contextDepth:"normal", examples:true, accuracy:true,
@@ -303,6 +307,24 @@ function renderMarkdown(container, source) {
   }
 }
 
+function chatIsNearBottom(threshold = 150) {
+  if (!chatScroll) return true;
+  return chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight <= threshold;
+}
+function scrollChatToBottom(force = false) {
+  if (!chatScroll || (!force && !autoFollowChat)) return;
+  requestAnimationFrame(() => {
+    if (!chatScroll || (!force && !autoFollowChat)) return;
+    chatScroll.scrollTo({top: chatScroll.scrollHeight, behavior: "auto"});
+  });
+}
+if (chatScroll) chatScroll.addEventListener("scroll", () => {
+  autoFollowChat = chatIsNearBottom();
+}, {passive: true});
+if (typeof ResizeObserver !== "undefined" && messageList) {
+  const chatResizeObserver = new ResizeObserver(() => scrollChatToBottom());
+  chatResizeObserver.observe(messageList);
+}
 function addMessage(message) {
   const node = make("article", "chat-message " + (message.role === "user" ? "from-user" : "from-assistant"));
   node.append(make("div", "message-role", message.role === "user" ? "You" : "Kxko"));
