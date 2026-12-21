@@ -129,6 +129,17 @@ class RepositorySourceToolsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     kxko.execute_action({"type": "read_file", "path": str(path)})
 
+    def test_symlink_to_credential_file_is_denied(self):
+        secret = self.root / ".env"
+        secret.write_text("NOT A REAL SECRET\n", encoding="utf-8")
+        alias = self.root / "ordinary.txt"
+        try:
+            alias.symlink_to(secret)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks are unavailable on this runner.")
+        with self.assertRaises(ValueError):
+            kxko.execute_action({"type": "read_file", "path": str(alias)})
+
     def test_safe_environment_examples_remain_readable(self):
         sample = self.root / ".env.example"
         sample.write_text("PUBLIC_SETTING=example\n", encoding="utf-8")
