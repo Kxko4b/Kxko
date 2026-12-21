@@ -11,6 +11,8 @@ on:
       - "kxko.py"
       - "tests/test_desktop_integrations.py"
       - "tests/test_desktop_messages.py"
+      - "tests/test_router_owner_answer.py"
+      - "kxko_runtime/router.py"
       - "kxko_runtime/desktop_messages.py"
       - "phone_control_server.py"
       - "tests/test_desktop_runtime.py"
@@ -40,4 +42,5 @@ jobs:
           python -m unittest discover -s tests -p "test_desktop_runtime.py" -v
           python -m unittest discover -s tests -p "test_desktop_integrations.py" -v
           python -m unittest discover -s tests -p "test_desktop_messages.py" -v
+          python -m unittest discover -s tests -p "test_router_owner_answer.py" -v
           python -m unittest discover -s tests -p "test_phone_control_server.py" -v
