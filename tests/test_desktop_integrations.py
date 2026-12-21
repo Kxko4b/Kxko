@@ -49,12 +49,16 @@ class DesktopIntegrationValidationTests(unittest.TestCase):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 desktop_integrations.validate_read_only_sql(query)
 
-    def test_read_only_sql_rejects_multiple_statements_comments_and_sleep(self):
+    def test_read_only_sql_rejects_multiple_statements_comments_and_side_effect_functions(self):
         for query in (
             "SELECT 1; DROP TABLE public.projects",
             "SELECT 1; ",
             "SELECT 1 -- comment",
             "SELECT pg_sleep(30)",
+            "SELECT pg_terminate_backend(123)",
+            "SELECT dblink_exec('connection', 'DROP TABLE public.projects')",
+            "SELECT pg_notify('channel', 'message')",
+            "SELECT pg_advisory_lock(123)",
         ):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 desktop_integrations.validate_read_only_sql(query)
