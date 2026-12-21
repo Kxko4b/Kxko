@@ -125,39 +125,46 @@ _TASK_CORRECTION_PREFIX = re.compile(
     r"\s*[,.:;!?-]*\s*",
     re.IGNORECASE,
 )
-_DIRECT_ACTION_PREFIX = re.compile(
-    r"^\s*(?:(?:please|now)\s+)?"
-    r"(?:(?:you\s+should|you\s+must|you\s+need\s+to|you\s+have\s+to|"
-    r"i\s+want\s+you\s+to|i\s+need\s+you\s+to|your\s+task\s+is\s+to|"
-    r"can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)\s+)?"
-    r"(?:please\s+)?",
-    re.IGNORECASE,
+_DIRECT_ACTION_PREFIXES = (
+    re.compile(
+        r"^(?:you\s+should|you\s+must|you\s+need\s+to|you\s+have\s+to|"
+        r"i\s+want\s+you\s+to|i\s+need\s+you\s+to|your\s+task\s+is\s+to)\s+",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?", re.IGNORECASE),
+    re.compile(r"^(?:please|now)\s+", re.IGNORECASE),
+    re.compile(r"^go\s+ahead\s+and\s+", re.IGNORECASE),
 )
+
+
+def _strip_task_correction_intro(text: str) -> str:
+    text = _TASK_CORRECTION_PREFIX.sub("", text.strip(), count=1).strip()
+    return re.sub(
+        r"^(?:i\s+mean|i\s+meant|what\s+i\s+meant\s+was)\b[,.:;!?-]*\s*",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
 
 
 def desktop_message_has_explicit_action_request(body: object) -> bool:
     """Catch clear direct work instructions even when the intent model misroutes them."""
     owner_text, _metadata = split_desktop_request_body(body)
-    text = owner_text.strip()
-    if not text:
-        return False
-
-    text = _TASK_CORRECTION_PREFIX.sub("", text, count=1).strip()
-    text = re.sub(
-        r"^(?:i\s+mean|i\s+meant|what\s+i\s+meant\s+was)\b[,.:;!?-]*\s*",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
+    text = _strip_task_correction_intro(owner_text)
     if not text or _INFORMATIONAL_OPENING.search(text):
         return False
 
-    prefix = _DIRECT_ACTION_PREFIX.match(text)
-    remainder = text[prefix.end():].lstrip() if prefix else text
+    remainder = text
+    for prefix in _DIRECT_ACTION_PREFIXES:
+        match = prefix.match(text)
+        if match:
+            remainder = text[match.end():].lstrip()
+            break
+    if remainder.casefold().startswith("please "):
+        remainder = remainder[7:].lstrip()
     if remainder.casefold().startswith("help me "):
         remainder = remainder[8:].lstrip()
-    action = _ACTION_VERBS.search(remainder)
-    return bool(action and action.start() == 0)
+    return bool(_ACTION_VERBS.match(remainder))
 
 
 def desktop_message_is_explicit_task_correction(body: object) -> bool:
@@ -168,6 +175,7 @@ def desktop_message_is_explicit_task_correction(body: object) -> bool:
         and _TASK_CORRECTION_PREFIX.match(owner_text.strip())
         and desktop_message_has_explicit_action_request(owner_text)
     )
+
 
 def classify_desktop_message_intent(
     body: object,
