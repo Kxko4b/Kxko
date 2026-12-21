@@ -1186,6 +1186,19 @@ def recent_phone_conversation(conversation_id, limit=16):
         if isinstance(body, str) and body.strip():
             transcript.append({"time": created_at, "speaker": "kxko", "text": body[:1600]})
 
+    with database_connection() as con:
+        desktop_rows = con.execute(
+            "SELECT created_at, role, body FROM desktop_messages "
+            "WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+    for created_at, role, body in desktop_rows:
+        transcript.append({
+            "time": created_at,
+            "speaker": "owner" if role == "user" else "kxko",
+            "text": str(body)[:1600],
+        })
+
     transcript.sort(key=lambda item: item["time"])
     return transcript[-limit:]
 
