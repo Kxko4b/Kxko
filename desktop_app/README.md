@@ -1,8 +1,14 @@
 # Kxko Desktop
 
-Initial Electron desktop shell for the Kxko AI application.
+Electron desktop chat client for the existing Kxko Python agent.
 
-## Development
+## Start on Windows
+
+The desktop app talks to the existing local control server and agent. It does not launch a second agent process.
+
+1. Start the Kxko agent using your normal launcher (for example, from the repository root: `py -3.14 .\\kxko.py --loop`).
+2. Start the local control server in a second PowerShell window: `py -3.14 .\\phone_control_server.py`.
+3. Start the desktop app in a third window:
 
 ```powershell
 cd desktop_app
@@ -10,17 +16,17 @@ npm install
 npm start
 ```
 
-## Current state
+The desktop client reads the pairing token from `%LOCALAPPDATA%\\KxkoControlDeck\\config.json` in Electron's main process. It never exposes that token to renderer JavaScript.
 
-This commit establishes the desktop application boundary and the first ChatGPT/Claude-inspired interface:
+## Implemented
 
-- Electron main process with context isolation, sandboxing and Node integration disabled in the renderer.
-- Minimal preload bridge with a small, explicit IPC surface.
-- Responsive chat workspace layout with sidebar, conversation search area, composer, model selector and agent-mode entry point.
-- No fake chat responses and no duplicate Kxko agent process.
+- Electron isolation: context isolation, sandboxing and Node integration disabled in the renderer.
+- Authenticated localhost requests to the existing control server.
+- Persistent conversations and messages in the Kxko SQLite database.
+- Messages enter Kxko's existing owner inbox and are handled by the normal agent cycle.
+- Conversational replies are persisted back to the same desktop conversation.
+- The UI polls for replies and agent status; no fake responses and no second agent process.
 
-## Next integration phase
+## Current limitations
 
-Connect this shell to the existing Kxko runtime through an authenticated localhost API. The API should expose conversation CRUD, message streaming, model selection, agent status, activity events and explicit agent controls. The desktop app should attach to an existing agent instance where possible rather than launching a second copy.
-
-Do not put Supabase secrets or agent credentials in renderer code. Keep credentials and process management in the main process or the existing Python backend.
+This is the first functional chat integration, not yet feature-complete parity with ChatGPT. Streaming tokens, attachments, model selection, conversation deletion/renaming, and a dedicated activity view are not implemented yet. Agent work requests are routed through Kxko's existing owner-task planner and may take longer than conversational replies.
