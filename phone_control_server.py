@@ -1,6 +1,6 @@
 """Local Wi-Fi control server for the Kxko phone control deck."""
 from __future__ import annotations
-import argparse, base64, binascii, hmac, json, logging, os, secrets, socket, sys, time, threading, datetime, sqlite3, uuid
+import argparse, base64, binascii, hmac, json, logging, os, re, secrets, socket, sys, time, threading, datetime, sqlite3, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
