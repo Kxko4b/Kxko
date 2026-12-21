@@ -1257,7 +1257,7 @@ def activate_live_owner_task_replacement(messages):
     # even though its inbox row is still labelled desktop_chat.
     normalized_type = str(message_type or "message")
     if (
-        normalized_type == "desktop_chat"
+        normalized_type in {"desktop_chat", "message"}
         and desktop_message_is_explicit_task_correction(owner_text)
     ):
         normalized_type = "desktop_task"
