@@ -248,24 +248,25 @@ class ExecutionBudgetTests(unittest.TestCase):
 
 
 class FailureHandlingTests(unittest.TestCase):
-    def test_failed_action_is_persisted_and_not_executed_again(self):
+    def test_existing_write_target_is_inspected_once_and_never_overwritten(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "workspace"
             workspace.mkdir()
-            (workspace / "existing.txt").write_text("keep", encoding="utf-8")
+            existing = workspace / "existing.txt"
+            existing.write_text("keep", encoding="utf-8")
             db_path = root / "memory.db"
             config = {"execution_limits": limits(max_action_attempts_per_cycle=2)}
             action = {"type": "write_file", "path": "existing.txt", "content": "replace"}
             decision = {"goal": "test", "summary": "test", "action": action}
             evaluation = {"assessment": "done", "usefulness": "low", "next_direction": "stop"}
             responses = [decision, evaluation, decision, decision]
-            attempted_writes = []
+            executed_actions = []
             original_execute = kxko.execute_action
 
             def track_execute(candidate, budget=None, **kwargs):
-                if candidate.get("type") == "write_file":
-                    attempted_writes.append(candidate)
+                if candidate.get("type") in {"write_file", "read_file"}:
+                    executed_actions.append(dict(candidate))
                 return original_execute(candidate, budget=budget, **kwargs)
 
             with patch.object(kxko, "WORKSPACE", workspace), \
@@ -276,13 +277,21 @@ class FailureHandlingTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.database()
                 ai.generate_json.side_effect = responses
-                self.assertFalse(kxko.autonomous_cycle())
+                # A write_file targeting an existing local file is safely
+                # redirected to a read first, so the first dispatch succeeds
+                # without overwriting the owner's existing contents.
+                self.assertTrue(kxko.autonomous_cycle())
                 failed_actions = kxko.get_recent_failed_actions()
+                # The same model suggestion becomes the same read_file action
+                # and is rejected as a repeat rather than being read again.
                 self.assertFalse(kxko.autonomous_cycle())
 
-            self.assertEqual(len(attempted_writes), 1)
-            self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
-            self.assertIn(kxko.action_failure_signature(action), failed_actions)
+            self.assertEqual(
+                executed_actions,
+                [{"type": "read_file", "path": "existing.txt"}],
+            )
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+            self.assertNotIn(kxko.action_failure_signature(action), failed_actions)
 
     def test_main_recovers_after_configured_consecutive_failures(self):
         config = {
