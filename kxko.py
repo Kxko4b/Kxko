@@ -1090,10 +1090,10 @@ def recover_unactivated_replacement_task():
 
 def owner_instruction_is_continuation(message):
     """Recognise an instruction to resume the existing task, not replace it."""
-    text = re.sub(r"\\s+", " ", str(message or "").casefold()).strip()
+    text = re.sub(r"\s+", " ", str(message or "").casefold()).strip()
     return bool(re.search(
-        r"^(?:please\\s+)?(?:continue|resume|carry on|keep working|pick up)\\b"
-        r"|\\b(?:continue|resume)\\s+(?:the\\s+)?(?:modeling|modelling|model|building|work)\\b",
+        r"^(?:please\s+)?(?:continue|resume|carry on|keep working|pick up)\b"
+        r"|\b(?:continue|resume)\s+(?:the\s+)?(?:modeling|modelling|model|building|work)\b",
         text,
     ))
 
@@ -6060,8 +6060,7 @@ BLENDER GEOMETRY QUALITY IS MANDATORY:
   and geometry passing through unrelated components. Intentional joints must
   be deliberate and proportionate, not a substitute for modelling.
 - Establish a consistent coordinate system and dimensions from the inspected
-  model or a reliable reference. Keep paired parts symmetric and keep clear
- ances from the body, bogies, wheels, doors and windows.
+  model or a reliable reference. Keep paired parts symmetric and maintain clearances from the body, bogies, wheels, doors and windows.
 - After each coherent batch, inspect the rendered view and object inventory.
   If the render shows a pile of primitives, obvious intersections, floating
   parts, wrong proportions or missing major forms, do not add more detail yet:
