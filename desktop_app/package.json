@@ -18,7 +18,7 @@
     "appId": "com.kxko.desktop",
     "productName": "Kxko",
     "directories": { "output": "release" },
-    "files": ["main.js", "preload.js", "index.html", "renderer.js", "styles.css"],
+    "files": ["main.js", "preload.js", "index.html", "renderer.js", "styles.css", "cursor.html", "cursor.js", "cursor.css"],
     "win": { "target": ["nsis", "portable"] }
   }
 }
