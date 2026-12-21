@@ -2,7 +2,7 @@ name: Build Kxko Control EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'architecture/**', 'feat/**', 'fix/**']
+    branches: [main, 'architecture/**', 'integration/**', 'feat/**', 'fix/**']
     paths: ['kxko.py', 'kxko_recovery_supervisor.py', 'kxko_runtime/**', 'kxko_core/**', 'kxko_domains/**', 'roblox_studio_bridge.py', 'roblox_studio/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'desktop_output.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
