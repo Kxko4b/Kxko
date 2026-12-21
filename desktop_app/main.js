@@ -267,6 +267,18 @@ function readPointerEvents() {
   } catch {} finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 
+function writeDesktopAppMarker() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const stateDir = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck");
+  const pids = [...new Set([process.pid, mainWindow.webContents.getOSProcessId()].filter(Number.isInteger))];
+  try {
+    fs.mkdirSync(stateDir, {recursive:true});
+    fs.writeFileSync(path.join(stateDir, "desktop_app.json"), JSON.stringify({
+      pid: process.pid, pids, executable: process.execPath, started_at: Date.now()
+    }), "utf8");
+  } catch {}
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -285,14 +297,11 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
-  mainWindow.webContents.once("did-finish-load", () => startBrowserCommandPolling());
-  try {
-    const stateDir = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck");
-    fs.mkdirSync(stateDir, {recursive:true});
-    fs.writeFileSync(path.join(stateDir, "desktop_app.json"), JSON.stringify({
-      pid: process.pid, executable: process.execPath, started_at: Date.now()
-    }), "utf8");
-  } catch {}
+  mainWindow.webContents.once("did-finish-load", () => {
+    writeDesktopAppMarker();
+    startBrowserCommandPolling();
+  });
+  writeDesktopAppMarker();
   mainWindow.on("closed", () => {
     mainWindow = null;
     if (pointerPollTimer) clearInterval(pointerPollTimer);
