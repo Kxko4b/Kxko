@@ -89,9 +89,9 @@ class PersistentRuntime:
             # before this point are still visible to dispatch's durable inbox
             # check, so clearing cannot discard the underlying owner message.
             self.wake_event.clear()
+            dispatches += 1
             try:
                 outcome = self.dispatch()
-                dispatches += 1
                 if not isinstance(outcome, RuntimeStep):
                     raise TypeError("dispatch must return RuntimeStep")
                 self._failure_backoff = self.idle_interval
@@ -103,7 +103,6 @@ class PersistentRuntime:
                 else:
                     delay = self.idle_interval
             except Exception as error:
-                dispatches += 1
                 self.last_error = error
                 self.error_count += 1
                 if self.on_error is not None:
