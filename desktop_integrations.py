@@ -589,7 +589,7 @@ def validate_read_only_sql(query: str) -> str:
         raise ValueError("Only read-only SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN queries are allowed.")
     if re.search(
         r"\b(pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|"
-        r"lo_import|lo_export|lo_get|dblink\w*|set_config|current_setting|"
+        r"lo_import|lo_export|lo_get|lo_unlink|dblink\w*|nextval|setval|set_config|current_setting|"
         r"pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|"
         r"pg_log_backend_memory_contexts|pg_notify|pg_advisory_\w+)\s*\(",
         sql, re.I,
