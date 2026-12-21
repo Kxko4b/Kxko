@@ -26,6 +26,8 @@ _CREDENTIAL_NAME = re.compile(
 _PRIVATE_KEY_NAMES = {
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
     "id_ed25519_sk", "id_ecdsa_sk",
+    "service_account.json", "service-account.json",
+    "application_default_credentials.json",
 }
 
 
@@ -34,7 +36,12 @@ def repo_path_denial(path: str | Path, root: str | Path) -> str | None:
     raw = os.path.expandvars(str(path or "")).strip()
     if not raw:
         return None
-    candidate = Path(raw)
+    try:
+        # Resolve existing symlinks so a harmless-looking filename cannot
+        # bypass the rule by pointing at a protected credential file.
+        candidate = Path(raw).resolve(strict=False)
+    except (OSError, RuntimeError):
+        candidate = Path(raw)
     name = candidate.name.casefold()
     suffix = candidate.suffix.casefold()
 
