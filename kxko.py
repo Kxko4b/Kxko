@@ -11778,6 +11778,15 @@ def autonomous_cycle(run_deadline=None):
         return approved_result
 
     phone_messages = pending_phone_messages()
+
+    # Desktop Chat is an explicit conversational route. Handle it before task
+    # classification or persistent-task activation so ordinary questions and
+    # follow-ups can never be diverted into autonomous work by keyword matches.
+    desktop_chat_messages = [row for row in phone_messages if row[2] == "desktop_chat"]
+    if desktop_chat_messages:
+        answer_owner_messages(desktop_chat_messages)
+        sync_phone_outbox()
+        return True
     # Handle API 6 diagnostics before task activation/planning. Cerebras is
     # disabled by default because it can incur charges after promotional credits.
     if phone_messages and re.search(
@@ -11813,15 +11822,6 @@ def autonomous_cycle(run_deadline=None):
         if recovered_task:
             replacement_task = activate_replacement_owner_task(recovered_task)
     owner_task_messages = phone_messages or recovered_task
-
-    # Desktop Chat is an explicit conversational route. Do not let the broad
-    # owner-task classifier reinterpret the settings preamble or natural-language
-    # questions as autonomous work; answer these messages immediately.
-    desktop_chat_messages = [row for row in phone_messages if row[2] == "desktop_chat"]
-    if desktop_chat_messages:
-        answer_owner_messages(desktop_chat_messages)
-        sync_phone_outbox()
-        return True
 
     if phone_messages and not owner_message_requires_action(phone_messages):
         answer_owner_messages(phone_messages)
