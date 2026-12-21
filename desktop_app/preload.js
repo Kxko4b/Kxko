@@ -4,5 +4,9 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
   getAppInfo: () => ipcRenderer.invoke("kxko:app-info"),
   getAgentStatus: () => ipcRenderer.invoke("kxko:agent-status"),
   getAgentActivity: () => ipcRenderer.invoke("kxko:agent-activity"),
+  getConversations: () => ipcRenderer.invoke("kxko:conversations"),
+  createConversation: (title) => ipcRenderer.invoke("kxko:create-conversation", title),
+  getMessages: (id) => ipcRenderer.invoke("kxko:get-messages", id),
+  sendMessage: (id, body) => ipcRenderer.invoke("kxko:send-message", id, body),
   openExternal: (url) => ipcRenderer.invoke("kxko:open-external", url)
 }));
