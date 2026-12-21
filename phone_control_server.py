@@ -257,6 +257,13 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
                 return self.reply(200, {"ok": True, "status": safe_status(), "runtime": runtime_state, "events": events, "configured_models": configured})
+            if path == "/api/chat/integrations":
+                try:
+                    import desktop_integrations
+                    return self.reply(200, {"ok": True, "integrations": desktop_integrations.integration_status()})
+                except Exception:
+                    logging.exception("Could not read desktop integration status.")
+                    return self.reply(500, {"error": "Integration status is temporarily unavailable."})
             if path == "/api/chat/projects":
                 items = []
                 try:
@@ -317,6 +324,29 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
         request_path = urlparse(self.path).path
+        if request_path.startswith("/api/chat/integrations/"):
+            parts = request_path.strip("/").split("/")
+            if len(parts) == 5 and parts[0:3] == ["api", "chat", "integrations"]:
+                provider, operation = parts[3], parts[4]
+                try:
+                    import desktop_integrations
+                    if operation == "connect":
+                        payload = self.read_body()
+                        token = str(payload.get("token") or "")
+                        result = desktop_integrations.connect(provider, token)
+                        return self.reply(200, {"ok": True, "result": result})
+                    if operation == "disconnect":
+                        desktop_integrations.disconnect(provider)
+                        return self.reply(200, {"ok": True, "message": "Integration disconnected."})
+                    return self.reply(404, {"error": "Unknown integration operation."})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)[:240]})
+                except RuntimeError as error:
+                    return self.reply(400, {"error": str(error)[:300]})
+                except Exception:
+                    logging.exception("Desktop integration operation failed for %s.", provider)
+                    return self.reply(500, {"error": "Integration operation failed. Check the local server log."})
+            return self.reply(404, {"error": "Not found."})
         if request_path == "/api/discord/notifications":
             if not __import__("ipaddress").ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
                 return self.reply(403, {"error": "The notification bridge must connect from this PC."})
