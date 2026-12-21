@@ -74,6 +74,53 @@ class OwnerTaskPriorityTests(unittest.TestCase):
             "Create a new Roblox game."
         ))
 
+    def test_continue_modeling_resumes_matching_project_without_pausing_others(self):
+        import sqlite3
+        from contextlib import nullcontext
+
+        connection = sqlite3.connect(":memory:")
+        connection.execute(
+            "CREATE TABLE goals (id INTEGER PRIMARY KEY, description TEXT, status TEXT, updated TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT, description TEXT, status TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO goals(id, description, status, updated) VALUES(1, ?, 'active', 'old')",
+            ("Model the German BR648 train in Blender",),
+        )
+        connection.execute(
+            "INSERT INTO projects(id, name, description, status) VALUES(1, 'BR648 Blender Model', 'Train model', 'paused')"
+        )
+        connection.execute(
+            "INSERT INTO projects(id, name, description, status) VALUES(2, 'Roblox Plugin', 'Studio plugin', 'paused')"
+        )
+        message = [(
+            "continue-message", "conversation-id", "message",
+            "Continue modeling the BR648 in Blender.",
+        )]
+        with patch.object(kxko, "database_connection", side_effect=lambda: nullcontext(connection)):
+            with patch.object(kxko, "now", return_value="2026-12-21T22:00:00+01:00"):
+                self.assertTrue(kxko.activate_replacement_owner_task(message))
+
+        goal = connection.execute(
+            "SELECT description, status FROM goals WHERE id=1"
+        ).fetchone()
+        blender_status = connection.execute(
+            "SELECT status FROM projects WHERE id=1"
+        ).fetchone()[0]
+        roblox_status = connection.execute(
+            "SELECT status FROM projects WHERE id=2"
+        ).fetchone()[0]
+        self.assertEqual(goal[1], "active")
+        self.assertIn("Owner continuation:", goal[0])
+        self.assertEqual(blender_status, "active")
+        self.assertEqual(roblox_status, "paused")
+        connection.close()
+
     def test_blender_owner_task_fallback_inspects_exact_workspace_file(self):
         import tempfile
         from pathlib import Path
