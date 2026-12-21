@@ -163,6 +163,28 @@ class OwnerTaskIsolationTests(unittest.TestCase):
         self.assertNotIn("super-secret-value", raw_arguments)
         self.assertIn("[REDACTED]", parsed["url"])
 
+    def test_redaction_preserves_serialized_task_payload_with_epoch_timestamp(self):
+        payload = json.dumps({
+            "current_time": {
+                "local_datetime": "2026-12-21T18:01:43+01:00",
+                "unix_timestamp": 1797872503,
+            },
+            "owner_messages": [{
+                "message_id": "4da9ce50-33a1-4018-9236-c08a65174460",
+                "text": "Call me on +1 (206) 555-0100",
+            }],
+        })
+        messages = [{"role": "user", "content": payload}]
+        safe = kxko._v2_sanitise_messages(messages)
+        parsed = json.loads(safe[0]["content"])
+        self.assertEqual(parsed["current_time"]["unix_timestamp"], 1797872503)
+        self.assertEqual(
+            parsed["owner_messages"][0]["message_id"],
+            "4da9ce50-33a1-4018-9236-c08a65174460",
+        )
+        self.assertIn("[REDACTED_PHONE]", parsed["owner_messages"][0]["text"])
+        self.assertNotIn("555-0100", safe[0]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

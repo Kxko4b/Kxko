@@ -221,13 +221,19 @@ def compact_gateway_user_context(user, task="complex_work"):
 
 
 def _v2_redact_text(value, max_string_chars=200000):
-    """Redact secrets while preserving unambiguous ISO date/time values."""
+    """Redact secrets while preserving ISO dates and JSON numeric literals.
+
+    Message content often carries a serialized task payload or tool arguments.
+    Replacing a bare JSON number with an unquoted token would break parsing and
+    can also mangle epoch timestamps. Quoted strings (including phone numbers
+    inside JSON) are still redacted normally.
+    """
     text_value = str(value)
-    protected_dates = {}
+    protected = {}
 
     def protect(match):
-        token = "__KXKO_ISO_DATE_" + str(len(protected_dates)) + "__"
-        protected_dates[token] = match.group(0)
+        token = "__KXKO_PROTECTED_" + str(len(protected)) + "__"
+        protected[token] = match.group(0)
         return token
 
     text_value = re.sub(
@@ -236,8 +242,13 @@ def _v2_redact_text(value, max_string_chars=200000):
         protect,
         text_value,
     )
+    text_value = re.sub(
+        r"(?<=[:\[,])(\s*)(-?\d{8,14})(?=\s*[,}\]])",
+        lambda m: m.group(1) + protect(m),
+        text_value,
+    )
     text_value = _core_redaction.apply_redaction_patterns(text_value)
-    for token, original in protected_dates.items():
+    for token, original in protected.items():
         text_value = text_value.replace(token, original)
     return text_value[:max_string_chars]
 

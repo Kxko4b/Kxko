@@ -7600,46 +7600,61 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 if isinstance(row, (list, tuple)) and len(row) > 1
                 and str(row[0] or "").strip() in requested_ids
             ]
-            if not matching_pending and not requested_ids and len(pending_rows) == 1:
-                matching_pending = [pending_rows[0]]
+            if not matching_pending and not requested_ids:
+                if pending_rows:
+                    matching_pending = [pending_rows[-1]]
+                elif owner_task_messages:
+                    candidate = owner_task_messages[-1]
+                    candidate_id = (
+                        str(candidate[0] or "").strip()
+                        if isinstance(candidate, (list, tuple)) and candidate
+                        else ""
+                    )
+                    if candidate_id and owner_message_is_pending(candidate_id):
+                        matching_pending = [candidate]
             if matching_pending:
                 latest_owner_message = matching_pending[-1]
+            elif requested_ids:
+                placeholders = ",".join("?" for _ in requested_ids)
+                with database_connection() as con:
+                    processed_rows = con.execute(
+                        "SELECT id, conversation_id FROM phone_inbox "
+                        "WHERE processed_at IS NOT NULL AND id IN (" + placeholders + ")",
+                        tuple(sorted(requested_ids)),
+                    ).fetchall()
+                if processed_rows and len(processed_rows) == len(requested_ids):
+                    # Another path (for example the autonomous chat answer) already
+                    # acknowledged these owner messages. Treat the reply as satisfied
+                    # instead of looping on a stale pending requirement.
+                    return {
+                        "success": True,
+                        "delivered": True,
+                        "already_processed": True,
+                        "channel": "desktop"
+                        if any(
+                            str(row[1] or "") == conversation_id
+                            for row in processed_rows
+                        )
+                        else "phone",
+                        "conversation_id": conversation_id
+                        or str(processed_rows[-1][1] or ""),
+                        "message_ids_processed": sorted(str(row[0]) for row in processed_rows),
+                        "note": "These owner messages were already answered or acknowledged; no duplicate reply was sent.",
+                    }
+                raise ValueError(
+                    "phone_reply must reference a currently pending owner message "
+                    "injected into this session."
+                )
             else:
-                processed_rows = []
-                if requested_ids:
-                    placeholders = ",".join("?" for _ in requested_ids)
-                    with database_connection() as con:
-                        processed_rows = con.execute(
-                            "SELECT id, conversation_id FROM phone_inbox "
-                            "WHERE processed_at IS NOT NULL AND id IN (" + placeholders + ")",
-                            tuple(sorted(requested_ids)),
-                        ).fetchall()
-                    if processed_rows and len(processed_rows) == len(requested_ids):
-                        # Another path (for example the autonomous chat answer) already
-                        # acknowledged these owner messages. Treat the reply as satisfied
-                        # instead of looping on a stale pending requirement.
-                        return {
-                            "success": True,
-                            "delivered": True,
-                            "already_processed": True,
-                            "channel": "desktop"
-                            if any(
-                                str(row[1] or "") == conversation_id
-                                for row in processed_rows
-                            )
-                            else "phone",
-                            "conversation_id": conversation_id
-                            or str(processed_rows[-1][1] or ""),
-                            "message_ids_processed": sorted(str(row[0]) for row in processed_rows),
-                            "note": "These owner messages were already answered or acknowledged; no duplicate reply was sent.",
-                        }
-                if owner_task_messages:
-                    latest_owner_message = owner_task_messages[-1]
-                else:
-                    raise ValueError(
-                        "phone_reply must reference a currently pending owner message "
-                        "injected into this session."
-                    )
+                # No owner message is waiting. A model can hallucinate a
+                # confirmation call to phone_reply; make it a harmless no-op
+                # instead of a tool failure that derails the active task.
+                return {
+                    "success": True,
+                    "delivered": False,
+                    "ignored": True,
+                    "note": "No owner message is awaiting a reply in this session; nothing was sent.",
+                }
             if isinstance(latest_owner_message, (list, tuple)) and len(latest_owner_message) > 1:
                 expected_message_id = str(latest_owner_message[0] or "").strip()
                 expected_conversation_id = str(latest_owner_message[1] or "").strip()
