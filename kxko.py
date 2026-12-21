@@ -2929,16 +2929,65 @@ def request_owner_stop(message):
     return True
 
 
-def watch_owner_inbox(stop_watcher, poll_seconds=PHONE_MESSAGE_POLL_INTERVAL_SECONDS):
-    """Poll the ordinary owner inbox and wake the runtime when a message lands."""
-    interval = max(1.0, float(poll_seconds))
-    while not stop_watcher.is_set() and not STOP_EVENT.is_set() and phone_enabled():
+def _pending_owner_message_ids(limit=128):
+    """Read recent unprocessed inbox IDs, including messages sent by the desktop UI."""
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT id FROM phone_inbox WHERE processed_at IS NULL "
+            "ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(512, int(limit))),),
+        ).fetchall()
+    return {str(row[0]) for row in rows if row and row[0]}
+
+
+def _wake_runtime_for_new_owner_messages(seen_message_ids):
+    """Wake only for newly inserted inbox rows; don't spin on an old blocked message."""
+    current_ids = _pending_owner_message_ids()
+    new_ids = current_ids - seen_message_ids
+    seen_message_ids.intersection_update(current_ids)
+    seen_message_ids.update(current_ids)
+    if new_ids:
+        RUNTIME_WAKE_EVENT.set()
+        print(
+            "PERSISTENT RUNTIME: new local owner inbox message detected; "
+            "waking the agent.",
+            "| count=" + str(len(new_ids)),
+        )
+    return new_ids
+
+
+def watch_owner_inbox(stop_watcher, poll_seconds=1.0):
+    """Watch both the phone bridge and local desktop DB inbox.
+
+    The desktop app inserts rows directly into phone_inbox, so a phone-only
+    poll cannot see those messages. Scan recent unprocessed IDs once per second
+    and use the phone bridge's separately throttled poll for remote messages.
+    This watcher remains active even when phone polling is disabled.
+    """
+    interval = max(0.25, float(poll_seconds))
+    try:
+        seen_message_ids = _pending_owner_message_ids()
+    except sqlite3.Error as error:
+        seen_message_ids = set()
+        print(
+            "OWNER INBOX WATCHER: initial database scan failed:",
+            redact_sensitive(str(error))[:250],
+        )
+
+    while not stop_watcher.is_set() and not STOP_EVENT.is_set():
         try:
             receive_phone_messages(include_permissions=False)
         except Exception as error:
             print(
                 "OWNER INBOX WATCHER ERROR:",
                 redact_sensitive(type(error).__name__ + ": " + str(error))[:300],
+            )
+        try:
+            _wake_runtime_for_new_owner_messages(seen_message_ids)
+        except sqlite3.Error as error:
+            print(
+                "OWNER INBOX WATCHER DATABASE ERROR:",
+                redact_sensitive(str(error))[:250],
             )
         if stop_watcher.wait(interval):
             break
