@@ -26,6 +26,7 @@ const DEFAULT_CHAT_SETTINGS = {
   theme:"dark", accent:"lime", animations:true, verifyActions:true, showProgress:true,
   confirmations:"configured", responseLanguage:"match", startView:"chats",
   launchAtLogin:false, sendOnEnter:true,
+  browserSearch:"google", browserHome:"https://www.google.com", saveBrowserHistory:true,
 };
 function getChatSettings(){
   try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||"{}")}}
@@ -36,7 +37,11 @@ function checkedOf(id){return Boolean(document.getElementById(id)?.checked)}
 function setValue(id,value){const el=document.getElementById(id);if(el)el.value=value}
 function setChecked(id,value){const el=document.getElementById(id);if(el)el.checked=Boolean(value)}
 function applyAppearance(settings=getChatSettings()){
-  document.documentElement.dataset.theme=settings.theme||"dark";
+  const theme=settings.theme||"dark";
+  const resolved=theme==="system"
+    ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches?"dark":"light")
+    : theme;
+  document.documentElement.dataset.theme=resolved;
   document.documentElement.dataset.accent=settings.accent||"lime";
   document.documentElement.classList.toggle("reduced-motion",settings.animations===false);
 }
@@ -48,13 +53,15 @@ function loadChatSettings(){
     "setting-model-preference":"modelPreference","setting-default-effort":"defaultEffort",
     "setting-default-mode":"defaultMode","setting-confirmations":"confirmations",
     "setting-response-language":"responseLanguage","setting-start-view":"startView",
-    "setting-theme":"theme","setting-accent":"accent"
+    "setting-theme":"theme","setting-accent":"accent",
+    "setting-browser-search":"browserSearch","setting-browser-home":"browserHome"
   }))setValue(id,s[key]);
   for(const [id,key] of Object.entries({
     "setting-examples":"examples","setting-accuracy":"accuracy","setting-clarify":"clarify",
     "setting-formatting":"formatting","setting-verify-actions":"verifyActions",
     "setting-progress":"showProgress","setting-animations":"animations",
-    "setting-launch-at-login":"launchAtLogin","setting-send-on-enter":"sendOnEnter"
+    "setting-launch-at-login":"launchAtLogin","setting-send-on-enter":"sendOnEnter",
+    "setting-browser-history":"saveBrowserHistory"
   }))setChecked(id,s[key]);
   setValue("mode-select",s.defaultMode);
   setValue("effort-select",s.defaultEffort);
@@ -70,7 +77,9 @@ function saveChatSettings(){
     formatting:checkedOf("setting-formatting"),modelPreference:valueOf("setting-model-preference"),
     defaultEffort:valueOf("setting-default-effort"),defaultMode:valueOf("setting-default-mode"),
     confirmations:valueOf("setting-confirmations"),responseLanguage:valueOf("setting-response-language"),
-    startView:valueOf("setting-start-view"),theme:valueOf("setting-theme"),
+    startView:valueOf("setting-start-view"),browserSearch:valueOf("setting-browser-search"),
+    browserHome:valueOf("setting-browser-home"),saveBrowserHistory:checkedOf("setting-browser-history"),
+    theme:valueOf("setting-theme"),
     accent:valueOf("setting-accent"),animations:checkedOf("setting-animations"),
     verifyActions:checkedOf("setting-verify-actions"),showProgress:checkedOf("setting-progress"),
     launchAtLogin:checkedOf("setting-launch-at-login"),sendOnEnter:checkedOf("setting-send-on-enter")
@@ -543,7 +552,7 @@ function safeHistoryUrl(value){
   }catch{return ""}
 }
 function recordBrowserHistory(tab){
-  if(!tab?.url||tab.url===browserLastHistoryUrl)return;
+  if(!getChatSettings().saveBrowserHistory||!tab?.url||tab.url===browserLastHistoryUrl)return;
   browserLastHistoryUrl=tab.url;
   const url=safeHistoryUrl(tab.url);if(!url)return;
   const history=readBrowserItems(BROWSER_HISTORY_KEY).filter(item=>item.url!==url);
@@ -641,12 +650,36 @@ function renderBrowserState(state){
   document.getElementById("browser-forward").disabled=!active?.canGoForward;
   document.getElementById("browser-reload").textContent=active?.loading?"…":"↻";
 }
+function browserInputToUrl(value){
+  const raw=String(value||"").trim();
+  if(!raw)return "";
+  try{
+    const parsed=new URL(raw);
+    if(["http:","https:"].includes(parsed.protocol)&&!parsed.username&&!parsed.password)return parsed.toString();
+  }catch{}
+  if(!raw.includes(" ")&&(/^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(raw))){
+    try{return new URL("https://"+raw).toString();}catch{}
+  }
+  const engine=getChatSettings().browserSearch||"google";
+  const base={
+    google:"https://www.google.com/search?q=",
+    bing:"https://www.bing.com/search?q=",
+    duckduckgo:"https://duckduckgo.com/?q="
+  }[engine]||"https://www.google.com/search?q=";
+  return base+encodeURIComponent(raw);
+}
 async function navigateBrowser(){
   const address=document.getElementById("browser-address");
-  const result=await window.kxkoDesktop.browserNavigate(address.value);
+  const url=browserInputToUrl(address.value);
+  if(!url)return;
+  address.value=url;
+  const result=await window.kxkoDesktop.browserNavigate(url);
   if(!result.ok)setConnection(result.error||"Browser navigation failed","offline");
 }
-async function openBrowserTab(){const result=await window.kxkoDesktop.browserNewTab();if(!result.ok)setConnection(result.error||"Could not open browser tab","offline");}
+async function openBrowserTab(){
+  const result=await window.kxkoDesktop.browserNewTab(getChatSettings().browserHome||"https://www.google.com");
+  if(!result.ok)setConnection(result.error||"Could not open browser tab","offline");
+}
 function setIntegrationStatus(id,label,connected){
   const node=document.getElementById(id);if(!node)return;
   node.textContent=label;node.dataset.state=connected?"connected":"disconnected";
@@ -800,6 +833,11 @@ document.getElementById("settings-button").addEventListener("click", () => switc
 document.getElementById("settings-refresh").addEventListener("click", refreshRuntime);
 document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();setConnection("Settings saved","online")});
 document.getElementById("settings-reset").addEventListener("click",()=>{localStorage.removeItem(CHAT_SETTINGS_KEY);loadChatSettings();setConnection("Preferences reset","online")});
+document.getElementById("settings-clear-browser-history").addEventListener("click",()=>{
+  localStorage.removeItem(BROWSER_HISTORY_KEY);
+  browserLastHistoryUrl="";
+  setConnection("Browser history cleared","online");
+});
 document.querySelectorAll("[data-settings-tab]").forEach(button=>button.addEventListener("click",()=>{
   document.querySelectorAll("[data-settings-tab]").forEach(item=>item.classList.toggle("active",item===button));
   document.querySelectorAll("[data-settings-section]").forEach(panel=>panel.hidden=panel.dataset.settingsSection!==button.dataset.settingsTab);
