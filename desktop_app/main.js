@@ -445,6 +445,9 @@ ipcMain.handle("kxko:google-connect", async (_event, clientId, clientSecret) => 
 ipcMain.handle("kxko:media-action", async (_event, action) => {
   return controlRequest("/api/action", "POST", {action});
 });
+ipcMain.handle("kxko:amazon-music-action", async (_event, action) => {
+  return controlRequest("/api/chat/integrations/amazon_music/action", "POST", {action});
+});
 ipcMain.handle("kxko:runtime", async () => {
   const result = await controlRequest("/api/chat/runtime");
   return result.ok ? { ok: true, ...result.data } : result;
