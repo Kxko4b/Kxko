@@ -63,6 +63,12 @@ class DesktopIntegrationValidationTests(unittest.TestCase):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 desktop_integrations.validate_read_only_sql(query)
 
+    def test_amazon_media_rejects_unknown_action_without_touching_other_sessions(self):
+        from phone_control_media import control_amazon_music
+        result = control_amazon_music("launch_another_app")
+        self.assertFalse(result["ok"])
+        self.assertIn("Unsupported", result["message"])
+
     def test_secure_json_decode_without_payload_is_empty(self):
         self.assertEqual(desktop_integrations._decode_secure_json(None), {})
 
