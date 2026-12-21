@@ -587,9 +587,17 @@ def supabase_project_details(project_ref: str) -> dict[str, Any]:
         return {"success": False, "error": "Supabase returned unexpected project metadata."}
     permitted = (
         "id", "ref", "name", "organization_id", "region", "status",
-        "created_at", "database", "cloud_provider",
+        "created_at", "cloud_provider",
     )
-    return {"success": True, "project": {key: data.get(key) for key in permitted if key in data}}
+    project = {key: data.get(key) for key in permitted if key in data}
+    database = data.get("database")
+    if isinstance(database, dict):
+        project["database"] = {
+            key: database.get(key) for key in
+            ("host", "version", "postgres_engine", "release_channel")
+            if key in database
+        }
+    return {"success": True, "project": project}
 
 
 def integration_status() -> dict[str, Any]:
