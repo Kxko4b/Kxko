@@ -1088,6 +1088,16 @@ def recover_unactivated_replacement_task():
     return []
 
 
+def owner_instruction_is_continuation(message):
+    """Recognise an instruction to resume the existing task, not replace it."""
+    text = re.sub(r"\\s+", " ", str(message or "").casefold()).strip()
+    return bool(re.search(
+        r"^(?:please\\s+)?(?:continue|resume|carry on|keep working|pick up)\\b"
+        r"|\\b(?:continue|resume)\\s+(?:the\\s+)?(?:modeling|modelling|model|building|work)\\b",
+        text,
+    ))
+
+
 def activate_replacement_owner_task(messages):
     """Persist a new owner-defined task without imposing a product-specific project."""
     if not messages or not owner_message_requires_action(messages):
@@ -1101,6 +1111,53 @@ def activate_replacement_owner_task(messages):
     task_description = split_desktop_request_body(body)[0].strip()[:2000]
     if not task_description:
         return False
+
+    # "Continue/resume" is not a replacement task. Preserve the active goal
+    # and project instead of running the generic replacement path below, which
+    # intentionally pauses every active project when switching tasks.
+    if owner_instruction_is_continuation(task_description):
+        with database_connection() as con:
+            active_goal = con.execute(
+                "SELECT id, description FROM goals WHERE status='active' "
+                "ORDER BY updated DESC LIMIT 1"
+            ).fetchone()
+            if active_goal:
+                goal_id, goal_description = active_goal
+                goal_text = str(goal_description or "").casefold()
+                continuation_text = task_description.casefold()
+                model_terms = ("blender", "br648", "koploper", "train", "dmu", "modeling", "modelling", "3d")
+                if any(term in goal_text for term in model_terms) and any(
+                    term in continuation_text for term in ("continue", "resume", "model", "modelling", "modeling")
+                ):
+                    con.execute(
+                        "UPDATE goals SET description=CASE "
+                        "WHEN instr(lower(description), lower(?))=0 "
+                        "THEN substr(description || char(10) || 'Owner continuation: ' || ?, 1, 2000) "
+                        "ELSE description END, updated=? WHERE id=? AND status='active'",
+                        (task_description, task_description, timestamp, goal_id),
+                    )
+                    # Resume only the paused Blender/train project that matches
+                    # the active goal; leave unrelated paused projects untouched.
+                    keywords = [term for term in model_terms if term in goal_text]
+                    if keywords:
+                        clauses = " OR ".join(
+                            ["lower(coalesce(name,'')) LIKE ? OR lower(coalesce(description,'')) LIKE ?"] * len(keywords)
+                        )
+                        params = []
+                        for term in keywords:
+                            params.extend(["%" + term + "%", "%" + term + "%"])
+                        con.execute(
+                            "UPDATE projects SET status='active' WHERE status='paused' AND (" + clauses + ")",
+                            params,
+                        )
+                    state_key = "replacement_owner_task:" + str(message_id)
+                    con.execute(
+                        "INSERT INTO agent_state(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (state_key, "continued_existing_goal:" + timestamp),
+                    )
+                    print("OWNER TASK CONTINUED: active goal preserved; matching project resumed.")
+                    return True
 
     # Sticky commitments survive unrelated follow-ups. A clear corrective
     # instruction such as "No, you should model X in Blender" explicitly
