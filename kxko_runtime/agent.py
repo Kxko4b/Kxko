@@ -856,6 +856,59 @@ class ContinuousToolAgent:
                     del restored[:-self.no_progress_window]
         self._recent_call_signatures = restored
 
+    def _restore_successful_blender_mutation_count(self, messages: list[dict[str, Any]]) -> int:
+        """Restore successful Blender geometry writes from a resumed transcript."""
+        results = {
+            str(message.get("tool_call_id")): message
+            for message in messages
+            if isinstance(message, Mapping)
+            and message.get("role") == "tool"
+            and message.get("tool_call_id")
+        }
+        count = 0
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                name = str(function.get("name") or "")
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        arguments = {}
+                else:
+                    arguments = raw_arguments
+                if not self._is_blender_mutating_action(name, arguments):
+                    continue
+                result_message = results.get(str(call.get("id") or ""))
+                if result_message is None:
+                    continue
+                raw_result = result_message.get("content")
+                try:
+                    result = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
+                    for _ in range(3):
+                        if isinstance(result, str):
+                            result = json.loads(result)
+                        elif isinstance(result, Mapping) and isinstance(result.get("result"), str):
+                            result = json.loads(result["result"])
+                        else:
+                            break
+                except (TypeError, ValueError):
+                    result = raw_result
+                try:
+                    failed = bool(self.is_tool_failure(result))
+                except Exception:
+                    failed = self._is_failure(result)
+                if not failed:
+                    count += 1
+        return count
+
     def _restore_read_only_observation_streak(self, messages: list[dict[str, Any]]) -> None:
         """Restore consecutive successful observations after a task resume."""
         results = {
