@@ -1,7 +1,59 @@
 const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 
 let mainWindow;
+const CONTROL_BASE = "http://127.0.0.1:8765";
+
+function readPairingToken() {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return null;
+  try {
+    const configPath = path.join(localAppData, "KxkoControlDeck", "config.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    return typeof config.pairing_token === "string" && config.pairing_token.length >= 32
+      ? config.pairing_token
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function controlRequest(endpoint) {
+  const token = readPairingToken();
+  if (!token) {
+    return { ok: false, connected: false, error: "Kxko pairing configuration was not found." };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(CONTROL_BASE + endpoint, {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        connected: false,
+        error: response.status === 401
+          ? "The local pairing token was rejected."
+          : "Kxko local API returned HTTP " + response.status + "."
+      };
+    }
+    return { ok: true, connected: true, data: await response.json() };
+  } catch (error) {
+    return {
+      ok: false,
+      connected: false,
+      error: error.name === "AbortError"
+        ? "Kxko local API timed out."
+        : "Kxko local API is unavailable. Is the phone control server running?"
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -29,6 +81,18 @@ ipcMain.handle("kxko:app-info", () => ({
   version: app.getVersion(),
   platform: process.platform
 }));
+
+ipcMain.handle("kxko:agent-status", async () => {
+  const result = await controlRequest("/api/status");
+  if (!result.ok) return result;
+  return { ok: true, connected: true, status: result.data.status || {} };
+});
+
+ipcMain.handle("kxko:agent-activity", async () => {
+  const result = await controlRequest("/api/activity");
+  if (!result.ok) return result;
+  return { ok: true, connected: true, items: Array.isArray(result.data.items) ? result.data.items : [] };
+});
 
 ipcMain.handle("kxko:open-external", async (_event, target) => {
   let parsed;
