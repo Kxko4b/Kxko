@@ -1,46 +1,79 @@
 # Kxko Desktop
 
-Electron desktop workspace for the existing Kxko Python agent.
+Electron desktop workspace for the existing Kxko Python agent. The desktop app uses the existing local control server and agent; it does not start a second Kxko process.
 
 ## Start on Windows
 
-The desktop app talks to the existing local control server and agent. It does not launch a second agent process.
+1. Start Kxko from the repository root in one PowerShell window:
 
-1. Start Kxko from the repository root: `py -3.14 .\\kxko.py --loop`.
-2. Start the local control server in a second PowerShell window: `py -3.14 .\\phone_control_server.py`.
-3. Start the desktop app in a third window:
+   py -3.14 .\kxko.py --loop
 
-```powershell
-cd "$env:USERPROFILE\\Kxko\\desktop_app"
-npm install
-npm start
-```
+2. Start the local control server in another PowerShell window:
 
-The desktop client reads the pairing token from `%LOCALAPPDATA%\\KxkoControlDeck\\config.json` in Electron's main process. It never exposes that token to renderer JavaScript.
+   py -3.14 .\phone_control_server.py
 
-## Working features
+3. Start the desktop app in a third PowerShell window:
 
-- Persistent conversations routed through Kxko's existing owner-message pipeline.
-- Per-message modes: Chat, Agent, Code and Research.
-- Per-message effort: Low, Medium and High. These tune the request instructions and verification expectations; they do not guarantee a different model or a fixed token budget.
-- Image attachments (PNG, JPEG, WEBP and GIF; up to four images, 5 MB each, 8 MB total). Images are stored under `workspace/desktop_attachments` and their local paths are sent to Kxko for vision-tool inspection.
-- Live runtime telemetry for provider/model attempts, concise plan summaries and action steps.
-- Steps include real action events such as Blender file inspection when Kxko publishes those actions.
-- Projects view lists top-level workspace files and folders.
-- Activity view displays recorded tool-use events.
-- Settings dialog shows live model telemetry and configured local model roles.
-- Electron context isolation, sandboxing and no Node integration in renderer.
+   ~~~powershell
+   cd "$env:USERPROFILE\Kxko\desktop_app"
+   npm install
+   npm start
+   ~~~
 
-## Runtime transparency
+The desktop client reads the pairing token from %LOCALAPPDATA%\KxkoControlDeck\config.json in Electron's main process. It is not exposed to renderer JavaScript. The sync manager is not required for this app.
 
-The model shown in the header is based on Kxko's live provider-attempt telemetry. A fallback can change the model during a request. Configured local, coding and decision models are shown separately in Settings. If Kxko has not emitted model telemetry yet, the app says so rather than guessing.
+## Workspace
 
-Working notes show short plan summaries and tool/action progress only. They are not a transcript of private internal reasoning.
+- **Chat:** persistent conversations, Chat / Agent / Code / Research modes, Low / Medium / High effort, image attachments, compact progress events and rich Markdown answers.
+- **Browser:** embedded Chromium tabs, address/search bar, back/forward/reload, bookmarks, local history, download status and save prompts. Only HTTP(S) URLs are accepted; site permission requests are denied by default.
+- **Visible cursor:** a transparent click-through overlay displays real desktop mouse movement/click telemetry emitted by the guarded desktop-input tool. It is not a simulated activity indicator. The current overlay follows the primary display.
+- **Projects:** lists top-level files and folders in Kxko's local workspace.
+- **Activity:** displays recorded Kxko tool-use events.
+- **Settings:** General, Behaviour, Responses, Models & intelligence, Browser, Agent & permissions, Appearance, Privacy and Advanced preferences.
+
+## Integrations
+
+### Amazon Music
+Uses the Windows media session already supported by Kxko. It can report the current track and use the existing play/pause, previous, next and repeat-five controls. It does not store an Amazon Music password or create a separate Amazon login session.
+
+### GitHub
+Connect a fine-grained personal access token. The current integration verifies the account and exposes read-only account/repository discovery. Give the token only the minimum metadata/repository-read permissions needed for the repositories Kxko should see. Repository editing and pull-request writes are not part of this desktop connector yet.
+
+### Supabase
+Connect a scoped Supabase personal access token. Project discovery requires **Projects — Read only**. The optional SQL tool additionally requires **Database — Read only** on the project. It calls Supabase's experimental read-only query endpoint as supabase_read_only_user; it accepts one bounded SQL statement and does not provide migrations, writes, or deployment. Table references in queries must be schema-qualified, for example public.your_table.
+
+### Google Workspace
+Connect using a Google OAuth client with application type **Desktop app**. Enable Gmail API, Google Drive API and Google Calendar API in the Google Cloud project, and add your account as a test user while the OAuth app is in testing. Kxko uses a loopback redirect with PKCE and read-only scopes:
+- Gmail: recent message headers and snippets (not full message bodies).
+- Drive: recent file metadata (not file downloads or edits).
+- Calendar: upcoming primary-calendar event metadata (not event changes).
+
+Google OAuth client ID and tokens are stored in the local encrypted integration store. The client secret is optional for Desktop clients. Google may require app verification before wider distribution.
+
+## Security and local storage
+
+- Integration tokens are encrypted at rest using Windows DPAPI in %LOCALAPPDATA%\KxkoControlDeck\integrations.secure.json.
+- The local control API remains paired with the existing local token.
+- The browser uses its own persistent Electron session partition and denies website permission requests by default.
+- Browser history and bookmarks are stored in the desktop app's local profile. History can be disabled or cleared in Settings / Browser.
+- Downloads ask where to save files and are bounded to 100 MB by the current browser handler.
+- Google, GitHub and Supabase capabilities currently exposed to the agent are read-only. The existing Kxko permission engine remains authoritative for desktop actions.
+
+## Behaviour and model settings
+
+Saved preferences include personality, tone, initiative, clarification behaviour, response style, context depth, examples, accuracy, formatting, response language, default mode/effort, model routing preference, browser search/homepage, theme, accent and progress visibility.
+
+Model and effort preferences guide the existing model router; they do not guarantee a particular provider or model. Runtime labels are based on reported provider/model telemetry. Progress entries are short action summaries, not private internal reasoning.
+
+## Automated checks
+
+The desktop workflow runs Python compilation, Electron JavaScript syntax checks, desktop telemetry tests, integration validation tests and phone API tests. These tests do not replace testing the full Electron/browser/cursor experience on the Windows PC.
 
 ## Known limitations
 
-- Responses are polled from the local database; token-by-token streaming is not implemented.
-- Images are passed to Kxko as local workspace file paths. Kxko must use an available vision/image tool to inspect them.
-- Project view is a workspace browser, not a full project editor.
-- Model/effort controls influence request instructions; the existing agent/provider router still chooses the actual provider and model.
-- Conversation rename/delete and file/folder management are not implemented.
+- Chat responses are polled from the local database; token-by-token streaming is not implemented.
+- Image attachments are stored in the workspace and passed to Kxko as local file paths. Kxko must use an available vision tool to inspect them.
+- Projects view is a workspace browser, not a full editor.
+- GitHub and Supabase connectors are read-only; Google Workspace access is read-only. Google OAuth requires the user's own OAuth client setup.
+- Desktop cursor overlay currently tracks the primary display; multi-monitor cursor overlays are not implemented.
+- Website DOM automation is not yet a full separate browser-control protocol; Kxko can open pages in the embedded browser and use its existing browser/desktop tools.
