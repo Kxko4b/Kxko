@@ -101,8 +101,7 @@
     <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
     <div class="eyebrow">KXKO DESKTOP</div><h2>Runtime & model information</h2>
     <p id="settings-runtime">Waiting for Kxko runtime information…</p>
-    <div class="settings-note">The model shown in the header comes from live provider telemetry when available. The configured local models are fallbacks, not a guarantee that every request uses them. Working notes show concise plans and actions, not hidden chain-of-thought.</div>
-    <button class="secondary-button" id="settings-refresh">Refresh status</button>
+    <div class="settings-grid"><label>Default response style<select id="setting-answer-style"><option value="balanced">Balanced</option><option value="concise">Concise</option><option value="detailed">Detailed</option></select></label><label>Context depth<select id="setting-context-depth"><option value="normal">Normal</option><option value="deep">Deep</option></select></label><label class="setting-check"><input id="setting-examples" type="checkbox" checked> Include examples when useful</label><label class="setting-check"><input id="setting-accuracy" type="checkbox" checked> Prioritise accuracy; state uncertainty</label></div><div class="settings-note">Settings are saved on this PC and sent with each request. Progress notes show actions and concise status—not private chain-of-thought.</div><button class="secondary-button" id="settings-save">Save settings</button><button class="secondary-button" id="settings-refresh">Refresh status</button>
   </dialog>
 </body>
 </html>
