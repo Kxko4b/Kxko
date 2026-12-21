@@ -169,6 +169,7 @@ function closeBrowserTab(id) {
   try { tab.view.webContents.close(); } catch {}
   if (activeBrowserTabId === id) activeBrowserTabId = browserTabs.keys().next().value || null;
   if (!browserTabs.size) createBrowserTab();
+  setBrowserViewBounds(browserVisible ? lastBrowserBounds : null);
   sendBrowserState();
 }
 function createPointerOverlay() {
@@ -356,7 +357,7 @@ ipcMain.handle("kxko:integration-disconnect", async (_event, provider) => {
 ipcMain.handle("kxko:set-launch-at-login", (_event, enabled) => {
   if (typeof enabled !== "boolean") return {ok:false,error:"Expected a boolean startup setting."};
   if (process.platform !== "win32") return {ok:false,error:"Automatic startup is currently supported on Windows only."};
-  if (!app.isPackaged && enabled) return {ok:false,error:"Install the packaged Kxko app to enable Windows startup."};
+  if (!app.isPackaged) return {ok:false,error:"Windows startup settings are available in the installed Kxko build."};
   try {
     app.setLoginItemSettings({openAtLogin:enabled});
     return {ok:true,openAtLogin:app.getLoginItemSettings().openAtLogin};
