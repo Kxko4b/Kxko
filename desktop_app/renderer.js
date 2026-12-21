@@ -137,7 +137,7 @@ function renderInlineMarkdown(parent, source) {
         link.rel = "noopener noreferrer";
         link.addEventListener("click", event => {
           event.preventDefault();
-          switchView("browser");
+          openBrowserDock();
           setValue("browser-address", parsed.href);
           window.kxkoDesktop.browserNavigate(parsed.href);
         });
@@ -808,6 +808,11 @@ async function amazonAction(action){
   await refreshIntegrations();
 }
 
+function openBrowserDock() {
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+  activeWorkspaceView = "chats";
+  setBrowserDockVisible(true);
+}
 function setBrowserDockVisible(visible) {
   if (!browserView) return;
   browserView.hidden = !visible;
@@ -859,9 +864,7 @@ window.kxkoDesktop.onBrowserState(renderBrowserState);
 window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
 window.kxkoDesktop.onBrowserOpenRequest(command=>{
   if(!command)return;
-  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
-  activeWorkspaceView = "chats";
-  setBrowserDockVisible(true);
+  openBrowserDock();
   if (typeof command.url === "string" && command.url) {
     setValue("browser-address",command.url);
     window.kxkoDesktop.browserNavigate(command.url);
