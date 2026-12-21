@@ -119,18 +119,18 @@ _INFORMATIONAL_OPENING = re.compile(
 
 
 _TASK_CORRECTION_PREFIX = re.compile(
-    r"^\\s*(?:nono\\b|no+\\b|nope\\b|nah\\b|not\\s+quite\\b|"
-    r"actually\\b|i\\s+meant\\b|what\\s+i\\s+meant\\s+was\\b|"
-    r"correction\\b|that's\\s+not\\s+what\\s+(?:i|we)\\s+(?:asked|meant)\\b)"
-    r"\\s*[,.:;!?-]*\\s*",
+    r"^\s*(?:nono\b|no+\b|nope\b|nah\b|not\s+quite\b|"
+    r"actually\b|i\s+meant\b|what\s+i\s+meant\s+was\b|"
+    r"correction\b|that's\s+not\s+what\s+(?:i|we)\s+(?:asked|meant)\b)"
+    r"\s*[,.:;!?-]*\s*",
     re.IGNORECASE,
 )
 _DIRECT_ACTION_PREFIX = re.compile(
-    r"^\\s*(?:(?:please|now)\\s+)?"
-    r"(?:(?:you\\s+should|you\\s+must|you\\s+need\\s+to|you\\s+have\\s+to|"
-    r"i\\s+want\\s+you\\s+to|i\\s+need\\s+you\\s+to|your\\s+task\\s+is\\s+to|"
-    r"can\\s+you|could\\s+you|would\\s+you|will\\s+you|go\\s+ahead\\s+and)\\s+)?"
-    r"(?:please\\s+)?",
+    r"^\s*(?:(?:please|now)\s+)?"
+    r"(?:(?:you\s+should|you\s+must|you\s+need\s+to|you\s+have\s+to|"
+    r"i\s+want\s+you\s+to|i\s+need\s+you\s+to|your\s+task\s+is\s+to|"
+    r"can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)\s+)?"
+    r"(?:please\s+)?",
     re.IGNORECASE,
 )
 
@@ -144,7 +144,7 @@ def desktop_message_has_explicit_action_request(body: object) -> bool:
 
     text = _TASK_CORRECTION_PREFIX.sub("", text, count=1).strip()
     text = re.sub(
-        r"^(?:i\\s+mean|i\\s+meant|what\\s+i\\s+meant\\s+was)\\b[,.:;!?-]*\\s*",
+        r"^(?:i\s+mean|i\s+meant|what\s+i\s+meant\s+was)\b[,.:;!?-]*\s*",
         "",
         text,
         flags=re.IGNORECASE,
