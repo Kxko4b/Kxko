@@ -49,17 +49,6 @@
           <div class="message-list" id="message-list" hidden aria-live="polite"></div>
         </div>
 
-        <div class="work-inspector">
-          <details class="inspector-card" id="thinking-details">
-            <summary><span>◉</span> Working notes <small>Plan summaries, not private internal reasoning</small></summary>
-            <div class="inspector-content" id="thinking-content">Kxko's concise task summary will appear here when work begins.</div>
-          </details>
-          <details class="inspector-card" id="steps-details">
-            <summary><span>☷</span> Steps <small id="step-count">No active steps</small></summary>
-            <ol class="step-list" id="step-list"><li class="muted-step">Tool actions and inspections will appear here.</li></ol>
-          </details>
-        </div>
-
         <div class="composer-wrap">
           <div class="attachment-preview" id="attachment-preview" hidden></div>
           <form id="composer" class="composer">
@@ -69,7 +58,7 @@
                 <button type="button" class="tool-btn" id="attach-button">＋ <span>Attach images</span></button>
                 <label class="control-label">Mode
                   <select id="mode-select" aria-label="Mode">
-                    <option value="agent" selected>Agent</option><option value="chat">Chat</option><option value="code">Code</option><option value="research">Research</option>
+                    <option value="agent">Agent</option><option value="chat" selected>Chat</option><option value="code">Code</option><option value="research">Research</option>
                   </select>
                 </label>
                 <label class="control-label">Effort
