@@ -11022,13 +11022,12 @@ def main():
 
         if succeeded and continuous_agent_enabled():
             print("KXKO V2: persistent tool session handled this dispatch.")
-
-        # One owner-work dispatch is the only execution unit. Do not invoke
-        # continue_active_task_batch() here: it re-enters autonomous_cycle()
-        # several times inside one supervisor dispatch, recreating the nested
-        # cycle scheduler that the persistent runtime replaces. Legacy task
-        # checkpoints remain readable; the next PersistentRuntime dispatch
-        # resumes them through the single owner-work path.
+        elif succeeded:
+            # Safe compatibility path: when the continuous V2 gateway is not
+            # configured, retain the legacy task executor instead of reporting
+            # a successful dispatch while leaving active work untouched.
+            print("KXKO V2: gateway unavailable; using legacy task executor.")
+            continue_active_task_batch(run_deadline=run_deadline, max_steps=3)
 
         completed_dispatches += 1
         delay = 0.1
