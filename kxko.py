@@ -1671,7 +1671,20 @@ def answer_owner_messages(messages):
             # tries the hosted gateway, local decision model, and main local model.
             continue
 
-        queue_phone_command(
+        # Never acknowledge an owner message merely because an answer was
+        # generated. Persist it in the outbox, attempt delivery, and only mark
+        # the inbox row processed after the bridge confirms successful delivery.
+        # This prevents messages from disappearing when communication is
+        # disabled, the phone bridge is offline, or a send temporarily fails.
+        if not phone_enabled():
+            print(
+                "OWNER MESSAGE REPLY HELD: phone communication is disabled; "
+                "the inbox message remains pending."
+            )
+            continue
+
+        event_id = "message:answer:" + str(message_id)
+        queued_id = queue_phone_command(
             "message",
             {
                 "id": str(uuid.uuid4()),
@@ -1679,8 +1692,25 @@ def answer_owner_messages(messages):
                 "body": answer,
                 "message_type": "message",
             },
-            event_id="message:answer:" + str(message_id),
+            event_id=event_id,
         )
+        if not queued_id:
+            print("OWNER MESSAGE REPLY HELD: could not persist the outbound message.")
+            continue
+
+        flush_phone_outbox(limit=10)
+        with database_connection() as con:
+            sent_row = con.execute(
+                "SELECT sent_at FROM phone_outbox WHERE id=?",
+                (event_id,),
+            ).fetchone()
+        if not sent_row or not sent_row[0]:
+            print(
+                "OWNER MESSAGE REPLY QUEUED: delivery is not confirmed; "
+                "the inbox message remains pending for retry."
+            )
+            continue
+
         mark_phone_messages_processed([message_id])
 
 
