@@ -812,12 +812,14 @@ function setBrowserDockVisible(visible) {
   if (!browserView) return;
   browserView.hidden = !visible;
   chatView?.classList.toggle("browser-open", visible);
+  if (!chatView?.hidden) {
+    title.textContent = visible
+      ? ((activeConversationTitle && activeConversationTitle !== "New chat" ? activeConversationTitle : "New chat") + " · Browser")
+      : activeConversationTitle;
+  }
   document.querySelectorAll(".nav-item").forEach(button => {
-    button.classList.toggle("active", button.dataset.view === (visible ? "browser" : "chats"));
+    button.classList.toggle("active", button.dataset.view === (visible ? "browser" : activeWorkspaceView));
   });
-  title.textContent = visible
-    ? ((activeConversationTitle && activeConversationTitle !== "New chat" ? activeConversationTitle : "New chat") + " · Browser")
-    : activeConversationTitle;
   if (visible) requestAnimationFrame(updateBrowserLayout);
   else window.kxkoDesktop.browserLayout({visible:false});
 }
@@ -825,17 +827,24 @@ function switchView(view) {
   if (view === "browser") {
     const shouldOpen = browserView?.hidden ?? true;
     for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== "chat-view";
+    activeWorkspaceView = "chats";
     setBrowserDockVisible(shouldOpen);
     return;
   }
+  activeWorkspaceView = view;
   for (const section of document.querySelectorAll(".view")) {
     section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
   }
-  if (view !== "chats") setBrowserDockVisible(false);
-  else {
+  if (view === "chats") {
+    setBrowserDockVisible(false);
     title.textContent = activeConversationTitle;
-    document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === "chats"));
+  } else {
+    setBrowserDockVisible(false);
+    title.textContent = view[0].toUpperCase() + view.slice(1);
   }
+  document.querySelectorAll(".nav-item").forEach(button => {
+    button.classList.toggle("active", button.dataset.view === view);
+  });
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
   if (view === "integrations") refreshIntegrations();
