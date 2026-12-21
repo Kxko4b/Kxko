@@ -144,6 +144,7 @@
         <button class="settings-nav-item" data-settings-tab="behaviour">Behaviour</button>
         <button class="settings-nav-item" data-settings-tab="responses">Responses</button>
         <button class="settings-nav-item" data-settings-tab="models">Models & intelligence</button>
+        <button class="settings-nav-item" data-settings-tab="browser">Browser</button>
         <button class="settings-nav-item" data-settings-tab="agent">Agent & permissions</button>
         <button class="settings-nav-item" data-settings-tab="appearance">Appearance</button>
         <button class="settings-nav-item" data-settings-tab="privacy">Privacy</button>
@@ -173,6 +174,13 @@
           <label>Effort<select id="setting-default-effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label>
           <label>Model preference<select id="setting-model-preference"><option value="automatic">Automatic — recommended</option><option value="local-first">Local first</option><option value="cloud-first">Cloud first</option></select></label>
           <div class="settings-note" id="settings-runtime">Model and provider telemetry will appear here when the agent is running.</div>
+        </section>
+        <section class="settings-section" data-settings-section="browser" hidden><h2>Browser</h2><p>Configure the built-in browser's search and local history preferences.</p>
+          <label>Default search engine<select id="setting-browser-search"><option value="google">Google</option><option value="bing">Bing</option><option value="duckduckgo">DuckDuckGo</option></select></label>
+          <label>Homepage<input id="setting-browser-home" type="url" placeholder="https://www.google.com"></label>
+          <label class="setting-check"><input id="setting-browser-history" type="checkbox" checked> Save browsing history on this PC</label>
+          <button class="secondary-button" id="settings-clear-browser-history">Clear browser history</button>
+          <div class="settings-note">The built-in browser blocks website permission requests by default. Bookmarks and browsing history are stored locally in this desktop profile. Downloads prompt you to choose a save location.</div>
         </section>
         <section class="settings-section" data-settings-section="agent" hidden><h2>Agent & permissions</h2><p>Define how Kxko handles computer work and actions.</p>
           <label>Default mode<select id="setting-default-mode"><option value="chat">Chat</option><option value="agent">Agent</option><option value="code">Code</option><option value="research">Research</option></select></label>
