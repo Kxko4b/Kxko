@@ -1,0 +1,24 @@
+{
+  "name": "kxko-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kxko desktop AI application",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.kxko.desktop",
+    "productName": "Kxko",
+    "directories": { "output": "release" },
+    "files": ["main.js", "preload.js", "index.html", "renderer.js", "styles.css"],
+    "win": { "target": ["nsis", "portable"] }
+  }
+}
