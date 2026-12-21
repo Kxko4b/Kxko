@@ -12,6 +12,7 @@ const modelLabel = document.getElementById("model-label");
 const attachmentPreview = document.getElementById("attachment-preview");
 const pendingAttachments = [];
 let activeConversationId = null;
+let activeConversationTitle = "New chat";
 let pollTimer = null;
 let busy = false;
 let lastMessageSignature = "";
@@ -84,7 +85,8 @@ async function loadConversations() {
 }
 async function openConversation(id, name) {
   activeConversationId = id;
-  title.textContent = name || "Chat";
+  activeConversationTitle = name || "Chat";
+  title.textContent = activeConversationTitle;
   await loadConversations();
   lastMessageSignature = "";
   await refreshMessages();
@@ -153,6 +155,8 @@ async function sendCurrentMessage() {
       setConnection(result.error || "Message could not be sent", "offline");
       return;
     }
+    activeConversationTitle = body.slice(0, 72) || "Image analysis";
+    title.textContent = activeConversationTitle;
     await loadConversations();
     lastMessageSignature = "";
     await refreshMessages();
@@ -171,7 +175,8 @@ function renderRuntime(result) {
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
     : runtime.model || (result.configured_models?.local ? "Live model not reported · local fallback " + result.configured_models.local : "waiting for telemetry");
-  modelLabel.textContent = "Model: " + model;
+  const modelState = runtime.outcome === "started" ? "Working" : "Last used";
+  modelLabel.textContent = modelState + ": " + model + (runtime.outcome ? " · " + runtime.outcome : "");
   const signature = JSON.stringify([runtime.updated_at, runtime.plan, runtime.current_step, events.length, runtime.model]);
   if (signature === lastRuntimeSignature) return;
   lastRuntimeSignature = signature;
@@ -241,7 +246,7 @@ async function loadActivity() {
 function switchView(view) {
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
   document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === view));
-  title.textContent = view === "chats" ? (activeConversationId ? title.textContent : "New chat") : view[0].toUpperCase() + view.slice(1);
+  title.textContent = view === "chats" ? activeConversationTitle : view[0].toUpperCase() + view.slice(1);
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
 }
@@ -251,7 +256,8 @@ if (window.kxkoDesktop?.getAppInfo) {
 document.getElementById("new-chat").addEventListener("click", createConversation);
 document.getElementById("clear-history").addEventListener("click", async () => {
   activeConversationId = null;
-  title.textContent = "New chat";
+  activeConversationTitle = "New chat";
+  title.textContent = activeConversationTitle;
   lastMessageSignature = "";
   messageList.replaceChildren();
   messageList.hidden = true;
