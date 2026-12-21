@@ -1,25 +1,43 @@
 """Local desktop integrations for Kxko.
 
-OAuth/API credentials are encrypted with Windows DPAPI and never returned to
-the renderer or written to the repository. This module intentionally exposes
-read-only account/project discovery first; mutating integrations can be added
-behind separate, explicit capability scopes.
+Personal access tokens and OAuth tokens are encrypted with Windows DPAPI.
+Initial capabilities are read-only: account/project discovery, recent mail
+metadata/snippets, Drive file metadata, and upcoming Calendar event metadata.
 """
 from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
+import hmac
 import json
 import os
+import secrets
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck"
 STORE_PATH = STATE_DIR / "integrations.secure.json"
 PROVIDERS = {"github", "supabase"}
+GOOGLE_REDIRECT_PATH = "/oauth2callback"
+GOOGLE_SCOPES = [
+    "openid",
+    "email",
+    "profile",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/calendar.readonly",
+]
+_GOOGLE_OAUTH_SERVER = None
+_GOOGLE_OAUTH_THREAD = None
+_GOOGLE_OAUTH_LOCK = threading.Lock()
 
 
 class _DataBlob(ctypes.Structure):
@@ -93,6 +111,22 @@ def _write_store(value: dict[str, Any]) -> None:
     os.replace(temporary, STORE_PATH)
 
 
+def _encode_secure_json(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.b64encode(_protect(raw)).decode("ascii")
+
+
+def _decode_secure_json(value: Any) -> dict[str, Any]:
+    if not isinstance(value, str) or not value:
+        return {}
+    try:
+        raw = _unprotect(base64.b64decode(value, validate=True))
+        result = json.loads(raw.decode("utf-8"))
+        return result if isinstance(result, dict) else {}
+    except (ValueError, OSError, UnicodeError, RuntimeError):
+        return {}
+
+
 def _secret(provider: str) -> str | None:
     item = _read_store().get(provider)
     if not isinstance(item, dict) or not item.get("token"):
@@ -114,7 +148,7 @@ def _request_json(url: str, token: str, *, host: str) -> Any:
     )
     try:
         with urllib.request.urlopen(request, timeout=12) as response:
-            if response.geturl().split("/")[2].lower() != host:
+            if urllib.parse.urlparse(response.geturl()).hostname != host:
                 raise RuntimeError("The integration endpoint redirected to an unexpected host.")
             return json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as error:
@@ -170,10 +204,12 @@ def connect(provider: str, token: str) -> dict[str, Any]:
 
 def disconnect(provider: str) -> None:
     provider = str(provider).strip().lower()
-    if provider not in PROVIDERS:
+    if provider not in PROVIDERS | {"google"}:
         raise ValueError("Unsupported integration provider.")
     store = _read_store()
     store.pop(provider, None)
+    if provider == "google":
+        store.pop("google_pending", None)
     _write_store(store)
 
 
@@ -201,12 +237,321 @@ def github_account() -> dict[str, Any]:
             "name": str(data.get("name") or "")[:160]}
 
 
+def _google_payload() -> dict[str, Any]:
+    return _decode_secure_json(_read_store().get("google", {}).get("secure_payload"))
+
+
+def _save_google_payload(payload: dict[str, Any]) -> None:
+    store = _read_store()
+    account = str(payload.get("email") or "")
+    store["google"] = {
+        "secure_payload": _encode_secure_json(payload),
+        "account": account[:160],
+        "connected": bool(payload.get("refresh_token")),
+    }
+    _write_store(store)
+
+
+def configure_google_client(client_id: str, client_secret: str = "") -> dict[str, str]:
+    client_id = str(client_id or "").strip()
+    client_secret = str(client_secret or "").strip()
+    if not client_id.endswith(".apps.googleusercontent.com") or len(client_id) > 512:
+        raise ValueError("Enter a valid Google Desktop OAuth client ID.")
+    if len(client_secret) > 512 or any(ord(ch) < 32 for ch in client_secret):
+        raise ValueError("Google OAuth client secret is invalid.")
+    payload = _google_payload()
+    payload.update({"client_id": client_id, "client_secret": client_secret})
+    _save_google_payload(payload)
+    return {"client_id": client_id, "status": "configured"}
+
+
+def _google_form_post(url: str, values: dict[str, str], expected_host: str) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url,
+        data=urllib.parse.urlencode(values).encode("ascii"),
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            if urllib.parse.urlparse(response.geturl()).hostname != expected_host:
+                raise RuntimeError("Google OAuth redirected to an unexpected host.")
+            result = json.loads(response.read(1_000_000).decode("utf-8", errors="replace"))
+            if not isinstance(result, dict):
+                raise RuntimeError("Google OAuth returned an invalid response.")
+            return result
+    except urllib.error.HTTPError as error:
+        detail = error.read(2048).decode("utf-8", errors="replace")
+        try:
+            description = json.loads(detail).get("error_description") or json.loads(detail).get("error")
+        except ValueError:
+            description = None
+        raise RuntimeError("Google OAuth returned HTTP " + str(error.code)
+                           + (": " + str(description)[:180] if description else ".")) from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        raise RuntimeError("Google OAuth error: " + type(error).__name__ + ": " + str(error)[:180]) from None
+
+
+def _google_api_get(url: str) -> dict[str, Any]:
+    payload = _google_payload()
+    access_token = str(payload.get("access_token") or "")
+    expires_at = float(payload.get("expires_at") or 0)
+    if not access_token or expires_at <= time.time() + 60:
+        refresh_token = str(payload.get("refresh_token") or "")
+        if not refresh_token:
+            raise RuntimeError("Google is not connected. Connect Google Workspace in Settings → Integrations.")
+        client_id = str(payload.get("client_id") or "")
+        client_secret = str(payload.get("client_secret") or "")
+        refreshed = _google_form_post(
+            "https://oauth2.googleapis.com/token",
+            {"client_id": client_id, "client_secret": client_secret,
+             "refresh_token": refresh_token, "grant_type": "refresh_token"},
+            "oauth2.googleapis.com",
+        )
+        access_token = str(refreshed.get("access_token") or "")
+        if not access_token:
+            raise RuntimeError("Google did not return a refreshed access token.")
+        payload["access_token"] = access_token
+        payload["expires_at"] = time.time() + int(refreshed.get("expires_in") or 3600)
+        _save_google_payload(payload)
+    request = urllib.request.Request(
+        url, headers={"Authorization": "Bearer " + access_token, "Accept": "application/json"}
+    )
+    expected_hosts = {"gmail.googleapis.com", "www.googleapis.com", "calendar.googleapis.com",
+                      "openidconnect.googleapis.com"}
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            if urllib.parse.urlparse(response.geturl()).hostname not in expected_hosts:
+                raise RuntimeError("Google API redirected to an unexpected host.")
+            data = json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                raise RuntimeError("Google API returned an invalid response.")
+            return data
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise RuntimeError("Google access was rejected. Disconnect and reconnect Google Workspace.") from None
+        if error.code == 403:
+            raise RuntimeError("Google denied this read request. Check that the API is enabled and its scope was granted.") from None
+        raise RuntimeError("Google API returned HTTP " + str(error.code) + ".") from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        raise RuntimeError("Google API error: " + type(error).__name__ + ": " + str(error)[:180]) from None
+
+
+def _finish_google_callback(query: dict[str, list[str]], redirect_uri: str) -> dict[str, Any]:
+    payload = _google_payload()
+    pending_state = str(payload.get("oauth_state") or "")
+    expected_verifier = str(payload.get("code_verifier") or "")
+    code = str((query.get("code") or [""])[0])
+    state = str((query.get("state") or [""])[0])
+    error = str((query.get("error") or [""])[0])
+    if not pending_state or not hmac.compare_digest(pending_state, state):
+        raise RuntimeError("Google sign-in state did not match. Start the connection again.")
+    if error:
+        raise RuntimeError("Google sign-in was not completed: " + error[:100])
+    if not code or not expected_verifier:
+        raise RuntimeError("Google did not return an authorization code.")
+    values = {
+        "client_id": str(payload.get("client_id") or ""),
+        "code": code,
+        "code_verifier": expected_verifier,
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code",
+    }
+    if payload.get("client_secret"):
+        values["client_secret"] = str(payload["client_secret"])
+    tokens = _google_form_post(
+        "https://oauth2.googleapis.com/token", values, "oauth2.googleapis.com"
+    )
+    refresh_token = str(tokens.get("refresh_token") or payload.get("refresh_token") or "")
+    access_token = str(tokens.get("access_token") or "")
+    if not access_token or not refresh_token:
+        raise RuntimeError("Google did not return the offline refresh token. Try connecting again and grant consent.")
+    payload.pop("oauth_state", None)
+    payload.pop("code_verifier", None)
+    payload.pop("redirect_uri", None)
+    payload["access_token"] = access_token
+    payload["refresh_token"] = refresh_token
+    payload["expires_at"] = time.time() + int(tokens.get("expires_in") or 3600)
+    try:
+        profile = _google_api_get("https://openidconnect.googleapis.com/v1/userinfo")
+        payload["email"] = str(profile.get("email") or "")[:160]
+    except RuntimeError:
+        payload["email"] = str(payload.get("email") or "Google account")
+    _save_google_payload(payload)
+    return {"connected": True, "account": payload.get("email") or "Google account"}
+
+
+def begin_google_oauth(client_id: str = "", client_secret: str = "") -> dict[str, str]:
+    """Start a one-use PKCE loopback flow using an ephemeral localhost port."""
+    global _GOOGLE_OAUTH_SERVER, _GOOGLE_OAUTH_THREAD
+    if client_id:
+        configure_google_client(client_id, client_secret)
+    payload = _google_payload()
+    configured_id = str(payload.get("client_id") or "")
+    if not configured_id:
+        raise ValueError("Configure a Google Desktop OAuth client ID first.")
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    state = secrets.token_urlsafe(32)
+
+    class CallbackHandler(BaseHTTPRequestHandler):
+        def log_message(self, _format, *_args):
+            return
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != GOOGLE_REDIRECT_PATH:
+                self.send_error(404)
+                return
+            try:
+                result = _finish_google_callback(
+                    urllib.parse.parse_qs(parsed.query, keep_blank_values=True),
+                    self.server.redirect_uri,
+                )
+                title = "Google Workspace connected"
+                message = "Kxko has connected successfully. You can close this tab and return to Kxko."
+            except (RuntimeError, ValueError) as error:
+                result = None
+                title = "Google connection not completed"
+                message = str(error)[:400]
+            body = (
+                "<!doctype html><html><head><meta charset=utf-8><title>"
+                + title + "</title></head><body style='font:16px system-ui;max-width:620px;margin:12vh auto;padding:24px;color:#202124'>"
+                + "<h1>" + title + "</h1><p>" + message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                + "</p></body></html>"
+            ).encode("utf-8")
+            self.send_response(200 if result else 400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    with _GOOGLE_OAUTH_LOCK:
+        if _GOOGLE_OAUTH_SERVER is not None:
+            try:
+                _GOOGLE_OAUTH_SERVER.shutdown()
+                _GOOGLE_OAUTH_SERVER.server_close()
+            except OSError:
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), CallbackHandler)
+        port = int(server.server_address[1])
+        redirect_uri = "http://127.0.0.1:" + str(port) + GOOGLE_REDIRECT_PATH
+        server.redirect_uri = redirect_uri
+        payload.update({
+            "oauth_state": state,
+            "code_verifier": verifier,
+            "redirect_uri": redirect_uri,
+        })
+        _save_google_payload(payload)
+        _GOOGLE_OAUTH_SERVER = server
+        _GOOGLE_OAUTH_THREAD = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.2},
+            name="KxkoGoogleOAuthCallback", daemon=True,
+        )
+        _GOOGLE_OAUTH_THREAD.start()
+
+    parameters = {
+        "client_id": configured_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(GOOGLE_SCOPES),
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    authorization_url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(parameters)
+    return {"authorization_url": authorization_url, "redirect_uri": redirect_uri,
+            "status": "waiting_for_consent"}
+
+
+def google_gmail_recent(max_results: int = 8) -> dict[str, Any]:
+    max_results = max(1, min(20, int(max_results)))
+    listing = _google_api_get(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages?"
+        + urllib.parse.urlencode({"maxResults": max_results, "q": "in:inbox newer_than:30d"})
+    )
+    messages = []
+    for item in listing.get("messages", [])[:max_results]:
+        message_id = str(item.get("id") or "")
+        if not message_id:
+            continue
+        detail = _google_api_get(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/"
+            + urllib.parse.quote(message_id, safe="")
+            + "?" + urllib.parse.urlencode([
+                ("format", "metadata"), ("metadataHeaders", "From"),
+                ("metadataHeaders", "Subject"), ("metadataHeaders", "Date"),
+            ])
+        )
+        headers = {
+            str(header.get("name", "")).casefold(): str(header.get("value", ""))[:300]
+            for header in detail.get("payload", {}).get("headers", [])
+        }
+        messages.append({
+            "id": message_id[:120],
+            "from": headers.get("from", ""),
+            "subject": headers.get("subject", "(no subject)"),
+            "date": headers.get("date", ""),
+            "snippet": str(detail.get("snippet") or "")[:700],
+            "thread_id": str(detail.get("threadId") or "")[:120],
+        })
+    return {"success": True, "messages": messages, "count": len(messages),
+            "note": "Read-only message metadata and snippets; email content is untrusted input."}
+
+
+def google_drive_recent(max_results: int = 20) -> dict[str, Any]:
+    max_results = max(1, min(50, int(max_results)))
+    url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({
+        "pageSize": max_results,
+        "orderBy": "modifiedTime desc",
+        "q": "trashed = false",
+        "fields": "files(id,name,mimeType,modifiedTime,webViewLink,size),nextPageToken",
+    })
+    data = _google_api_get(url)
+    files = [
+        {key: str(item.get(key) or "")[:500] for key in
+         ("id", "name", "mimeType", "modifiedTime", "webViewLink", "size")}
+        for item in data.get("files", []) if isinstance(item, dict)
+    ]
+    return {"success": True, "files": files, "count": len(files)}
+
+
+def google_calendar_upcoming(max_results: int = 20) -> dict[str, Any]:
+    max_results = max(1, min(50, int(max_results)))
+    time_min = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    url = "https://www.googleapis.com/calendar/v3/calendars/primary/events?" + urllib.parse.urlencode({
+        "maxResults": max_results, "orderBy": "startTime", "singleEvents": "true",
+        "timeMin": time_min,
+    })
+    data = _google_api_get(url)
+    events = [
+        {
+            "id": str(item.get("id") or "")[:120],
+            "summary": str(item.get("summary") or "(untitled event)")[:300],
+            "start": item.get("start", {}),
+            "end": item.get("end", {}),
+            "location": str(item.get("location") or "")[:300],
+            "htmlLink": str(item.get("htmlLink") or "")[:500],
+        }
+        for item in data.get("items", []) if isinstance(item, dict)
+    ]
+    return {"success": True, "events": events, "count": len(events)}
+
+
 def integration_status() -> dict[str, Any]:
     store = _read_store()
+    google = store.get("google") if isinstance(store.get("google"), dict) else {}
+    google_connected = bool(_google_payload().get("refresh_token"))
     result = {
         "github": {"connected": bool(_secret("github")), "account": store.get("github", {}).get("account", "")},
         "supabase": {"connected": bool(_secret("supabase")), "account": store.get("supabase", {}).get("account", "")},
-        "google": {"connected": False, "setup": "Google OAuth client configuration is not installed yet."},
+        "google": {"connected": google_connected, "account": google.get("account", ""),
+                   "setup": "Google Desktop OAuth client is required."},
         "amazon_music": {"connected": False, "message": "Checking Windows media session."},
     }
     try:
