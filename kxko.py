@@ -1189,7 +1189,7 @@ def recent_phone_conversation(conversation_id, limit=16):
     with database_connection() as con:
         desktop_rows = con.execute(
             "SELECT created_at, role, body FROM desktop_messages "
-            "WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
+            "WHERE conversation_id=? AND role='assistant' ORDER BY created_at DESC LIMIT ?",
             (conversation_id, limit),
         ).fetchall()
     for created_at, role, body in desktop_rows:
