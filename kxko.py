@@ -963,7 +963,9 @@ def owner_message_attempts(message_id, increment=False):
         row = con.execute("SELECT value FROM agent_state WHERE key=?", (key,)).fetchone()
         count = int(row[0]) if row else 0
         if increment:
-            count += 1
+            # Once the retry budget is exhausted, keep the counter stable while
+            # retrying delivery of the one honest failure reply.
+            count = min(count + 1, MESSAGE_ATTEMPT_LIMIT)
             con.execute(
                 "INSERT INTO agent_state(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1317,26 +1319,56 @@ def answer_owner_messages(messages):
                 is_desktop = con.execute(
                     "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
                 ).fetchone() is not None
-            if is_desktop and attempts >= MESSAGE_ATTEMPT_LIMIT:
+            if attempts >= MESSAGE_ATTEMPT_LIMIT:
                 failure_text = (
-                    "I couldn't generate a reply after "
+                    "I could not form an answer after "
                     + str(MESSAGE_ATTEMPT_LIMIT)
-                    + " attempts. The model/provider error was: "
+                    + " attempts because the model/provider was unavailable: "
                     + (safe_error or "Unknown generation error")
-                    + ". Check the Kxko agent log and model/provider availability, then send your message again."
+                    + ". Please try again later. The original message has been preserved."
                 )
-                with database_connection() as con:
-                    con.execute(
-                        "INSERT OR IGNORE INTO desktop_messages(id, conversation_id, role, body, created_at) "
-                        "VALUES (?, ?, 'assistant', ?, ?)",
-                        ("message:error:" + str(message_id), conversation_id, failure_text[:1200], now())
+                if is_desktop:
+                    with database_connection() as con:
+                        con.execute(
+                            "INSERT OR IGNORE INTO desktop_messages(id, conversation_id, role, body, created_at) "
+                            "VALUES (?, ?, 'assistant', ?, ?)",
+                            ("message:error:" + str(message_id), conversation_id, failure_text[:1200], now())
+                        )
+                        con.execute(
+                            "UPDATE desktop_conversations SET updated_at=? WHERE id=?",
+                            (now(), conversation_id)
+                        )
+                    mark_phone_messages_processed([message_id])
+                elif phone_enabled():
+                    # Phone users also receive an honest terminal failure after
+                    # the bounded generation retries. Keep the inbox row pending
+                    # until the bridge confirms delivery of this fallback reply.
+                    failure_event_id = "message:answer:" + str(message_id)
+                    failure_reply_id = str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        "kxko-owner-answer-failure:" + str(conversation_id) + ":" + str(message_id),
+                    ))
+                    queued_id = queue_phone_command(
+                        "message",
+                        {
+                            "id": failure_reply_id,
+                            "conversation_id": str(conversation_id),
+                            "body": failure_text[:1200],
+                            "message_type": "message",
+                        },
+                        event_id=failure_event_id,
                     )
-                    con.execute(
-                        "UPDATE desktop_conversations SET updated_at=? WHERE id=?",
-                        (now(), conversation_id)
-                    )
-                mark_phone_messages_processed([message_id])
-            # Until the retry budget is exhausted, keep the inbox row pending.
+                    if queued_id:
+                        flush_phone_outbox(limit=10)
+                        with database_connection() as con:
+                            sent_row = con.execute(
+                                "SELECT sent_at FROM phone_outbox WHERE id=?",
+                                (failure_event_id,),
+                            ).fetchone()
+                        if sent_row and sent_row[0]:
+                            mark_phone_messages_processed([message_id])
+            # Until the failure reply is persisted and confirmed delivered,
+            # keep the inbox row pending for a later retry.
             continue
 
         # Never acknowledge an owner message merely because an answer was
