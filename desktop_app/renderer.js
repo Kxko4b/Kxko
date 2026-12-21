@@ -362,7 +362,11 @@ async function refreshIntegrations(){
   const items=response.integrations||{};
   setIntegrationStatus("github-status",items.github?.connected?"Connected · "+(items.github.account||"GitHub"):"Not connected",Boolean(items.github?.connected));
   setIntegrationStatus("supabase-status",items.supabase?.connected?"Connected · Supabase":"Not connected",Boolean(items.supabase?.connected));
-  setIntegrationStatus("google-status",items.google?.connected?"Connected":"OAuth setup required",Boolean(items.google?.connected));
+  setIntegrationStatus("google-status",items.google?.connected?"Connected · "+(items.google.account||"Google account"):"OAuth setup required",Boolean(items.google?.connected));
+  const googleResult=document.getElementById("google-setup-result");
+  if(items.google?.connected)googleResult.textContent="Connected as "+(items.google.account||"Google account")+". Kxko can list recent Gmail messages, recent Drive file metadata and upcoming Calendar events. All enabled Google actions are read-only.";
+  else googleResult.textContent="Create a Google OAuth client with application type Desktop app. Enable Gmail API, Google Drive API and Google Calendar API. For testing, add your account as a test user. Kxko requests read-only access.";
+
   setIntegrationStatus("amazon-status",items.amazon_music?.connected?"Available":"Not detected",Boolean(items.amazon_music?.connected));
   const media=items.amazon_music?.now_playing;
   const track=document.getElementById("amazon-now-playing");track.replaceChildren();
@@ -382,6 +386,28 @@ async function connectIntegration(provider){
   setIntegrationStatus(provider+"-status","Connected · "+(result.account||provider),true);
   if(provider==="supabase")renderSupabaseProjects(result.projects||[]);
   await refreshIntegrations();
+}
+let googleOAuthPollTimer=null;
+async function connectGoogleWorkspace(){
+  const clientId=document.getElementById("google-client-id").value.trim();
+  const clientSecret=document.getElementById("google-client-secret").value.trim();
+  if(!clientId){setIntegrationStatus("google-status","Client ID required",false);document.getElementById("google-client-id").focus();return;}
+  setIntegrationStatus("google-status","Starting sign-in…",false);
+  const response=await window.kxkoDesktop.connectGoogle(clientId,clientSecret);
+  document.getElementById("google-client-secret").value="";
+  if(!response.ok){setIntegrationStatus("google-status",response.error||"Could not start Google sign-in",false);return;}
+  setIntegrationStatus("google-status","Waiting for consent…",false);
+  document.getElementById("google-setup-result").textContent="Complete Google consent in the browser window. Return here after the callback page confirms the connection.";
+  if(googleOAuthPollTimer)clearInterval(googleOAuthPollTimer);
+  let attempts=0;
+  googleOAuthPollTimer=setInterval(async()=>{
+    attempts++;
+    await refreshIntegrations();
+    const status=document.getElementById("google-status");
+    if(status?.dataset.state==="connected"||attempts>=80){
+      clearInterval(googleOAuthPollTimer);googleOAuthPollTimer=null;
+    }
+  },2500);
 }
 async function disconnectIntegration(provider){
   const response=await window.kxkoDesktop.disconnectIntegration(provider);
@@ -430,6 +456,8 @@ document.getElementById("github-connect").addEventListener("click",()=>connectIn
 document.getElementById("supabase-connect").addEventListener("click",()=>connectIntegration("supabase"));
 document.getElementById("github-disconnect").addEventListener("click",()=>disconnectIntegration("github"));
 document.getElementById("supabase-disconnect").addEventListener("click",()=>disconnectIntegration("supabase"));
+document.getElementById("google-connect").addEventListener("click",connectGoogleWorkspace);
+document.getElementById("google-disconnect").addEventListener("click",()=>disconnectIntegration("google"));
 document.getElementById("amazon-prev").addEventListener("click",()=>amazonAction("media.previous"));
 document.getElementById("amazon-play").addEventListener("click",()=>amazonAction("media.play_pause"));
 document.getElementById("amazon-next").addEventListener("click",()=>amazonAction("media.next"));
