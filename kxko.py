@@ -1717,13 +1717,38 @@ def answer_owner_messages(messages):
                     raise ValueError("The AI returned a generic no-question response to a non-empty owner message.")
         except Exception as error:
             attempts = owner_message_attempts(message_id, increment=True)
+            safe_error = redact_sensitive(str(error))[:240]
             print(
                 "OWNER MESSAGE ANSWER FAILED:", attempts, "/", MESSAGE_ATTEMPT_LIMIT,
-                redact_sensitive(str(error))[:200]
+                safe_error
             )
-            # Never substitute a canned response for Kxko's own generated answer.
-            # Leave the inbox row pending and retry on a later cycle; generation
-            # tries the hosted gateway, local decision model, and main local model.
+            # Desktop users must not be left with an endless spinner and no clue
+            # why generation failed. Retry transient provider failures first;
+            # after the normal retry budget, publish a clear failure in that chat.
+            with database_connection() as con:
+                is_desktop = con.execute(
+                    "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
+                ).fetchone() is not None
+            if is_desktop and attempts >= MESSAGE_ATTEMPT_LIMIT:
+                failure_text = (
+                    "I couldn't generate a reply after "
+                    + str(MESSAGE_ATTEMPT_LIMIT)
+                    + " attempts. The model/provider error was: "
+                    + (safe_error or "Unknown generation error")
+                    + ". Check the Kxko agent log and model/provider availability, then send your message again."
+                )
+                with database_connection() as con:
+                    con.execute(
+                        "INSERT OR IGNORE INTO desktop_messages(id, conversation_id, role, body, created_at) "
+                        "VALUES (?, ?, 'assistant', ?, ?)",
+                        ("message:error:" + str(message_id), conversation_id, failure_text[:1200], now())
+                    )
+                    con.execute(
+                        "UPDATE desktop_conversations SET updated_at=? WHERE id=?",
+                        (now(), conversation_id)
+                    )
+                mark_phone_messages_processed([message_id])
+            # Until the retry budget is exhausted, keep the inbox row pending.
             continue
 
         # Never acknowledge an owner message merely because an answer was
