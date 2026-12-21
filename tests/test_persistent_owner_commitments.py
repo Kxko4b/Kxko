@@ -45,6 +45,28 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
             "Stop working on the Roblox plugin project."
         ))
 
+ 
+    def test_explicit_correction_is_a_persistent_task_replacement(self):
+        message = "Nono. you should model the BR648 in blender"
+        self.assertTrue(kxko.desktop_message_is_explicit_task_correction(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work([
+            ("m3", "c1", "desktop_task", message),
+        ]))
+
+    def test_sticky_commitment_lookup_never_falls_back_to_unrelated_active_goal(self):
+        commitments = [
+            {"goal_id": 11, "instruction": "Keep working on the Roblox task."},
+        ]
+        self.assertIsNone(kxko.persistent_commitment_for_active_goal(
+            commitments, (12, "Model the BR648 in Blender", "active")
+        ))
+        self.assertEqual(
+            kxko.persistent_commitment_for_active_goal(
+                commitments, (11, "Keep working on the Roblox task.", "active")
+            ),
+            commitments[0],
+        )
+
     def test_stop_control_is_actionable_while_a_commitment_exists(self):
         message = [("m1", "c1", "message", "Stop working on this task.")]
         with patch.object(
