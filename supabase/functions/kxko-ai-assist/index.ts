@@ -1042,13 +1042,16 @@ async function attemptGroqModelsInParallel(
   }>,
 ): Promise<{ model: string; text: string; elapsed_ms: number } | null> {
   const candidates = [...new Set(models)];
-  // Keep Groq's free-tier input + 1,024-token output inside its conservative
-  // 5,000-token/minute budget. Preserve the system instructions and newest
-  // context while dropping only the middle of oversized history snapshots.
-  const groqPrompt = prompt.length > 15000
-    ? prompt.slice(0, 10000) + "\n[Earlier middle context omitted to fit Groq free-tier limits.]\n" + prompt.slice(-5000)
+  // Groq's free-tier request is constrained by both the model context and
+  // the shared 5,000-token/minute budget. The old chars/4 estimate was too
+  // optimistic for JSON-heavy tool catalogues and could still send oversized
+  // prompts, producing HTTP 400 "Please reduce the length of the message".
+  // Keep the system/task prefix and newest tail, with a conservative chars/2
+  // estimate and room for the 1,024-token completion.
+  const groqPrompt = prompt.length > 7000
+    ? prompt.slice(0, 4600) + "\n[Earlier middle context omitted to fit Groq limits.]\n" + prompt.slice(-2400)
     : prompt;
-  const estimatedPromptTokens = Math.ceil(groqPrompt.length / 4);
+  const estimatedPromptTokens = Math.ceil(groqPrompt.length / 2);
   if (estimatedPromptTokens + 1024 > 5000) {
     attempts.push({
       credential: credential.name, provider: "groq", model: "",

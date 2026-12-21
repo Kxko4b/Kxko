@@ -985,6 +985,89 @@ def flush_phone_outbox(limit=5):
 
     return sent
 
+
+def deliver_owner_reply(conversation_id, message_ids, body):
+    """Persist a reply to the correct channel and acknowledge only after success.
+
+    Desktop conversations are stored directly in desktop_messages by
+    queue_phone_command; they never create a phone_outbox row. Phone
+    conversations use the durable phone outbox and require confirmed delivery.
+    """
+    conversation_id = str(conversation_id or "").strip()
+    body = redact_sensitive(str(body or "")).strip()[:4000]
+    message_ids = sorted({
+        str(item)[:100] for item in (message_ids or [])
+        if isinstance(item, str) and item.strip()
+    })
+    if not conversation_id or not body:
+        raise ValueError("An owner reply requires a conversation ID and non-empty body.")
+
+    reply_id = (
+        uuid.uuid5(uuid.NAMESPACE_URL, conversation_id + ":" + ",".join(message_ids))
+        if message_ids else uuid.uuid4()
+    )
+    reply_event_id = "message:agent-owner-reply:" + str(reply_id)
+    payload = {
+        "id": str(reply_id),
+        "conversation_id": conversation_id,
+        "body": body,
+        "message_type": "message",
+    }
+
+    with database_connection() as con:
+        is_desktop_conversation = con.execute(
+            "SELECT 1 FROM desktop_conversations WHERE id=?",
+            (conversation_id,),
+        ).fetchone() is not None
+
+    if is_desktop_conversation:
+        # queue_phone_command inserts directly into desktop_messages here.
+        # Checking phone_outbox after this branch was the bug: no outbox row
+        # exists for a successful desktop reply, so every reply looked failed.
+        queued_id = queue_phone_command("message", payload, event_id=reply_event_id)
+        with database_connection() as con:
+            persisted = con.execute(
+                "SELECT 1 FROM desktop_messages "
+                "WHERE id=? AND conversation_id=? AND role='assistant'",
+                (queued_id or reply_event_id, conversation_id),
+            ).fetchone()
+        if not persisted:
+            raise RuntimeError("The desktop reply was not persisted; the owner message remains pending.")
+        if message_ids:
+            mark_phone_messages_processed(message_ids)
+        return {
+            "success": True,
+            "delivered": True,
+            "channel": "desktop",
+            "conversation_id": conversation_id,
+            "message_ids_processed": message_ids,
+        }
+
+    if not phone_enabled():
+        raise RuntimeError("Phone messaging is disabled; the owner message will remain pending.")
+    queue_phone_command("message", payload, event_id=reply_event_id)
+    flush_phone_outbox(limit=10)
+    with database_connection() as con:
+        sent_row = con.execute(
+            "SELECT sent_at FROM phone_outbox WHERE id=?",
+            (reply_event_id,),
+        ).fetchone()
+    if not sent_row or not sent_row[0]:
+        raise RuntimeError(
+            "The reply is still queued and has not been delivered. "
+            "The owner inbox message remains pending for retry."
+        )
+    if message_ids:
+        mark_phone_messages_processed(message_ids)
+    return {
+        "success": True,
+        "delivered": True,
+        "channel": "phone",
+        "conversation_id": conversation_id,
+        "message_ids_processed": message_ids,
+    }
+
+
 def _download_and_analyse_kxko_chat_image(attachment, message_id):
     """Download an owner-scoped image; keep image reading local and pass only its text to the agent."""
     from urllib.parse import urlparse
@@ -10420,36 +10503,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 )
                 if reply_block:
                     raise RuntimeError(reply_block)
-            if not phone_enabled():
-                raise RuntimeError("Phone messaging is disabled; the owner message will remain pending.")
-            # Make retries for the same inbox IDs idempotent and only acknowledge
-            # the inbox after this exact outbound event has actually been sent.
-            reply_id = (
-                uuid.uuid5(uuid.NAMESPACE_URL, conversation_id + ":" + ",".join(message_ids))
-                if message_ids else uuid.uuid4()
-            )
-            reply_event_id = "message:agent-owner-reply:" + str(reply_id)
-            queue_phone_command(
-                "message",
-                {"id": str(reply_id), "conversation_id": conversation_id,
-                 "body": body, "message_type": "message"},
-                event_id=reply_event_id,
-            )
-            flush_phone_outbox(limit=10)
-            with database_connection() as con:
-                sent_row = con.execute(
-                    "SELECT sent_at FROM phone_outbox WHERE id=?",
-                    (reply_event_id,),
-                ).fetchone()
-            if not sent_row or not sent_row[0]:
-                raise RuntimeError(
-                    "The reply is still queued and has not been delivered. "
-                    "The owner inbox message remains pending for retry."
-                )
-            if message_ids:
-                mark_phone_messages_processed(message_ids)
-            return {"success": True, "delivered": True, "conversation_id": conversation_id,
-                    "message_ids_processed": message_ids}
+            return deliver_owner_reply(conversation_id, message_ids, body)
         if name == "discover_capabilities":
             discovered = capabilities.discover(
                 query=arguments.get("query", ""),
