@@ -67,7 +67,7 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
         self.assertTrue(is_feature_work([goal]))
         self.assertFalse(is_feature_work([(1, "Roblox game development in Place1", "active")]))
 
-    def test_feature_work_exposes_source_editing_and_hides_unrelated_tools(self):
+    def test_feature_work_preserves_the_full_registered_tool_surface(self):
         tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
         function = next(
             node for node in tree.body
@@ -91,17 +91,34 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
             tool.name
             for tool in namespace["filter_rail_builder_feature_agent_tools"](tools)
         }
-        self.assertTrue({"read_file", "edit_file", "write_file", "permission_request"} <= names)
-        self.assertFalse({
-            "list_files", "list_blender_projects", "browser_search",
-            "roblox_studio", "phone_reply",
-        } & names)
+        # Tool focus belongs in the task instructions, not a feature-specific
+        # allowlist. The host still applies the normal policy and validation.
+        self.assertEqual(names, {tool.name for tool in tools})
 
-    def test_feature_work_prompt_targets_existing_plugin_source(self):
-        self.assertIn("ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES", SOURCE)
-        self.assertIn("roblox_studio/KxkoRailBuilder.plugin.lua", SOURCE)
-        self.assertIn("Do NOT investigate plugin visibility", SOURCE)
-        self.assertIn("rail_builder_feature_work_directive", SOURCE)
+    def test_feature_work_refreshes_legacy_prompt_to_complete_delivery_directive(self):
+        tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "refresh_rail_builder_feature_directive"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<kxko-source>", "exec"), namespace)
+
+        legacy = (
+            "Base agent instructions.\\n\\n"
+            "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES\\n"
+            "Old narrow instructions that focused on plugin visibility."
+        )
+        directive = (
+            "ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER\\n"
+            "Implement and verify the requested feature set."
+        )
+        refreshed = namespace["refresh_rail_builder_feature_directive"](legacy, directive)
+
+        self.assertIn("ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER", refreshed)
+        self.assertNotIn("ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES", refreshed)
+        self.assertIn("Implement and verify the requested feature set.", refreshed)
 
     def test_owner_can_cancel_studio_integration_without_cancelling_plugin_development(self):
         tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
