@@ -209,7 +209,7 @@ function readPointerEvents() {
     pointerFileOffset += count;
     const display = screen.getPrimaryDisplay();
     const scale = display.scaleFactor || 1;
-    for (const line of buffer.subarray(0,count).toString("utf8").split("\\n")) {
+    for (const line of buffer.subarray(0,count).toString("utf8").split("\n")) {
       if (!line) continue;
       try {
         const event = JSON.parse(line);
