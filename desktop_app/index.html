@@ -115,8 +115,8 @@
             <div class="integration-card-head"><div class="integration-icon supabase-icon">S</div><div><h2>Supabase</h2><p>Project discovery through the Management API</p></div><span class="integration-status" id="supabase-status">Not connected</span></div>
             <label class="integration-field">Scoped personal access token<input type="password" id="supabase-token" autocomplete="off" placeholder="sbp_…"></label>
             <div class="integration-actions"><button class="primary-button" id="supabase-connect">Connect Supabase</button><button class="secondary-button" id="supabase-disconnect">Disconnect</button><a href="https://supabase.com/dashboard/account/tokens" data-external>Token settings ↗</a></div>
-            <div class="integration-result" id="supabase-projects">Use a scoped token with Projects — Read only. Kxko starts with read-only project discovery.</div>
-            <small class="integration-footnote">The token is encrypted with Windows DPAPI. Do not use a full-access legacy token. Database changes and deployments are not enabled by this connection.</small>
+            <div class="integration-result" id="supabase-projects">Use a scoped token with Projects — Read only. Add Database — Read only to enable safe SQL queries against your project.</div>
+            <small class="integration-footnote">The token is encrypted with Windows DPAPI. Scope it to only the projects Kxko should use, with Projects — Read only and Database — Read only. Kxko's SQL tool uses Supabase's experimental read-only database endpoint; schema-qualify table names. It cannot run migrations, change data, or deploy from this connection.</small>
           </article>
           <article class="integration-card">
             <div class="integration-card-head"><div class="integration-icon google-icon">G</div><div><h2>Google Workspace</h2><p>Gmail · Drive · Calendar</p></div><span class="integration-status" id="google-status">Setup required</span></div>
