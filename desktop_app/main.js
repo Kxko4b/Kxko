@@ -5,6 +5,8 @@ const path = require("node:path");
 let mainWindow;
 let pointerOverlay;
 let pointerPollTimer;
+let browserCommandPollTimer;
+let lastBrowserCommandId = "";
 let pointerFileOffset = 0;
 const browserTabs = new Map();
 let activeBrowserTabId = null;
@@ -72,11 +74,12 @@ async function controlRequest(endpoint, method = "GET", body = undefined) {
 function normaliseBrowserUrl(value) {
   const raw = String(value || "").trim();
   if (!raw) throw new Error("Enter a web address or search query.");
-  const candidate = /^https?:\\/\\//i.test(raw)
-    ? raw
-    : (/\\s/.test(raw) || !/^[a-z0-9.-]+(?::\\d+)?(?:\\/.*)?$/i.test(raw)
-      ? "https://www.google.com/search?q=" + encodeURIComponent(raw)
-      : "https://" + raw);
+  const lowered = raw.toLowerCase();
+  const hasProtocol = lowered.startsWith("https://") || lowered.startsWith("http://");
+  const isAddress = !raw.includes(" ") &&
+    (raw.includes(".") || lowered.startsWith("localhost") || lowered.startsWith("127.") || lowered.startsWith("192.168."));
+  const candidate = hasProtocol ? raw :
+    (isAddress ? "https://" + raw : "https://www.google.com/search?q=" + encodeURIComponent(raw));
   const parsed = new URL(candidate);
   if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error("Only ordinary HTTP and HTTPS web addresses are supported.");
@@ -239,10 +242,23 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
+  try {
+    const stateDir = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck");
+    fs.mkdirSync(stateDir, {recursive:true});
+    fs.writeFileSync(path.join(stateDir, "desktop_app.json"), JSON.stringify({
+      pid: process.pid, executable: process.execPath, started_at: Date.now()
+    }), "utf8");
+  } catch {}
   mainWindow.on("closed", () => {
     mainWindow = null;
     if (pointerPollTimer) clearInterval(pointerPollTimer);
-    pointerPollTimer = null;
+    if (browserCommandPollTimer) clearInterval(browserCommandPollTimer);
+    pointerPollTimer = null; browserCommandPollTimer = null;
+    try {
+      const statePath = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck", "desktop_app.json");
+      const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      if (state.pid === process.pid) fs.unlinkSync(statePath);
+    } catch {}
     if (pointerOverlay && !pointerOverlay.isDestroyed()) pointerOverlay.close();
     pointerOverlay = null;
     for (const tab of browserTabs.values()) { try { tab.view.webContents.close(); } catch {} }
@@ -250,6 +266,21 @@ function createWindow() {
   });
 }
 
+
+
+async function pollDesktopBrowserCommand() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const response = await controlRequest("/api/chat/browser/command");
+  const command = response.ok ? response.data.command : null;
+  if (!command || !command.id || command.id === lastBrowserCommandId) return;
+  lastBrowserCommandId = command.id;
+  mainWindow.webContents.send("kxko:browser-open-request", command);
+}
+function startBrowserCommandPolling() {
+  if (browserCommandPollTimer) clearInterval(browserCommandPollTimer);
+  browserCommandPollTimer = setInterval(pollDesktopBrowserCommand, 1200);
+  pollDesktopBrowserCommand();
+}
 
 ipcMain.handle("kxko:browser-layout", (_event, payload = {}) => {
   browserVisible = payload.visible === true;
@@ -400,6 +431,7 @@ ipcMain.handle("kxko:open-external", async (_event, target) => {
 app.whenReady().then(() => {
   createWindow();
   createPointerOverlay();
+  startBrowserCommandPolling();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
