@@ -16,7 +16,7 @@ class AIDecisionBudgetTests(unittest.TestCase):
         }
         self.provider = kxko.AIProvider(self.config)
 
-    @patch.object(kxko.AIProvider, "_request_json")
+    @patch.object(kxko.AIProvider, "_request_ollama_json_with_deadline")
     def test_structured_local_decision_uses_one_bounded_inference(self, request_json):
         request_json.return_value = {
             "message": {
