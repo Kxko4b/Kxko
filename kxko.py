@@ -47,6 +47,7 @@ from desktop_runtime import publish_runtime_event
 from datetime import datetime, timedelta
 from urllib.parse import quote_plus, urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
+from kxko_runtime.desktop_messages import split_desktop_request_body, desktop_message_requests_execution
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
@@ -1171,7 +1172,11 @@ def recent_phone_conversation(conversation_id, limit=16):
         ).fetchall()
 
     transcript = [
-        {"time": row[0], "speaker": row[1], "text": str(row[2])[:1600]}
+        {
+            "time": row[0],
+            "speaker": row[1],
+            "text": split_desktop_request_body(row[2])[0][:1600],
+        }
         for row in inbound
     ]
     for created_at, payload in outbound:
@@ -1257,6 +1262,7 @@ ANSWER_SYSTEM = (
     'Use only the supplied context for claims about the owner, projects, recent activity, and completed actions. Do not list unrelated project statuses. '
     'Interpret dates and times using current_time in the owner computer local timezone. '
     'Write a natural, complete answer in the language of the latest owner message. Avoid unnecessary brevity: answer all parts of the question, use readable structure for multi-part answers, and include examples when requested or genuinely helpful. '
+    'Treat desktop_request_settings as request metadata only; never mistake that header for the owner\'s question or task. The exact owner text is in owner_message. Use attachment paths from the metadata only when an image is actually attached. '
     'Return JSON with goal (short text), summary (short text) and phone_reply (the complete user-facing answer).'
 )
 
@@ -1283,7 +1289,7 @@ def owner_task_replaces_active_work(messages):
     """Only an actual new instruction replaces the current goal; corrections add context."""
     if not messages:
         return False
-    body = re.sub(r"\bu\b", "you", str(messages[-1][3] or "").strip().casefold())
+    body = re.sub(r"\bu\b", "you", split_desktop_request_body(messages[-1][3])[0].strip().casefold())
     # Explicitly stopping a sticky commitment is itself an owner task-control action.
     if owner_explicitly_stops_persistent_work(body):
         return True
@@ -1442,7 +1448,7 @@ def activate_replacement_owner_task(messages):
 
     state_key = "replacement_owner_task:" + str(message_id)
     timestamp = now()
-    task_description = str(body or "").strip()[:2000]
+    task_description = split_desktop_request_body(body)[0].strip()[:2000]
     if not task_description:
         return False
 
@@ -1557,7 +1563,7 @@ def owner_message_requires_action(messages):
     """Detect work requests, including conversational phrasing and shorthand."""
     if not messages:
         return False
-    body = str(messages[-1][3] or "").strip().casefold()
+    body = split_desktop_request_body(messages[-1][3])[0].strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
     if not body:
         return False
@@ -1681,14 +1687,18 @@ def answer_owner_messages(messages):
 
     for message_id, conversation_id, message_type, body in messages:
         try:
-            calculation = direct_calculation_reply(body)
+            owner_message, request_metadata = split_desktop_request_body(body)
+            if not owner_message and message_type == "desktop_chat":
+                owner_message = "Please inspect the attached image(s) and describe what you see."
+            calculation = direct_calculation_reply(owner_message)
             if calculation is not None:
                 answer = calculation
             else:
                 reply = AI.generate_json(
                     ANSWER_SYSTEM,
                     {
-                        "owner_message": body,
+                        "owner_message": owner_message,
+                        "desktop_request_settings": request_metadata,
                         "recent_phone_conversation": recent_phone_conversation(conversation_id),
                         "active_goals": goals,
                         "projects": projects,
