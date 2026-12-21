@@ -4,12 +4,39 @@ const welcome = document.getElementById("welcome");
 const messageList = document.getElementById("message-list");
 const input = document.getElementById("message-input");
 const conversations = document.getElementById("conversation-list");
+const connectionLabel = document.getElementById("connection-label");
+const connectionDot = document.querySelector(".connection-dot");
+
+function setConnection(label, state) {
+  connectionLabel.textContent = label;
+  connectionDot.dataset.state = state;
+  connectionDot.title = label;
+}
+
+async function refreshAgentStatus() {
+  if (!window.kxkoDesktop?.getAgentStatus) return;
+  const result = await window.kxkoDesktop.getAgentStatus();
+  if (!result.ok) {
+    setConnection("Agent API offline", "offline");
+    return;
+  }
+  const status = result.status || {};
+  if (status.agent_running) {
+    setConnection("Kxko online", "online");
+  } else {
+    setConnection("Kxko connected · agent stopped", "idle");
+  }
+}
 
 if (window.kxkoDesktop?.getAppInfo) {
   window.kxkoDesktop.getAppInfo()
     .then(info => { appInfo.textContent = `Version ${info.version} · ${info.platform}`; })
     .catch(() => { appInfo.textContent = "Desktop shell"; });
 }
+
+setConnection("Connecting to Kxko…", "connecting");
+refreshAgentStatus();
+setInterval(refreshAgentStatus, 5000);
 
 document.getElementById("new-chat").addEventListener("click", () => {
   title.textContent = "New chat";
@@ -25,8 +52,6 @@ document.getElementById("clear-history").addEventListener("click", () => {
 
 document.querySelectorAll("[data-prompt]").forEach(button => {
   button.addEventListener("click", () => {
-    // The chat transport is intentionally not mocked. Once the local agent API
-    // is connected, this will seed the real composer with the selected prompt.
     input.value = button.dataset.prompt || "";
     input.focus();
   });
@@ -41,7 +66,6 @@ document.getElementById("chat-search").addEventListener("input", event => {
 
 document.getElementById("composer").addEventListener("submit", event => {
   event.preventDefault();
-  // Sending stays disabled until the authenticated local Kxko chat API exists.
 });
 
 document.addEventListener("keydown", event => {
