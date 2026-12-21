@@ -117,6 +117,58 @@ _INFORMATIONAL_OPENING = re.compile(
 )
 
 
+
+_TASK_CORRECTION_PREFIX = re.compile(
+    r"^\\s*(?:nono\\b|no+\\b|nope\\b|nah\\b|not\\s+quite\\b|"
+    r"actually\\b|i\\s+meant\\b|what\\s+i\\s+meant\\s+was\\b|"
+    r"correction\\b|that's\\s+not\\s+what\\s+(?:i|we)\\s+(?:asked|meant)\\b)"
+    r"\\s*[,.:;!?-]*\\s*",
+    re.IGNORECASE,
+)
+_DIRECT_ACTION_PREFIX = re.compile(
+    r"^\\s*(?:(?:please|now)\\s+)?"
+    r"(?:(?:you\\s+should|you\\s+must|you\\s+need\\s+to|you\\s+have\\s+to|"
+    r"i\\s+want\\s+you\\s+to|i\\s+need\\s+you\\s+to|your\\s+task\\s+is\\s+to|"
+    r"can\\s+you|could\\s+you|would\\s+you|will\\s+you|go\\s+ahead\\s+and)\\s+)?"
+    r"(?:please\\s+)?",
+    re.IGNORECASE,
+)
+
+
+def desktop_message_has_explicit_action_request(body: object) -> bool:
+    """Catch clear direct work instructions even when the intent model misroutes them."""
+    owner_text, _metadata = split_desktop_request_body(body)
+    text = owner_text.strip()
+    if not text:
+        return False
+
+    text = _TASK_CORRECTION_PREFIX.sub("", text, count=1).strip()
+    text = re.sub(
+        r"^(?:i\\s+mean|i\\s+meant|what\\s+i\\s+meant\\s+was)\\b[,.:;!?-]*\\s*",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not text or _INFORMATIONAL_OPENING.search(text):
+        return False
+
+    prefix = _DIRECT_ACTION_PREFIX.match(text)
+    remainder = text[prefix.end():].lstrip() if prefix else text
+    if remainder.casefold().startswith("help me "):
+        remainder = remainder[8:].lstrip()
+    action = _ACTION_VERBS.search(remainder)
+    return bool(action and action.start() == 0)
+
+
+def desktop_message_is_explicit_task_correction(body: object) -> bool:
+    """Identify a corrective work instruction that explicitly replaces the current task."""
+    owner_text, _metadata = split_desktop_request_body(body)
+    return bool(
+        owner_text
+        and _TASK_CORRECTION_PREFIX.match(owner_text.strip())
+        and desktop_message_has_explicit_action_request(owner_text)
+    )
+
 def classify_desktop_message_intent(
     body: object,
     conversation_history: Sequence[Any] | None,
@@ -150,6 +202,16 @@ def classify_desktop_message_intent(
     reason = str(result.get("reason", "")).strip()[:300]
     if not reason:
         raise ValueError("The semantic intent classifier returned no reason.")
+
+    # A model occasionally labels a syntactically explicit instruction as
+    # conversational. Do not let that single classification strand a clear
+    # request in the owner-answer path (for example: "No, you should model X").
+    if intent != "execute" and desktop_message_has_explicit_action_request(owner_text):
+        return {
+            "intent": "execute",
+            "confidence": 1.0,
+            "reason": "A direct owner instruction overrides the model's conversational classification.",
+        }
     return {"intent": intent, "confidence": confidence, "reason": reason}
 
 
