@@ -219,8 +219,24 @@ class AgentExecutionMixin:
                               "note": "Duplicate diary write suppressed; continue with a new action."}
                 return call, cached
 
+        blender_observation_blocked = (
+            self._task_is_new_blender_model
+            and self._successful_blender_mutation_count == 0
+            and self._is_blender_observation_action(name, arguments)
+        )
         if preflight_error is not None:
             result = preflight_error
+        elif blender_observation_blocked:
+            result = {
+                "success": False,
+                "status": "blocked",
+                "error_type": "new_blender_asset_requires_creation",
+                "error": (
+                    "The current owner task requests a new Blender model and names no existing "
+                    ".blend target. Project listing/inspection is not needed; no Blender "
+                    "inventory or file was read. Create a new scene with create_blender_scene."
+                ),
+            }
         elif repeat_blocked:
             result = self._repeated_call_block(name, repeat_occurrences)
         elif no_progress_blocked:
@@ -260,6 +276,11 @@ class AgentExecutionMixin:
             isinstance(result, Mapping)
             and result.get("error_type") == "repeated_tool_call_no_progress"
         )
+        task_guidance_blocked = (
+            isinstance(result, Mapping)
+            and result.get("error_type") == "new_blender_asset_requires_creation"
+        )
+        control_flow_blocked = guard_blocked or task_guidance_blocked
         if guard_blocked:
             self._repeat_guard_streak += 1
         else:
@@ -272,11 +293,13 @@ class AgentExecutionMixin:
         # failure of Blender or the underlying inspection capability. Keep it
         # visible as blocked activity, but do not feed it into failure learning.
         try:
-            record_tool_activity(name, arguments, result, failed=failed and not guard_blocked)
+            record_tool_activity(name, arguments, result, failed=failed and not control_flow_blocked)
         except Exception:
             # Activity is best-effort and must never interfere with tool execution.
             pass
-        if not failed and not guard_blocked:
+        if not failed and not control_flow_blocked:
+            if self._is_blender_mutating_action(name, arguments):
+                self._successful_blender_mutation_count += 1
             if mutating_action:
                 # A successful state change makes earlier observations stale, but
                 # repeated identical mutations must still be detected as a loop.
@@ -311,8 +334,8 @@ class AgentExecutionMixin:
                 # A successful edit makes the next Explorer/read observation fresh.
                 self._observation_signatures.clear()
                 self._observation_results.clear()
-        self._record_task_memory(name, arguments, operation, result, failed or guard_blocked)
-        if failed and not guard_blocked:
+        self._record_task_memory(name, arguments, operation, result, failed or control_flow_blocked)
+        if failed and not control_flow_blocked:
             signature_arguments = call["arguments"]
             if (
                 call["name"] == "roblox_studio"
