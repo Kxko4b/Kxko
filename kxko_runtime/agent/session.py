@@ -387,9 +387,8 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                 response = self._transport_with_owner_poll(messages, tools, model)
                 assistant, returned_model, finish_reason = self._extract_message(response)
                 model = returned_model or model
-                # A replacement task can arrive while the provider request is in
-                # flight. Inject it and stop before dispatching stale tool calls.
-                self._poll_owner_inbox()
+                # The in-flight transport may already have buffered a replacement.
+                # Stop before dispatching any tool calls from the stale response.
                 if self.should_stop():
                     messages = self._inject_live_owner_messages(
                         task_id=task_id, messages=messages, model=model,
