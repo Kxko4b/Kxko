@@ -84,7 +84,7 @@ help.Parent = root
 
 local BASE_URL = "http://127.0.0.1:8766"
 local PLUGIN_PROTOCOL_VERSION = "2026.12.15.1"
-local MAX_SCENERY_PARTS = 3000
+local MAX_SCENERY_PARTS = 10000
 local connected = false
 local outputBuffer = {}
 local MAX_OUTPUT = 100
