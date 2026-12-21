@@ -1239,6 +1239,49 @@ def owner_message_requires_action(messages):
     )
     return any(re.search(pattern, body) for pattern in task_patterns)
 
+def activate_live_owner_task_replacement(messages):
+    """Persist an urgent owner correction and signal the active session to yield."""
+    if not messages:
+        return False
+
+    latest = messages[-1]
+    if not isinstance(latest, (list, tuple)) or len(latest) <= 3:
+        return False
+
+    message_id, conversation_id, message_type, body = latest[:4]
+    owner_text = split_desktop_request_body(str(body))[0].strip()
+    if not owner_text:
+        return False
+
+    # A direct correction typed in desktop chat is semantically a task request,
+    # even though its inbox row is still labelled desktop_chat.
+    normalized_type = str(message_type or "message")
+    if (
+        normalized_type == "desktop_chat"
+        and desktop_message_is_explicit_task_correction(owner_text)
+    ):
+        normalized_type = "desktop_task"
+
+    normalized = (
+        str(message_id),
+        str(conversation_id),
+        normalized_type,
+        str(body),
+    )
+    if not owner_task_replaces_active_work([normalized]):
+        return False
+    if not activate_replacement_owner_task([normalized]):
+        return False
+
+    RUNTIME_WAKE_EVENT.set()
+    print(
+        "LIVE OWNER TASK REPLACEMENT:",
+        "the old agent session will checkpoint and yield to the new active goal.",
+        "| message=" + str(message_id),
+    )
+    return True
+
+
 def should_consolidate_website_projects(owner_task_messages, goals):
     """Run background website housekeeping only when no owner task is active."""
     active_goal = any(
@@ -8688,14 +8731,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 )
         return v2_transport(messages, tools, model)
 
+    live_owner_replacement_event = threading.Event()
+
     def poll_live_owner_messages():
         # Poll between model turns so owner corrections are not stuck waiting
         # for a long-running task to finish.
         receive_phone_messages(include_permissions=False)
+        inbox_rows = [
+            row for row in pending_phone_messages(limit=40)
+            if isinstance(row, (list, tuple)) and len(row) > 3
+        ]
+        if activate_live_owner_task_replacement(inbox_rows):
+            live_owner_replacement_event.set()
+
         rows = []
-        for row in pending_phone_messages(limit=40):
-            if not isinstance(row, (list, tuple)) or len(row) <= 3:
-                continue
+        for row in inbox_rows:
             owner_text = split_desktop_request_body(str(row[3]))[0].strip()
             if not owner_text and str(row[2]) == "desktop_chat":
                 owner_text = "Please inspect the attached image(s) and describe what you see."
@@ -8725,7 +8775,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         tools=agent_tools,
         execute_tool=execute_agent_tool,
         checkpoint=save_checkpoint,
-        should_stop=STOP_EVENT.is_set,
+        should_stop=lambda: STOP_EVENT.is_set() or live_owner_replacement_event.is_set(),
+        stop_reason=lambda: (
+            "owner_task_replaced"
+            if live_owner_replacement_event.is_set() and not STOP_EVENT.is_set()
+            else "cancelled_by_owner"
+        ),
         resource_check=resource_check,
         verify_completion=verify_last_tool_group,
         is_tool_failure=action_result_failed,
@@ -9028,7 +9083,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 tool_name=str(approval_state["action"].get("type") or ""),
             )
 
-    if owner_task_messages:
+    if owner_task_messages and result.reason != "owner_task_replaced":
         for message in owner_task_messages:
             if len(message) > 0:
                 try:
