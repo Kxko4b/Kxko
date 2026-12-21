@@ -6,6 +6,7 @@ let mainWindow;
 let pointerOverlay;
 let pointerPollTimer;
 let browserCommandPollTimer;
+let browserCommandPollBusy = false;
 let lastBrowserCommandId = "";
 let pointerFileOffset = 0;
 const browserTabs = new Map();
@@ -186,7 +187,7 @@ function createPointerOverlay() {
     },
   });
   pointerOverlay.setIgnoreMouseEvents(true, {forward:true});
-  pointerOverlay.setAlwaysOnTop(true, "screen-saver");
+  pointerOverlay.setAlwaysOnTop(true, "floating");
   pointerOverlay.setVisibleOnAllWorkspaces(true, {visibleOnFullScreen:true});
   pointerOverlay.loadFile(path.join(__dirname, "cursor.html")).then(() => pointerOverlay?.showInactive()).catch(() => {});
   pointerFileOffset = 0;
@@ -242,6 +243,7 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
+  mainWindow.webContents.once("did-finish-load", () => startBrowserCommandPolling());
   try {
     const stateDir = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck");
     fs.mkdirSync(stateDir, {recursive:true});
@@ -269,12 +271,17 @@ function createWindow() {
 
 
 async function pollDesktopBrowserCommand() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const response = await controlRequest("/api/chat/browser/command");
-  const command = response.ok ? response.data.command : null;
-  if (!command || !command.id || command.id === lastBrowserCommandId) return;
-  lastBrowserCommandId = command.id;
-  mainWindow.webContents.send("kxko:browser-open-request", command);
+  if (!mainWindow || mainWindow.isDestroyed() || browserCommandPollBusy) return;
+  browserCommandPollBusy = true;
+  try {
+    const response = await controlRequest("/api/chat/browser/command");
+    const command = response.ok ? response.data.command : null;
+    if (!command || !command.id || command.id === lastBrowserCommandId) return;
+    lastBrowserCommandId = command.id;
+    mainWindow.webContents.send("kxko:browser-open-request", command);
+  } finally {
+    browserCommandPollBusy = false;
+  }
 }
 function startBrowserCommandPolling() {
   if (browserCommandPollTimer) clearInterval(browserCommandPollTimer);
@@ -463,7 +470,6 @@ ipcMain.handle("kxko:open-external", async (_event, target) => {
 app.whenReady().then(() => {
   createWindow();
   createPointerOverlay();
-  startBrowserCommandPolling();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
