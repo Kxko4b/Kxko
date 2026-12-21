@@ -19,7 +19,7 @@ function readPairingToken() {
   }
 }
 
-async function controlRequest(endpoint) {
+async function controlRequest(endpoint, method = "GET", body = undefined) {
   const token = readPairingToken();
   if (!token) {
     return { ok: false, connected: false, error: "Kxko pairing configuration was not found." };
@@ -28,20 +28,26 @@ async function controlRequest(endpoint) {
   const timeout = setTimeout(() => controller.abort(), 2500);
   try {
     const response = await fetch(CONTROL_BASE + endpoint, {
-      method: "GET",
-      headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+      method,
+      headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" })
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: controller.signal
     });
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       return {
         ok: false,
         connected: false,
-        error: response.status === 401
+        error: data.error || (response.status === 401
           ? "The local pairing token was rejected."
-          : "Kxko local API returned HTTP " + response.status + "."
+          : "Kxko local API returned HTTP " + response.status + ".")
       };
     }
-    return { ok: true, connected: true, data: await response.json() };
+    return { ok: true, connected: true, data };
   } catch (error) {
     return {
       ok: false,
@@ -92,6 +98,25 @@ ipcMain.handle("kxko:agent-activity", async () => {
   const result = await controlRequest("/api/activity");
   if (!result.ok) return result;
   return { ok: true, connected: true, items: Array.isArray(result.data.items) ? result.data.items : [] };
+});
+
+ipcMain.handle("kxko:conversations", async () => {
+  const result = await controlRequest("/api/chat/conversations");
+  return result.ok ? { ok: true, conversations: result.data.conversations || [] } : result;
+});
+
+ipcMain.handle("kxko:create-conversation", async (_event, title) => {
+  const result = await controlRequest("/api/chat/conversations", "POST", { title });
+  return result.ok ? { ok: true, conversation: result.data.conversation } : result;
+});
+
+ipcMain.handle("kxko:get-messages", async (_event, conversationId) => {
+  const result = await controlRequest("/api/chat/conversations/" + encodeURIComponent(conversationId) + "/messages");
+  return result.ok ? { ok: true, messages: result.data.messages || [] } : result;
+});
+
+ipcMain.handle("kxko:send-message", async (_event, conversationId, body) => {
+  return controlRequest("/api/chat/conversations/" + encodeURIComponent(conversationId) + "/messages", "POST", { body });
 });
 
 ipcMain.handle("kxko:open-external", async (_event, target) => {
