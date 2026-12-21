@@ -115,8 +115,11 @@
           </article>
           <article class="integration-card">
             <div class="integration-card-head"><div class="integration-icon google-icon">G</div><div><h2>Google Workspace</h2><p>Gmail · Drive · Calendar</p></div><span class="integration-status" id="google-status">Setup required</span></div>
-            <p class="integration-description">Google OAuth client registration is the next connector step. This card won't claim an account is connected until the OAuth flow is configured and verified.</p>
-            <div class="integration-actions"><a href="https://console.cloud.google.com/apis/credentials" data-external>Google Cloud credentials ↗</a></div>
+            <label class="integration-field">OAuth 2.0 Client ID<input id="google-client-id" type="text" autocomplete="off" placeholder="…apps.googleusercontent.com"></label>
+            <label class="integration-field">OAuth client secret<input id="google-client-secret" type="password" autocomplete="off" placeholder="Client secret (optional for Desktop clients)"></label>
+            <div class="integration-actions"><button class="primary-button" id="google-connect">Connect Google Workspace</button><button class="secondary-button" id="google-disconnect">Disconnect</button><a href="https://console.cloud.google.com/auth/clients" data-external>Google Cloud OAuth clients ↗</a></div>
+            <div class="integration-result" id="google-setup-result">Create an OAuth client with application type Desktop app. Enable Gmail API, Google Drive API and Google Calendar API. For testing, add your Google account as a test user. Kxko requests read-only access only.</div>
+            <small class="integration-footnote">Uses Google’s local-loopback OAuth flow with PKCE. Refresh tokens are encrypted with Windows DPAPI on this PC. Gmail/Drive read scopes may require Google app verification before wider distribution.</small>
           </article>
         </div>
       </section>
