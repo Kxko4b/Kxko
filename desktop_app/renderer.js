@@ -121,7 +121,7 @@ async function sendCurrentMessage() {
       setConnection(result.error || "Could not create conversation", "offline");
       return;
     }
-    activeConversationId = result.conversation.id;
+    await openConversation(result.conversation.id, result.conversation.title);
   }
   busy = true;
   input.value = "";
