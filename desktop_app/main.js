@@ -346,6 +346,24 @@ ipcMain.handle("kxko:integration-connect", async (_event, provider, token) => {
 ipcMain.handle("kxko:integration-disconnect", async (_event, provider) => {
   return controlRequest("/api/chat/integrations/" + encodeURIComponent(provider) + "/disconnect", "POST", {});
 });
+ipcMain.handle("kxko:google-connect", async (_event, clientId, clientSecret) => {
+  const result = await controlRequest("/api/chat/integrations/google/start", "POST", {
+    client_id: String(clientId || "").trim(),
+    client_secret: String(clientSecret || "").trim()
+  });
+  if (!result.ok) return result;
+  const authorizationUrl = result.data?.result?.authorization_url;
+  try {
+    const parsed = new URL(authorizationUrl);
+    if (parsed.protocol !== "https:" || parsed.hostname !== "accounts.google.com") {
+      return {ok:false,error:"Google returned an unexpected authorization URL."};
+    }
+    await shell.openExternal(parsed.toString());
+    return {ok:true,result:result.data.result};
+  } catch {
+    return {ok:false,error:"Could not start Google sign-in."};
+  }
+});
 ipcMain.handle("kxko:media-action", async (_event, action) => {
   return controlRequest("/api/action", "POST", {action});
 });
