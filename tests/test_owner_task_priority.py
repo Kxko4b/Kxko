@@ -63,6 +63,17 @@ class OwnerTaskPriorityTests(unittest.TestCase):
         self.assertTrue(kxko.owner_message_requires_action(message))
         self.assertTrue(kxko.owner_task_replaces_active_work(message))
 
+    def test_continue_modeling_is_classified_as_continuation_not_replacement(self):
+        self.assertTrue(kxko.owner_instruction_is_continuation(
+            "Continue modeling the BR648 in Blender."
+        ))
+        self.assertTrue(kxko.owner_instruction_is_continuation(
+            "Please resume the train model."
+        ))
+        self.assertFalse(kxko.owner_instruction_is_continuation(
+            "Create a new Roblox game."
+        ))
+
     def test_blender_owner_task_fallback_inspects_exact_workspace_file(self):
         import tempfile
         from pathlib import Path
