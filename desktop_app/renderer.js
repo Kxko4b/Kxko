@@ -17,6 +17,7 @@ let pollTimer = null;
 let busy = false;
 let requestPending = false;
 let liveProgressEvents = [];
+let requestStartedAt = 0;
 const CHAT_SETTINGS_KEY = "kxko-desktop-settings-v3";
 const DEFAULT_CHAT_SETTINGS = {
   answerStyle:"balanced", contextDepth:"normal", examples:true, accuracy:true,
@@ -97,7 +98,7 @@ function renderInlineMarkdown(parent, source) {
   let cursor = 0, match;
   while ((match = pattern.exec(source)) !== null) {
     if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
-    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[12];
+    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[13];
     if (linkUrl || bareUrl) {
       const href = linkUrl || bareUrl;
       try {
@@ -365,6 +366,8 @@ async function sendCurrentMessage() {
   }
   busy = true;
   requestPending = true;
+  requestStartedAt = Date.now();
+  liveProgressEvents = [];
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
   const names = attachments.map(item => item.name);
   input.value = "";
@@ -402,7 +405,8 @@ function renderRuntime(result) {
   if (!result.ok) return;
   const runtime = result.runtime || {};
   const events = result.events || [];
-  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind)).slice(-8);
+  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind) &&
+    (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-8);
   if (requestPending && activeConversationId && !busy) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
@@ -421,6 +425,13 @@ function renderRuntime(result) {
     "\nConfigured decision: " + (configured.decision || "unknown") +
     "\nLast model status: " + (runtime.outcome || "not reported") +
     "\nLast update: " + (runtime.updated_at || "not reported");
+  const advanced = document.getElementById("settings-advanced-status");
+  if (advanced) advanced.textContent =
+    "Agent API: " + (result.status?.agent_running ? "running" : "not running") +
+    "\nRuntime updated: " + (runtime.updated_at || "not reported") +
+    "\nCurrent plan: " + (runtime.plan || "none") +
+    "\nLast action: " + (runtime.current_step || "none") +
+    "\nConfigured models: " + [configured.local, configured.coding, configured.decision].filter(Boolean).join(" · ");
 }
 async function refreshRuntime() {
   const result = await window.kxkoDesktop.getRuntime();
@@ -513,11 +524,11 @@ function toggleBrowserBookmark(){
 function renderBrowserPanel(kind){
   const panel=document.getElementById("browser-panel");if(!panel)return;
   panel.replaceChildren();
-  if(panel.dataset.kind===kind&&!panel.hidden){panel.hidden=true;panel.dataset.kind="";return;}
+  if(panel.dataset.kind===kind&&!panel.hidden){panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);return;}
   panel.dataset.kind=kind;panel.hidden=false;
   const header=make("div","browser-panel-heading");
   header.append(make("strong","",kind==="history"?"History":"Downloads"));
-  const close=make("button","browser-panel-close","×");close.addEventListener("click",()=>{panel.hidden=true;panel.dataset.kind="";});
+  const close=make("button","browser-panel-close","×");close.addEventListener("click",()=>{panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);});
   header.append(close);panel.append(header);
   if(kind==="history"){
     const items=readBrowserItems(BROWSER_HISTORY_KEY);
@@ -543,6 +554,7 @@ function renderBrowserPanel(kind){
       panel.append(row);
     }
   }
+  requestAnimationFrame(updateBrowserLayout);
 }
 function receiveBrowserDownload(item){
   if(!item?.id)return;
