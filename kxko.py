@@ -10917,9 +10917,13 @@ def continue_active_task_batch(run_deadline=None, max_steps=3):
                 journal.set_status(task_id, 'paused', 'owner_task_replaced')
             return StepResult(value=False, retryable=False, summary='The active owner goal changed.', state={'superseded': True})
         if latest and int(latest['current_step']) <= before_step:
-            return StepResult(value=False, retryable=False, summary='No new action was executed in this cycle.', state={'no_action': True})
+            # A quiet/observation-only cycle is not a reason to pause the owner's
+            # goal. Keep the durable task active so the next dispatch can recover.
+            return StepResult(value=False, retryable=True, summary='No action advanced the task; retain it and try a different concrete step.', state={'no_action': True})
         if not succeeded or (latest and latest.get('status') in {'paused', 'failed'}):
-            return StepResult(value=False, retryable=False, summary='The last action did not succeed.', state={'last_cycle_success': False, 'runtime_checkpoint': latest['checkpoint'] if latest else {}})
+            # Tool/model failures are recoverable execution states, not owner
+            # cancellation. Preserve the checkpoint and let the supervisor retry.
+            return StepResult(value=False, retryable=True, summary='The last action failed; preserve the active task and recover from its checkpoint.', state={'last_cycle_success': False, 'runtime_checkpoint': latest['checkpoint'] if latest else {}})
         return StepResult(value=True, retryable=True, summary='One verified action cycle completed.', state={'last_cycle_success': True, 'runtime_checkpoint': latest['checkpoint'] if latest else {}})
 
     result = ExecutionOrchestrator(journal, max_steps=max_steps).run(
