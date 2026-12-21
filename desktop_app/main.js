@@ -346,6 +346,17 @@ ipcMain.handle("kxko:integration-connect", async (_event, provider, token) => {
 ipcMain.handle("kxko:integration-disconnect", async (_event, provider) => {
   return controlRequest("/api/chat/integrations/" + encodeURIComponent(provider) + "/disconnect", "POST", {});
 });
+ipcMain.handle("kxko:set-launch-at-login", (_event, enabled) => {
+  if (typeof enabled !== "boolean") return {ok:false,error:"Expected a boolean startup setting."};
+  if (process.platform !== "win32") return {ok:false,error:"Automatic startup is currently supported on Windows only."};
+  if (!app.isPackaged && enabled) return {ok:false,error:"Install the packaged Kxko app to enable Windows startup."};
+  try {
+    app.setLoginItemSettings({openAtLogin:enabled});
+    return {ok:true,openAtLogin:app.getLoginItemSettings().openAtLogin};
+  } catch (error) {
+    return {ok:false,error:"Could not update Windows startup: "+String(error.message||error).slice(0,160)};
+  }
+});
 ipcMain.handle("kxko:google-connect", async (_event, clientId, clientSecret) => {
   const result = await controlRequest("/api/chat/integrations/google/start", "POST", {
     client_id: String(clientId || "").trim(),
@@ -434,6 +445,9 @@ ipcMain.handle("kxko:send-message", async (_event, conversationId, body, options
     clarify: options.clarify !== false,
     formatting: options.formatting !== false,
     modelPreference: options.modelPreference || "automatic",
+    confirmationPreference: options.confirmationPreference || "configured",
+    responseLanguage: options.responseLanguage || "match",
+    verifyActions: options.verifyActions !== false,
     attachments: Array.isArray(options.attachments) ? options.attachments : []
   });
 });
