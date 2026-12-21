@@ -24,6 +24,11 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
     ipcRenderer.on("kxko:browser-open-request", listener);
     return () => ipcRenderer.removeListener("kxko:browser-open-request", listener);
   },
+  onBrowserDownload: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on("kxko:browser-download", listener);
+    return () => ipcRenderer.removeListener("kxko:browser-download", listener);
+  },
   onBrowserState: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on("kxko:browser-state", listener);
