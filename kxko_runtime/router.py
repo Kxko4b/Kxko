@@ -17,7 +17,7 @@ _RESEARCH_PATTERN = re.compile(
 
 def route_profile_for(system: object, user: object, required_fields: Iterable[str] = ()) -> str:
     fields = set(required_fields or ())
-    if "phone_reply" in fields:
+    if "phone_reply" in fields or {"intent", "confidence", "reason"}.issubset(fields):
         return "owner_answer"
     if {"assessment", "usefulness", "next_direction"}.issubset(fields):
         return "evaluation"
