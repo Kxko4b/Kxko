@@ -45,6 +45,18 @@ class OwnerMessageUnderstandingTests(unittest.TestCase):
         self.assertTrue(kxko.owner_message_requires_action(message))
         self.assertTrue(kxko.rail_builder_plugin_visibility_issue(message))
 
+    def test_phone_blender_model_request_is_an_action_and_replaces_stale_work(self):
+        message = self.message(
+            "Model the German DMU BR648 in Blender please. In DB colors."
+        )
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
+    def test_phone_modeling_request_with_short_followup_is_actionable(self):
+        message = self.message("Model a train in Blender")
+        self.assertTrue(kxko.owner_message_requires_action(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work(message))
+
     def test_direct_question_stays_in_conversation_handler(self):
         message = self.message("Do you understand what I said?")
         self.assertFalse(kxko.owner_message_requires_action(message))
