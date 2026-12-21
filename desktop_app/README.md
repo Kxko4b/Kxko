@@ -34,7 +34,7 @@ The desktop client reads the pairing token from %LOCALAPPDATA%\KxkoControlDeck\c
 ## Integrations
 
 ### Amazon Music
-Uses the Windows media session already supported by Kxko. It can report the current track and use the existing play/pause, previous, next and repeat-five controls. It does not store an Amazon Music password or create a separate Amazon login session.
+Uses the Amazon-specific Windows media session already supported by Kxko. The agent can inspect now-playing metadata and control play/pause/previous/next without sending global media keys to another app. It can report the current track, provide session-specific play/pause/previous/next controls through Amazon's Windows media session, and use the existing repeat-five controller. It does not store an Amazon Music password or create a separate Amazon login session.
 
 ### GitHub
 Connect a fine-grained personal access token. The current integration verifies the account and exposes read-only account/repository discovery. Give the token only the minimum metadata/repository-read permissions needed for the repositories Kxko should see. Repository editing and pull-request writes are not part of this desktop connector yet.
