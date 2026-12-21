@@ -41,6 +41,7 @@ def patch_main_host():
             "success": True, "status": "ok", "message": "",
         }))
         stack.enter_context(patch.object(kxko.ROBLOX_BRIDGE, "start"))
+        stack.enter_context(patch.object(kxko, "acquire_agent_instance", return_value=True))
         stack.enter_context(patch.object(kxko, "watch_phone_stop_commands"))
         stack.enter_context(patch.object(kxko, "watch_owner_inbox"))
         stack.enter_context(patch.object(kxko, "watch_windows_input"))
@@ -120,7 +121,7 @@ class ExecutionBudgetTests(unittest.TestCase):
         with self.assertRaises(kxko.BudgetExceeded):
             budget.begin_action_attempt()
 
-        selected_budget = kxko.ExecutionBudget(limits())
+        selected_budget = kxko.ExecutionBudget(limits(), max_selected_actions=1)
         selected_budget.begin_selected_action()
         with self.assertRaises(kxko.BudgetExceeded):
             selected_budget.begin_selected_action()
@@ -142,10 +143,15 @@ class ExecutionBudgetTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         with patch.object(kxko, "remember"), \
+             patch.object(kxko, "record_ai_api_activity"), \
              patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
-             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+             patch.object(
+                 kxko.AIProvider,
+                 "_request_ollama_json_with_deadline",
+                 return_value={"message": {"content": "{\\"ok\\": true}"}},
+             ) as request:
             self.assertEqual(provider.generate_json("system", {}, budget=budget), {"ok": True})
-        self.assertAlmostEqual(urlopen.call_args.kwargs["timeout"], 4.25)
+        self.assertAlmostEqual(request.call_args.args[3], 4.25)
 
     def test_internal_model_retries_consume_the_shared_call_budget(self):
         class Response:
@@ -162,11 +168,17 @@ class ExecutionBudgetTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         budget = kxko.ExecutionBudget(limits(max_model_calls_per_cycle=1))
-        with patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
-             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+        with patch.object(kxko, "remember"), \
+             patch.object(kxko, "record_ai_api_activity"), \
+             patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
+             patch.object(
+                 kxko.AIProvider,
+                 "_request_ollama_json_with_deadline",
+                 return_value={"message": {"content": "not json"}},
+             ) as request:
             with self.assertRaises(kxko.BudgetExceeded):
                 provider.generate_json("system", {}, budget=budget)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(request.call_count, 1)
         self.assertEqual(budget.model_calls, 1)
 
     def test_browser_timeout_is_bounded_by_cycle_time(self):
