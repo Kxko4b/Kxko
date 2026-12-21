@@ -79,10 +79,9 @@ def desktop_message_requests_execution(body: object) -> bool:
     if not text:
         return False
     if _INFORMATIONAL_OPENING.search(text):
-        # A question can still contain a clearly separate imperative. Prefer
-        # the imperative over the introductory phrase in that case.
-        remainder = _INFORMATIONAL_OPENING.sub("", text, count=1).strip(" ,:;?.")
-        return bool(_ACTION_VERBS.search(remainder))
+        # "How do I build/fix/run X?" asks for an explanation, not for Kxko
+        # to take over the task. Owners can explicitly ask Kxko to do the work.
+        return False
     return bool(
         _ACTION_VERBS.search(text)
         or _FAILURE_REPORT.search(text)
