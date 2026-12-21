@@ -45,7 +45,7 @@ from lua_check import lua_check_error
 from pathlib import Path
 from desktop_runtime import publish_runtime_event
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
@@ -6590,6 +6590,43 @@ def upload_kxko_artifact(render_file, title="Kxko render", description=""):
 ROBLOX_BRIDGE = RobloxStudioBridge(ROOT / "memory" / "roblox_studio_token.txt")
 
 
+def queue_builtin_browser_navigation(url):
+    """Ask the authenticated local desktop app to show a URL in its own browser."""
+    try:
+        parsed = urlparse(str(url))
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            return False
+        state_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck"
+        app_state = json.loads((state_dir / "desktop_app.json").read_text(encoding="utf-8"))
+        app_pid = int(app_state.get("pid", 0))
+        if app_pid <= 0:
+            return False
+        try:
+            os.kill(app_pid, 0)
+        except (OSError, ProcessLookupError):
+            return False
+        config = json.loads((state_dir / "config.json").read_text(encoding="utf-8-sig"))
+        token = str(config.get("pairing_token") or "")
+        if len(token) < 32:
+            return False
+        payload = json.dumps({"url": parsed.geturl()}).encode("utf-8")
+        request = urllib.request.Request(
+            "http://127.0.0.1:8765/api/chat/browser/open",
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            result = json.loads(response.read(4096).decode("utf-8", errors="replace"))
+            return 200 <= response.status < 300 and result.get("queued") is True
+    except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError, json.JSONDecodeError):
+        return False
+
+
 def execute_action(action, budget=None, approved_path=None, progress_callback=None, approved_permission=False, internal=False):
     if budget is not None:
         budget.check_time()
@@ -6915,12 +6952,13 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     if kind == "browser_open" and browser_url_requires_owner_permission(action["url"]):
         # Local/private URLs are no longer gated. Open them in the default
         # browser, which can reach loopback and LAN addresses directly.
-        opened = bool(webbrowser.open(action["url"], new=2, autoraise=True))
+        opened_in_kxko = queue_builtin_browser_navigation(action["url"])
+        opened = opened_in_kxko or bool(webbrowser.open(action["url"], new=2, autoraise=True))
         return {
             "success": opened,
             "url": action["url"],
-            "method": "default_browser",
-            "message": "Opened the local URL." if opened else "The default browser refused the open request.",
+            "method": "kxko_builtin_browser" if opened_in_kxko else "default_browser",
+            "message": "Opened the local URL in Kxko's built-in browser." if opened_in_kxko else ("Opened the local URL in the default browser." if opened else "No browser accepted the URL."),
         }
 
     if kind in ("browser_search", "browser_open"):
@@ -6933,18 +6971,30 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
                 "browser-open:" + hashlib.sha256(str(target).encode("utf-8")).hexdigest(),
             )
             sync_phone_outbox()
+        browser_url = action.get("url")
+        if action.get("type") == "browser_search":
+            query = action.get("query") or action.get("search_query") or action.get("search_term")
+            if query:
+                browser_url = "https://www.google.com/search?q=" + quote_plus(str(query)[:1000])
+        opened_in_kxko = queue_builtin_browser_navigation(browser_url) if browser_url else False
         if budget is None:
-            return browser_action(action)
-        settings = browser_settings()
-        return browser_action(
-            action,
-            timeout_seconds=budget.check_time(),
-            max_response_bytes=settings["max_response_bytes"],
-            max_requests=settings["max_requests_per_action"],
-            max_redirects=settings["max_redirects"],
-            max_content_chars=settings["max_content_chars"],
-            navigation_timeout_seconds=settings["navigation_timeout_seconds"],
-        )
+            result = browser_action(action)
+        else:
+            settings = browser_settings()
+            result = browser_action(
+                action,
+                timeout_seconds=budget.check_time(),
+                max_response_bytes=settings["max_response_bytes"],
+                max_requests=settings["max_requests_per_action"],
+                max_redirects=settings["max_redirects"],
+                max_content_chars=settings["max_content_chars"],
+                navigation_timeout_seconds=settings["navigation_timeout_seconds"],
+            )
+        if isinstance(result, dict):
+            result["desktop_browser_opened"] = opened_in_kxko
+            if opened_in_kxko:
+                result["desktop_browser"] = "Kxko built-in browser"
+        return result
 
     if kind == "run_shell":
         shell = action["shell"]
