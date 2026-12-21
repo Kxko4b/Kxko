@@ -147,6 +147,7 @@ function createBrowserTab(initialUrl = "https://www.google.com") {
   browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browserSession.setPermissionCheckHandler(() => false);
   activeBrowserTabId = id;
+  setBrowserViewBounds(browserVisible ? lastBrowserBounds : null);
   const url = normaliseBrowserUrl(initialUrl);
   tab.url = url;
   contents.loadURL(url).catch(() => { tab.loading = false; tab.title = "Page unavailable"; sendBrowserState(); });
@@ -238,7 +239,15 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
-  mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    if (pointerPollTimer) clearInterval(pointerPollTimer);
+    pointerPollTimer = null;
+    if (pointerOverlay && !pointerOverlay.isDestroyed()) pointerOverlay.close();
+    pointerOverlay = null;
+    for (const tab of browserTabs.values()) { try { tab.view.webContents.close(); } catch {} }
+    browserTabs.clear();
+  });
 }
 
 
