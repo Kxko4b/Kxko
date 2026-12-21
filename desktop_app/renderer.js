@@ -17,11 +17,61 @@ let pollTimer = null;
 let busy = false;
 let requestPending = false;
 let liveProgressEvents = [];
-const CHAT_SETTINGS_KEY = 'kxko-chat-settings-v2';
-const DEFAULT_CHAT_SETTINGS = {answerStyle:'balanced',contextDepth:'normal',examples:true,accuracy:true};
-function getChatSettings(){try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||'{}')}}catch{return {...DEFAULT_CHAT_SETTINGS}}}
-function loadChatSettings(){const s=getChatSettings();document.getElementById('setting-answer-style').value=s.answerStyle;document.getElementById('setting-context-depth').value=s.contextDepth;document.getElementById('setting-examples').checked=s.examples;document.getElementById('setting-accuracy').checked=s.accuracy}
-function saveChatSettings(){localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify({answerStyle:document.getElementById('setting-answer-style').value,contextDepth:document.getElementById('setting-context-depth').value,examples:document.getElementById('setting-examples').checked,accuracy:document.getElementById('setting-accuracy').checked}))}
+const CHAT_SETTINGS_KEY = "kxko-desktop-settings-v3";
+const DEFAULT_CHAT_SETTINGS = {
+  answerStyle:"balanced", contextDepth:"normal", examples:true, accuracy:true,
+  personality:"balanced", tone:"adaptive", initiative:"normal", clarify:true,
+  formatting:true, modelPreference:"automatic", defaultEffort:"medium", defaultMode:"chat",
+  theme:"dark", accent:"lime", animations:true, verifyActions:true, showProgress:true,
+  confirmations:"ask-sensitive", localHistory:true,
+};
+function getChatSettings(){
+  try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||"{}")}}
+  catch{return {...DEFAULT_CHAT_SETTINGS}}
+}
+function valueOf(id){return document.getElementById(id)?.value}
+function checkedOf(id){return Boolean(document.getElementById(id)?.checked)}
+function setValue(id,value){const el=document.getElementById(id);if(el)el.value=value}
+function setChecked(id,value){const el=document.getElementById(id);if(el)el.checked=Boolean(value)}
+function applyAppearance(settings=getChatSettings()){
+  document.documentElement.dataset.theme=settings.theme||"dark";
+  document.documentElement.dataset.accent=settings.accent||"lime";
+  document.documentElement.classList.toggle("reduced-motion",settings.animations===false);
+}
+function loadChatSettings(){
+  const s=getChatSettings();
+  for(const [id,key] of Object.entries({
+    "setting-answer-style":"answerStyle","setting-context-depth":"contextDepth",
+    "setting-personality":"personality","setting-tone":"tone","setting-initiative":"initiative",
+    "setting-model-preference":"modelPreference","setting-default-effort":"defaultEffort",
+    "setting-default-mode":"defaultMode","setting-confirmations":"confirmations",
+    "setting-theme":"theme","setting-accent":"accent"
+  }))setValue(id,s[key]);
+  for(const [id,key] of Object.entries({
+    "setting-examples":"examples","setting-accuracy":"accuracy","setting-clarify":"clarify",
+    "setting-formatting":"formatting","setting-verify-actions":"verifyActions",
+    "setting-progress":"showProgress","setting-animations":"animations","setting-local-history":"localHistory"
+  }))setChecked(id,s[key]);
+  setValue("mode-select",s.defaultMode);
+  setValue("effort-select",s.defaultEffort);
+  applyAppearance(s);
+}
+function saveChatSettings(){
+  const s={
+    answerStyle:valueOf("setting-answer-style"),contextDepth:valueOf("setting-context-depth"),
+    examples:checkedOf("setting-examples"),accuracy:checkedOf("setting-accuracy"),
+    personality:valueOf("setting-personality"),tone:valueOf("setting-tone"),
+    initiative:valueOf("setting-initiative"),clarify:checkedOf("setting-clarify"),
+    formatting:checkedOf("setting-formatting"),modelPreference:valueOf("setting-model-preference"),
+    defaultEffort:valueOf("setting-default-effort"),defaultMode:valueOf("setting-default-mode"),
+    confirmations:valueOf("setting-confirmations"),theme:valueOf("setting-theme"),
+    accent:valueOf("setting-accent"),animations:checkedOf("setting-animations"),
+    verifyActions:checkedOf("setting-verify-actions"),showProgress:checkedOf("setting-progress"),
+    localHistory:checkedOf("setting-local-history")
+  };
+  localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify(s));
+  setValue("mode-select",s.defaultMode);setValue("effort-select",s.defaultEffort);applyAppearance(s);
+}
 let lastMessageSignature = "";
 let lastRuntimeSignature = "";
 
@@ -259,16 +309,125 @@ async function loadActivity() {
     list.append(card);
   }
 }
+function updateBrowserLayout(){
+  const view=document.getElementById("browser-view"),host=document.getElementById("browser-host");
+  if(!view||view.hidden||!host){window.kxkoDesktop.browserLayout({visible:false});return;}
+  requestAnimationFrame(()=>{const r=host.getBoundingClientRect();window.kxkoDesktop.browserLayout({visible:true,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}});});
+}
+
+let currentBrowserState={tabs:[],activeId:null};
+function renderBrowserState(state){
+  if(!state)return;currentBrowserState=state;
+  const tabs=document.getElementById("browser-tabs");if(!tabs)return;
+  tabs.replaceChildren();
+  for(const tab of state.tabs||[]){
+    const item=make("div","browser-tab"+(tab.active?" active":""));
+    const select=make("button","browser-tab-select",(tab.title||tab.url||"New tab").slice(0,32));
+    select.addEventListener("click",()=>window.kxkoDesktop.browserSelectTab(tab.id));
+    const close=make("button","browser-tab-close","×");close.title="Close tab";
+    close.addEventListener("click",()=>window.kxkoDesktop.browserCloseTab(tab.id));
+    item.append(select,close);tabs.append(item);
+  }
+  const active=(state.tabs||[]).find(tab=>tab.id===state.activeId);
+  const address=document.getElementById("browser-address");
+  if(active&&document.activeElement!==address)address.value=active.url||"";
+  document.getElementById("browser-back").disabled=!active?.canGoBack;
+  document.getElementById("browser-forward").disabled=!active?.canGoForward;
+  document.getElementById("browser-reload").textContent=active?.loading?"…":"↻";
+}
+async function navigateBrowser(){
+  const address=document.getElementById("browser-address");
+  const result=await window.kxkoDesktop.browserNavigate(address.value);
+  if(!result.ok)setConnection(result.error||"Browser navigation failed","offline");
+}
+async function openBrowserTab(){const result=await window.kxkoDesktop.browserNewTab();if(!result.ok)setConnection(result.error||"Could not open browser tab","offline");}
+function setIntegrationStatus(id,label,connected){
+  const node=document.getElementById(id);if(!node)return;
+  node.textContent=label;node.dataset.state=connected?"connected":"disconnected";
+}
+function renderSupabaseProjects(projects){
+  const node=document.getElementById("supabase-projects");if(!node)return;
+  node.replaceChildren();
+  if(!projects?.length){node.textContent="No project metadata returned. Check that the token has Projects — Read only access.";return;}
+  node.append(make("strong","","Accessible projects"));
+  for(const project of projects){
+    const row=make("div","integration-project");
+    row.append(make("span","",project.name||project.ref),make("small","",[project.region,project.status,project.ref].filter(Boolean).join(" · ")));
+    node.append(row);
+  }
+}
+async function refreshIntegrations(){
+  const response=await window.kxkoDesktop.getIntegrations();
+  if(!response.ok){setConnection(response.error||"Integrations unavailable","offline");return;}
+  const items=response.integrations||{};
+  setIntegrationStatus("github-status",items.github?.connected?"Connected · "+(items.github.account||"GitHub"):"Not connected",Boolean(items.github?.connected));
+  setIntegrationStatus("supabase-status",items.supabase?.connected?"Connected · Supabase":"Not connected",Boolean(items.supabase?.connected));
+  setIntegrationStatus("google-status",items.google?.connected?"Connected":"OAuth setup required",Boolean(items.google?.connected));
+  setIntegrationStatus("amazon-status",items.amazon_music?.connected?"Available":"Not detected",Boolean(items.amazon_music?.connected));
+  const media=items.amazon_music?.now_playing;
+  const track=document.getElementById("amazon-now-playing");track.replaceChildren();
+  if(media?.title){
+    track.append(make("strong","",media.title),make("small","",[media.artist,media.album].filter(Boolean).join(" · ")));
+    track.append(make("small","muted-meta",media.is_playing?"Playing":"Paused"));
+  }else track.append(make("strong","","Amazon Music"),make("small","",items.amazon_music?.message||"Open the Amazon Music Windows app."));
+}
+async function connectIntegration(provider){
+  const input=document.getElementById(provider+"-token"),token=input.value.trim();
+  if(!token){setIntegrationStatus(provider+"-status","Enter a token",false);input.focus();return;}
+  setIntegrationStatus(provider+"-status","Testing connection…",false);
+  const response=await window.kxkoDesktop.connectIntegration(provider,token);
+  input.value="";
+  if(!response.ok){setIntegrationStatus(provider+"-status",response.error||"Connection failed",false);return;}
+  const result=response.data?.result||{};
+  setIntegrationStatus(provider+"-status","Connected · "+(result.account||provider),true);
+  if(provider==="supabase")renderSupabaseProjects(result.projects||[]);
+  await refreshIntegrations();
+}
+async function disconnectIntegration(provider){
+  const response=await window.kxkoDesktop.disconnectIntegration(provider);
+  if(!response.ok){setIntegrationStatus(provider+"-status",response.error||"Disconnect failed",false);return;}
+  setIntegrationStatus(provider+"-status","Not connected",false);
+  if(provider==="supabase")renderSupabaseProjects([]);
+  await refreshIntegrations();
+}
+async function amazonAction(action){
+  const response=await window.kxkoDesktop.mediaAction(action);
+  if(!response.ok)setIntegrationStatus("amazon-status",response.error||"Action failed",false);
+  await refreshIntegrations();
+}
+
 function switchView(view) {
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
   document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === view));
   title.textContent = view === "chats" ? activeConversationTitle : view[0].toUpperCase() + view.slice(1);
+  if(view!=="browser")window.kxkoDesktop.browserLayout({visible:false});
+  if (view === "browser") updateBrowserLayout();
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
+  if (view === "integrations") refreshIntegrations();
+  if (view === "settings") refreshRuntime();
 }
 if (window.kxkoDesktop?.getAppInfo) {
   window.kxkoDesktop.getAppInfo().then(info => { appInfo.textContent = "Version " + info.version + " · " + info.platform; }).catch(() => { appInfo.textContent = "Desktop workspace"; });
 }
+
+window.kxkoDesktop.onBrowserState(renderBrowserState);
+document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
+document.getElementById("browser-back").addEventListener("click",()=>window.kxkoDesktop.browserBack());
+document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());
+document.getElementById("browser-reload").addEventListener("click",()=>window.kxkoDesktop.browserReload());
+document.getElementById("browser-new-tab").addEventListener("click",openBrowserTab);
+window.addEventListener("resize",updateBrowserLayout);
+document.getElementById("refresh-integrations").addEventListener("click",refreshIntegrations);
+document.getElementById("github-connect").addEventListener("click",()=>connectIntegration("github"));
+document.getElementById("supabase-connect").addEventListener("click",()=>connectIntegration("supabase"));
+document.getElementById("github-disconnect").addEventListener("click",()=>disconnectIntegration("github"));
+document.getElementById("supabase-disconnect").addEventListener("click",()=>disconnectIntegration("supabase"));
+document.getElementById("amazon-prev").addEventListener("click",()=>amazonAction("media.previous"));
+document.getElementById("amazon-play").addEventListener("click",()=>amazonAction("media.play_pause"));
+document.getElementById("amazon-next").addEventListener("click",()=>amazonAction("media.next"));
+document.getElementById("amazon-repeat").addEventListener("click",()=>amazonAction("media.repeat_five"));
+
 document.getElementById("new-chat").addEventListener("click", createConversation);
 document.getElementById("clear-history").addEventListener("click", async () => {
   activeConversationId = null;
@@ -291,9 +450,15 @@ document.getElementById("chat-search").addEventListener("input", event => {
 document.getElementById("attach-button").addEventListener("click", attachImages);
 document.getElementById("refresh-projects").addEventListener("click", loadProjects);
 document.getElementById("refresh-activity").addEventListener("click", loadActivity);
-document.getElementById("settings-button").addEventListener("click", () => document.getElementById("settings-dialog").showModal());
+document.getElementById("settings-button").addEventListener("click", () => switchView("settings"));
 document.getElementById("settings-refresh").addEventListener("click", refreshRuntime);
-document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();document.getElementById("settings-dialog").close();setConnection("Settings saved","online")});
+document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();setConnection("Settings saved","online")});
+document.getElementById("settings-reset").addEventListener("click",()=>{localStorage.removeItem(CHAT_SETTINGS_KEY);loadChatSettings();setConnection("Preferences reset","online")});
+document.querySelectorAll("[data-settings-tab]").forEach(button=>button.addEventListener("click",()=>{
+  document.querySelectorAll("[data-settings-tab]").forEach(item=>item.classList.toggle("active",item===button));
+  document.querySelectorAll("[data-settings-section]").forEach(panel=>panel.hidden=panel.dataset.settingsSection!==button.dataset.settingsTab);
+}));
+document.querySelectorAll("[data-external]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();window.kxkoDesktop.openExternal(link.href)}));
 document.getElementById("sidebar-toggle").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("collapsed"));
 composer.addEventListener("submit", event => { event.preventDefault(); sendCurrentMessage(); });
 input.addEventListener("keydown", event => {
