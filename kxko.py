@@ -4460,6 +4460,9 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
     # must not be able to bypass safe_path().
     if isinstance(action, dict) and isinstance(action.get("path"), str):
         reject_retired_v2_path(action["path"])
+        denial = repo_path_denial(action["path"], ROOT)
+        if denial:
+            raise ValueError(denial)
 
     if kind == "roblox_studio":
         try:
