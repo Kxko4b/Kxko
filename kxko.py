@@ -47,7 +47,10 @@ from desktop_runtime import publish_runtime_event
 from datetime import datetime, timedelta
 from urllib.parse import quote_plus, urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
-from kxko_runtime.desktop_messages import split_desktop_request_body, desktop_message_requests_execution
+from kxko_runtime.desktop_messages import (
+    split_desktop_request_body, desktop_message_requests_execution,
+    classify_desktop_message_intent,
+)
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
@@ -1290,6 +1293,8 @@ def owner_task_replaces_active_work(messages):
     if not messages:
         return False
     body = re.sub(r"\bu\b", "you", split_desktop_request_body(messages[-1][3])[0].strip().casefold())
+    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
+        return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
         return True
     # Explicitly stopping a sticky commitment is itself an owner task-control action.
@@ -1567,6 +1572,8 @@ def owner_message_requires_action(messages):
         return False
     body = split_desktop_request_body(messages[-1][3])[0].strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
+    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
+        return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
         return True
     if not body:
@@ -11873,33 +11880,70 @@ def autonomous_cycle(run_deadline=None):
 
     phone_messages = pending_phone_messages()
 
-    # Desktop Chat is conversational by default, but an explicit request to
-    # build, change, research, inspect, test, or repair something must reach
-    # the real task planner. Ordinary questions stay on the direct-answer route.
+    # Every desktop message is classified by semantic intent, independent of
+    # subject or vocabulary. The model uses the full recent conversation to
+    # understand fragments, indirect requests and follow-ups.
     desktop_chat_messages = [row for row in phone_messages if row[2] == "desktop_chat"]
     if desktop_chat_messages:
-        desktop_work_messages = [
-            row for row in desktop_chat_messages
-            if desktop_message_requests_execution(row[3])
-        ]
-        desktop_chat_only = [
-            row for row in desktop_chat_messages
-            if row not in desktop_work_messages
-        ]
+        desktop_work_messages = []
+        desktop_chat_only = []
+        for row in desktop_chat_messages:
+            try:
+                semantic_intent = classify_desktop_message_intent(
+                    row[3],
+                    recent_phone_conversation(row[1]),
+                    AI.generate_json,
+                )
+                route = semantic_intent["intent"]
+                print(
+                    "DESKTOP INTENT | message=" + str(row[0])
+                    + " | route=" + route
+                    + " | confidence=" + str(semantic_intent["confidence"])
+                    + " | reason=" + semantic_intent["reason"]
+                )
+            except Exception as intent_error:
+                # Keep the existing lexical matcher only as an offline fallback.
+                # A failed classifier is visible in logs rather than silently
+                # pretending that every unfamiliar phrase was understood.
+                safe_intent_error = redact_sensitive(str(intent_error))[:400]
+                print("DESKTOP INTENT CLASSIFIER FAILED:", safe_intent_error)
+                route = (
+                    "execute"
+                    if desktop_message_requests_execution(row[3])
+                    else "answer"
+                )
+                print(
+                    "DESKTOP INTENT FALLBACK | message=" + str(row[0])
+                    + " | route=" + route
+                )
+
+            if route == "execute":
+                # Preserve the semantic classification for all downstream task
+                # activation checks without changing the persistent inbox row.
+                desktop_work_messages.append(
+                    (row[0], row[1], "desktop_task", row[3])
+                )
+            else:
+                # Both answer and clarify use the normal owner-answer path; the
+                # answer model sees conversation context and can ask one question.
+                desktop_chat_only.append(row)
+
         if not desktop_work_messages:
-            answer_owner_messages(desktop_chat_messages)
+            answer_owner_messages(desktop_chat_only)
             sync_phone_outbox()
             return True
         if desktop_chat_only:
             answer_owner_messages(desktop_chat_only)
             sync_phone_outbox()
         answered_chat_ids = {row[0] for row in desktop_chat_only}
+        semantic_task_ids = {row[0] for row in desktop_work_messages}
         phone_messages = [
             (
                 row[0],
                 row[1],
-                row[2],
-                split_desktop_request_body(row[3])[0] if row[2] == "desktop_chat" else row[3],
+                "desktop_task" if row[0] in semantic_task_ids else row[2],
+                split_desktop_request_body(row[3])[0]
+                if row[2] in {"desktop_chat", "desktop_task"} else row[3],
             )
             for row in phone_messages
             if row[0] not in answered_chat_ids

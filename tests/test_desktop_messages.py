@@ -1,6 +1,7 @@
 import unittest
 
 from kxko_runtime.desktop_messages import (
+    classify_desktop_message_intent,
     desktop_message_requests_execution,
     split_desktop_request_body,
 )
@@ -35,40 +36,62 @@ class DesktopMessageRoutingTests(unittest.TestCase):
         self.assertEqual(owner, "Please fix the website.")
         self.assertEqual(metadata, "")
 
-    def test_questions_stay_in_chat(self):
-        for message in (
-            "What is photosynthesis?",
-            "What is code?",
-            "How does a database index work?",
-            "How do I build a website?",
-            "How do I fix a broken Python script?",
-            "Can you tell me how to model a train in Blender?",
-            "Show me how to model a train in Blender.",
-            "I want to learn how to model in Blender.",
-            "Explain the difference between mitosis and meiosis.",
-            "Why does rain form?",
-        ):
-            with self.subTest(message=message):
-                self.assertFalse(desktop_message_requests_execution(message))
+    def test_semantic_classifier_is_used_for_unfamiliar_subjects_and_phrasing(self):
+        calls = []
 
-    def test_explicit_work_requests_are_sent_to_the_agent(self):
-        for message in (
-            "Please fix the website.",
-            "Build a dashboard for this project.",
-            "Research the latest API documentation.",
-            "Open the website and test the buttons.",
-            "The app won't let me scroll to the bottom.",
-            "The settings don't show.",
-            "The assistant isn't answering my requests.",
-            "The browser should be docked beside chat.",
-            "Can you model a train in Blender?",
-            "model in blender",
-            "Please model a detailed British steam locomotive in Blender.",
-            "Sculpt a wheel assembly in Blender.",
-            "Render the finished locomotive.",
+        def fake_generate(system, context, required_fields):
+            calls.append((system, context, required_fields))
+            return {
+                "intent": "execute",
+                "confidence": 0.96,
+                "reason": "The owner is asking Kxko to create a concrete deliverable.",
+            }
+
+        message = "I'd love to see a miniature railway station in that project."
+        history = [{"role": "user", "body": "Let's use Blender for the scene."}]
+        result = classify_desktop_message_intent(message, history, fake_generate)
+
+        self.assertEqual(result["intent"], "execute")
+        self.assertEqual(result["confidence"], 0.96)
+        self.assertEqual(calls[0][1]["latest_owner_message"], message)
+        self.assertEqual(calls[0][1]["recent_conversation"], history)
+        self.assertIn("NO fixed list", calls[0][0])
+        self.assertEqual(calls[0][2], ("intent", "confidence", "reason"))
+
+    def test_semantic_classifier_distinguishes_creation_from_how_to(self):
+        responses = iter((
+            {"intent": "execute", "confidence": 0.99, "reason": "Direct creation request."},
+            {"intent": "answer", "confidence": 0.98, "reason": "The owner asks for instructions."},
+        ))
+
+        def fake_generate(system, context, required_fields):
+            return next(responses)
+
+        creation = classify_desktop_message_intent(
+            "Can you model a train in Blender?", [], fake_generate
+        )
+        how_to = classify_desktop_message_intent(
+            "Can you explain how to model a train in Blender?", [], fake_generate
+        )
+        self.assertEqual(creation["intent"], "execute")
+        self.assertEqual(how_to["intent"], "answer")
+
+    def test_semantic_classifier_accepts_only_supported_routes(self):
+        for result in (
+            {"intent": "maybe", "confidence": 0.8, "reason": "unclear"},
+            {"intent": "execute", "confidence": 1.5, "reason": "invalid score"},
+            {"intent": "answer", "confidence": 0.8, "reason": ""},
         ):
-            with self.subTest(message=message):
-                self.assertTrue(desktop_message_requests_execution(message))
+            with self.subTest(result=result):
+                with self.assertRaises(ValueError):
+                    classify_desktop_message_intent(
+                        "Do the task", [], lambda *args, **kwargs: result
+                    )
+
+    def test_lexical_fallback_still_catches_known_requests(self):
+        self.assertTrue(desktop_message_requests_execution("Can you model a train in Blender?"))
+        self.assertTrue(desktop_message_requests_execution("The settings don't show."))
+        self.assertFalse(desktop_message_requests_execution("How do I model a train in Blender?"))
 
 
 if __name__ == "__main__":

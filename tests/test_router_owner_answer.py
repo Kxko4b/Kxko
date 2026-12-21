@@ -12,6 +12,14 @@ class OwnerAnswerRoutingTests(unittest.TestCase):
         )
         self.assertEqual(profile, "owner_answer")
 
+    def test_semantic_intent_schema_uses_owner_answer_profile_for_any_topic(self):
+        profile = route_profile_for(
+            "semantic intent router",
+            {"latest_owner_message": "I want a miniature observatory."},
+            ("intent", "confidence", "reason"),
+        )
+        self.assertEqual(profile, "owner_answer")
+
     def test_owner_answer_prefers_hosted_reasoning_then_configured_local_model(self):
         order = provider_order_for(
             profile="owner_answer",
