@@ -66,7 +66,9 @@ function loadChatSettings(){
   setValue("mode-select",s.defaultMode);
   setValue("effort-select",s.defaultEffort);
   applyAppearance(s);
-  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin).then?.(result=>{
+    if(!result?.ok&&s.launchAtLogin)setConnection(result.error||"Could not enable Windows startup","idle");
+  });
 }
 function saveChatSettings(){
   const s={
@@ -86,7 +88,9 @@ function saveChatSettings(){
   };
   localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify(s));
   setValue("mode-select",s.defaultMode);setValue("effort-select",s.defaultEffort);applyAppearance(s);
-  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin).then?.(result=>{
+    if(!result?.ok&&s.launchAtLogin)setConnection(result.error||"Could not enable Windows startup","idle");
+  });
 }
 let lastMessageSignature = "";
 let lastRuntimeSignature = "";
@@ -853,6 +857,9 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); createConversation(); }
 });
 loadChatSettings();
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change",()=>{
+  if(getChatSettings().theme==="system")applyAppearance();
+});
 switchView(getChatSettings().startView || "chats");
 setConnection("Connecting to Kxko…", "connecting");
 refreshAgentStatus();
