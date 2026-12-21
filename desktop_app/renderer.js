@@ -86,6 +86,16 @@ function saveChatSettings(){
     verifyActions:checkedOf("setting-verify-actions"),showProgress:checkedOf("setting-progress"),
     launchAtLogin:checkedOf("setting-launch-at-login"),sendOnEnter:checkedOf("setting-send-on-enter")
   };
+  try {
+    const homepage = new URL(s.browserHome);
+    if (!["http:","https:"].includes(homepage.protocol) || homepage.username || homepage.password) {
+      throw new Error("Use an HTTP or HTTPS homepage without embedded credentials.");
+    }
+    s.browserHome = homepage.toString();
+  } catch (error) {
+    setConnection(error.message || "Enter a valid browser homepage URL","idle");
+    return;
+  }
   localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify(s));
   setValue("mode-select",s.defaultMode);setValue("effort-select",s.defaultEffort);applyAppearance(s);
   window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin).then?.(result=>{
@@ -603,12 +613,16 @@ function renderBrowserPanel(kind){
     for(const item of items.slice(0,60)){
       const row=make("button","browser-panel-row");
       row.append(make("strong","",item.title||item.url),make("small","",new Date(item.time).toLocaleString()));
-      row.addEventListener("click",()=>{window.kxkoDesktop.browserNavigate(item.url);panel.hidden=true;});
+      row.addEventListener("click",()=>{window.kxkoDesktop.browserNavigate(item.url);panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);});
       panel.append(row);
     }
     if(items.length){
       const clear=make("button","browser-panel-clear","Clear browsing history");
-      clear.addEventListener("click",()=>{localStorage.removeItem(BROWSER_HISTORY_KEY);renderBrowserPanel("history");});
+      clear.addEventListener("click",()=>{
+        localStorage.removeItem(BROWSER_HISTORY_KEY);
+        panel.dataset.kind="";
+        renderBrowserPanel("history");
+      });
       panel.append(clear);
     }
   }else{
