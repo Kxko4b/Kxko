@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -25,7 +25,7 @@ async function controlRequest(endpoint, method = "GET", body = undefined) {
     return { ok: false, connected: false, error: "Kxko pairing configuration was not found." };
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
+  const timeout = setTimeout(() => controller.abort(), method === "POST" ? 30000 : 5000);
   try {
     const response = await fetch(CONTROL_BASE + endpoint, {
       method,
@@ -100,6 +100,43 @@ ipcMain.handle("kxko:agent-activity", async () => {
   return { ok: true, connected: true, items: Array.isArray(result.data.items) ? result.data.items : [] };
 });
 
+ipcMain.handle("kxko:runtime", async () => {
+  const result = await controlRequest("/api/chat/runtime");
+  return result.ok ? { ok: true, ...result.data } : result;
+});
+
+ipcMain.handle("kxko:projects", async () => {
+  const result = await controlRequest("/api/chat/projects");
+  return result.ok ? { ok: true, projects: result.data.projects || [] } : result;
+});
+
+ipcMain.handle("kxko:pick-images", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Attach images to Kxko",
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }]
+  });
+  if (result.canceled) return { ok: true, attachments: [] };
+  const mimeByExtension = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+  const attachments = [];
+  for (const filePath of result.filePaths.slice(0, 4)) {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) {
+      return { ok: false, error: "Each image must be 5 MB or smaller." };
+    }
+    const extension = path.extname(filePath).toLowerCase();
+    const mime = mimeByExtension[extension];
+    if (!mime) return { ok: false, error: "Only PNG, JPEG, WEBP and GIF images are supported." };
+    attachments.push({
+      name: path.basename(filePath),
+      mime,
+      data: fs.readFileSync(filePath).toString("base64"),
+      size: stat.size
+    });
+  }
+  return { ok: true, attachments };
+});
+
 ipcMain.handle("kxko:conversations", async () => {
   const result = await controlRequest("/api/chat/conversations");
   return result.ok ? { ok: true, conversations: result.data.conversations || [] } : result;
@@ -115,8 +152,13 @@ ipcMain.handle("kxko:get-messages", async (_event, conversationId) => {
   return result.ok ? { ok: true, messages: result.data.messages || [] } : result;
 });
 
-ipcMain.handle("kxko:send-message", async (_event, conversationId, body) => {
-  return controlRequest("/api/chat/conversations/" + encodeURIComponent(conversationId) + "/messages", "POST", { body });
+ipcMain.handle("kxko:send-message", async (_event, conversationId, body, options = {}) => {
+  return controlRequest("/api/chat/conversations/" + encodeURIComponent(conversationId) + "/messages", "POST", {
+    body,
+    mode: options.mode || "agent",
+    effort: options.effort || "medium",
+    attachments: Array.isArray(options.attachments) ? options.attachments : []
+  });
 });
 
 ipcMain.handle("kxko:open-external", async (_event, target) => {

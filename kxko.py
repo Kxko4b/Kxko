@@ -43,6 +43,7 @@ from roblox_visual_loop import inspect_roblox_studio
 from roblox_studio_installer import install_plugin
 from lua_check import lua_check_error
 from pathlib import Path
+from desktop_runtime import publish_runtime_event
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
@@ -1822,6 +1823,14 @@ def record_phone_activity(action, result, outcome, source_event_id=None):
     elif outcome == "succeeded" and result_text and len(result_text) < 260:
         summary += f": {result_text}"
 
+    publish_runtime_event("step", {
+        "summary": summary[:900],
+        "action": action_type,
+        "target": target,
+        "outcome": outcome,
+        "detail": result_text[:900],
+    })
+
     queue_phone_command(
         "activity",
         {
@@ -1842,6 +1851,12 @@ def record_phone_activity(action, result, outcome, source_event_id=None):
 
 def record_ai_api_activity(stage, provider, model, outcome, details=None, source_event_id=None):
     """Publish a structured, secret-safe API attempt to the owner's activity feed."""
+    publish_runtime_event("model", {
+        "stage": stage,
+        "provider": provider,
+        "model": model or "unknown",
+        "outcome": outcome,
+    })
     if not phone_enabled():
         return None
     source_event_id = str(source_event_id or uuid.uuid4())
@@ -12803,6 +12818,8 @@ def autonomous_cycle(run_deadline=None):
     execution_start = time.perf_counter()
     action_succeeded = True
 
+    # Publish a concise plan summary (not private chain-of-thought) to the desktop UI.
+    publish_runtime_event("plan", {"summary": str(summary)[:2500]})
     # Publish the activity before starting potentially lengthy work.
     activity_event_id = str(uuid.uuid4())
     record_phone_activity(
