@@ -135,7 +135,8 @@
     <div class="data-heading"><div class="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Control how Kxko responds, works and uses connected services.</p></div>
     <div class="settings-workspace">
       <nav class="settings-nav" id="settings-nav">
-        <button class="settings-nav-item active" data-settings-tab="behaviour">Behaviour</button>
+        <button class="settings-nav-item active" data-settings-tab="general">General</button>
+        <button class="settings-nav-item" data-settings-tab="behaviour">Behaviour</button>
         <button class="settings-nav-item" data-settings-tab="responses">Responses</button>
         <button class="settings-nav-item" data-settings-tab="models">Models & intelligence</button>
         <button class="settings-nav-item" data-settings-tab="agent">Agent & permissions</button>
@@ -144,7 +145,12 @@
         <button class="settings-nav-item" data-settings-tab="advanced">Advanced</button>
       </nav>
       <div class="settings-content">
-        <section class="settings-section" data-settings-section="behaviour"><h2>Behaviour</h2><p>Set the communication style Kxko should use by default.</p>
+        <section class="settings-section" data-settings-section="general"><h2>General</h2><p>Choose how Kxko opens and what you see first.</p>
+          <label>Default page<select id="setting-start-view"><option value="chats">Chats</option><option value="browser">Browser</option><option value="projects">Projects</option><option value="activity">Activity</option><option value="integrations">Integrations</option><option value="settings">Settings</option></select></label>
+          <label class="setting-check"><input id="setting-launch-at-login" type="checkbox"> Launch Kxko when I sign in to Windows</label>
+          <label class="setting-check"><input id="setting-send-on-enter" type="checkbox" checked> Press Enter to send messages (Shift+Enter for a new line)</label>
+        </section>
+        <section class="settings-section" data-settings-section="behaviour" hidden><h2>Behaviour</h2><p>Set the communication style Kxko should use by default.</p>
           <label>Personality<select id="setting-personality"><option value="balanced">Balanced and natural</option><option value="friendly">Friendly and conversational</option><option value="professional">Professional</option><option value="direct">Direct and practical</option></select></label>
           <label>Tone<select id="setting-tone"><option value="adaptive">Adapt to the conversation</option><option value="casual">Casual</option><option value="neutral">Neutral</option><option value="formal">Formal</option></select></label>
           <label>Initiative<select id="setting-initiative"><option value="normal">Normal — wait for requests</option><option value="proactive">Proactive — suggest useful next steps</option><option value="minimal">Minimal — only do what I ask</option></select></label>
@@ -153,6 +159,7 @@
         <section class="settings-section" data-settings-section="responses" hidden><h2>Responses</h2><p>Choose how answers are structured.</p>
           <label>Default response style<select id="setting-answer-style"><option value="balanced">Balanced</option><option value="concise">Concise</option><option value="detailed">Detailed</option></select></label>
           <label>Context depth<select id="setting-context-depth"><option value="normal">Normal</option><option value="deep">Deep</option></select></label>
+          <label>Response language<select id="setting-response-language"><option value="match">Match my message</option><option value="english">English</option><option value="german">German</option><option value="system">System default</option></select></label>
           <label class="setting-check"><input id="setting-examples" type="checkbox" checked> Include examples when useful</label>
           <label class="setting-check"><input id="setting-accuracy" type="checkbox" checked> Prioritise accuracy and state uncertainty</label>
           <label class="setting-check"><input id="setting-formatting" type="checkbox" checked> Use headings and structured formatting for longer answers</label>
@@ -164,7 +171,7 @@
         </section>
         <section class="settings-section" data-settings-section="agent" hidden><h2>Agent & permissions</h2><p>Define how Kxko handles computer work and actions.</p>
           <label>Default mode<select id="setting-default-mode"><option value="chat">Chat</option><option value="agent">Agent</option><option value="code">Code</option><option value="research">Research</option></select></label>
-          <label>Tool confirmation<select id="setting-confirmations"><option value="ask-sensitive">Ask before sensitive actions</option><option value="ask-all">Ask before every external action</option><option value="preapproved">Use configured permissions</option></select></label>
+          <label>Confirmation preference<select id="setting-confirmations"><option value="configured">Follow existing Kxko permissions (default)</option><option value="ask-sensitive">Prefer confirmation for sensitive or irreversible actions</option><option value="ask-all">Prefer confirmation before external actions</option></select></label>
           <label class="setting-check"><input id="setting-verify-actions" type="checkbox" checked> Verify important actions before reporting success</label>
           <label class="setting-check"><input id="setting-progress" type="checkbox" checked> Show compact action updates in the conversation</label>
           <div class="settings-note">This page does not override the existing Kxko permission engine or operating-system security boundaries.</div>
@@ -175,8 +182,7 @@
           <label class="setting-check"><input id="setting-animations" type="checkbox" checked> Enable subtle animations</label>
         </section>
         <section class="settings-section" data-settings-section="privacy" hidden><h2>Privacy</h2><p>Local chat data and integration credentials remain on this PC unless a connected service is used.</p>
-          <label class="setting-check"><input id="setting-local-history" type="checkbox" checked> Keep local conversation history</label>
-          <div class="settings-note">Connected-service credentials are stored outside the repository and protected with Windows DPAPI. Browser cookies stay in the isolated Kxko browser profile. Disconnect a service to remove its saved token.</div>
+          <div class="settings-note">Conversations are stored in the local Kxko database. GitHub, Supabase and Google credentials are encrypted with Windows DPAPI. The embedded browser keeps its own isolated profile. Use Disconnect in Integrations to remove a saved service credential.</div>
         </section>
         <section class="settings-section" data-settings-section="advanced" hidden><h2>Advanced</h2><p>Runtime status and configuration.</p>
           <button class="secondary-button" id="settings-refresh">Refresh runtime status</button>
