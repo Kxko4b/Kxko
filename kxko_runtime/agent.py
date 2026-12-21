@@ -235,7 +235,7 @@ class ContinuousToolAgent:
     def _task_requests_new_blender_model(cls, task: str) -> bool:
         """Identify a request to create a new Blender asset, not edit a named file."""
         text = cls._latest_owner_instruction(task).casefold()
-        if re.match(r"^\\s*(?:how\\s+(?:do|can|should)\\s+i|what\\s+is|why\\s+(?:does|is))\\b", text):
+        if re.match(r"^\s*(?:how\s+(?:do|can|should)\s+i|what\s+is|why\s+(?:does|is))\b", text):
             return False
         if "blender" not in text:
             return False
