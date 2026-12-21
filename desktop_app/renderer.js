@@ -365,7 +365,7 @@ function toggleBrowserBookmark(){
   const items=readBrowserItems(BROWSER_BOOKMARK_KEY);
   const existing=items.findIndex(item=>item.url===active.url);
   if(existing>=0)items.splice(existing,1);
-  else items.unshift({url:active.url,title:String(active.title||active.url).slice(0,180)});
+  else items.unshift({url:safeHistoryUrl(active.url)||active.url,title:String(active.title||active.url).slice(0,180)});
   localStorage.setItem(BROWSER_BOOKMARK_KEY,JSON.stringify(items.slice(0,100)));
   renderBrowserBookmarks();
   setConnection(existing>=0?"Bookmark removed":"Bookmark saved","online");
