@@ -10,6 +10,7 @@ Safety rules enforced here, not by the model:
 """
 
 import ctypes
+from desktop_runtime import publish_runtime_event
 import json
 import os
 from ctypes import wintypes
@@ -287,12 +288,22 @@ def desktop_action(action, config, budget_state, approved_permission=False):
             _log("DRY RUN " + kind + " " + str(x) + "," + str(y))
             return "Dry run: " + kind + " at " + str(x) + "," + str(y) + " was logged, not performed."
         user32.SetCursorPos(x, y)
+        publish_runtime_event("pointer", {
+            "x": x, "y": y, "action": "move",
+            "summary": "Moving pointer",
+            "outcome": "started",
+        })
         if kind == "click":
             button = str(action.get("button", "left")).lower()
             down, up = ((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right"
                         else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
             _send([_mouse(down)])
             _send([_mouse(up)])
+            publish_runtime_event("pointer", {
+                "x": x, "y": y, "action": "click", "button": button,
+                "summary": "Clicked " + button,
+                "outcome": "succeeded",
+            })
             _log("CLICK " + button + " " + str(x) + "," + str(y) + " in " + repr(title[:80]))
             return "Clicked " + button + " at " + str(x) + "," + str(y) + "."
         _log("MOVE " + str(x) + "," + str(y))
