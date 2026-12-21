@@ -323,6 +323,97 @@ function updateBrowserLayout(){
 }
 
 let currentBrowserState={tabs:[],activeId:null};
+let browserLastHistoryUrl="";
+let browserDownloads=[];
+const BROWSER_BOOKMARK_KEY="kxko-browser-bookmarks-v1";
+const BROWSER_HISTORY_KEY="kxko-browser-history-v1";
+function readBrowserItems(key){try{const value=JSON.parse(localStorage.getItem(key)||"[]");return Array.isArray(value)?value:[]}catch{return []}}
+function safeHistoryUrl(value){
+  try{
+    const url=new URL(value);
+    for(const key of [...url.searchParams.keys()]){
+      if(/token|secret|password|authorization|access[_-]?key|client[_-]?secret|code/i.test(key))url.searchParams.set(key,"[redacted]");
+    }
+    return url.toString();
+  }catch{return ""}
+}
+function recordBrowserHistory(tab){
+  if(!tab?.url||tab.url===browserLastHistoryUrl)return;
+  browserLastHistoryUrl=tab.url;
+  const url=safeHistoryUrl(tab.url);if(!url)return;
+  const history=readBrowserItems(BROWSER_HISTORY_KEY).filter(item=>item.url!==url);
+  history.unshift({url,title:String(tab.title||tab.url).slice(0,180),time:Date.now()});
+  localStorage.setItem(BROWSER_HISTORY_KEY,JSON.stringify(history.slice(0,150)));
+}
+function renderBrowserBookmarks(){
+  const bar=document.getElementById("browser-bookmarks");if(!bar)return;
+  bar.replaceChildren();
+  const items=readBrowserItems(BROWSER_BOOKMARK_KEY);
+  if(!items.length){bar.append(make("span","browser-bookmarks-empty","Bookmarks you add will appear here."));return;}
+  for(const item of items){
+    const chip=make("div","browser-bookmark");
+    const open=make("button","browser-bookmark-open",item.title||item.url);
+    open.title=item.url;open.addEventListener("click",()=>window.kxkoDesktop.browserNavigate(item.url));
+    const remove=make("button","browser-bookmark-remove","×");remove.title="Remove bookmark";
+    remove.addEventListener("click",()=>{localStorage.setItem(BROWSER_BOOKMARK_KEY,JSON.stringify(readBrowserItems(BROWSER_BOOKMARK_KEY).filter(entry=>entry.url!==item.url)));renderBrowserBookmarks();});
+    chip.append(open,remove);bar.append(chip);
+  }
+}
+function toggleBrowserBookmark(){
+  const active=(currentBrowserState.tabs||[]).find(tab=>tab.id===currentBrowserState.activeId);
+  if(!active?.url)return;
+  const items=readBrowserItems(BROWSER_BOOKMARK_KEY);
+  const existing=items.findIndex(item=>item.url===active.url);
+  if(existing>=0)items.splice(existing,1);
+  else items.unshift({url:active.url,title:String(active.title||active.url).slice(0,180)});
+  localStorage.setItem(BROWSER_BOOKMARK_KEY,JSON.stringify(items.slice(0,100)));
+  renderBrowserBookmarks();
+  setConnection(existing>=0?"Bookmark removed":"Bookmark saved","online");
+}
+function renderBrowserPanel(kind){
+  const panel=document.getElementById("browser-panel");if(!panel)return;
+  panel.replaceChildren();
+  if(panel.dataset.kind===kind&&!panel.hidden){panel.hidden=true;panel.dataset.kind="";return;}
+  panel.dataset.kind=kind;panel.hidden=false;
+  const header=make("div","browser-panel-heading");
+  header.append(make("strong","",kind==="history"?"History":"Downloads"));
+  const close=make("button","browser-panel-close","×");close.addEventListener("click",()=>{panel.hidden=true;panel.dataset.kind="";});
+  header.append(close);panel.append(header);
+  if(kind==="history"){
+    const items=readBrowserItems(BROWSER_HISTORY_KEY);
+    if(!items.length)panel.append(make("p","browser-panel-empty","No browsing history yet."));
+    for(const item of items.slice(0,60)){
+      const row=make("button","browser-panel-row");
+      row.append(make("strong","",item.title||item.url),make("small","",new Date(item.time).toLocaleString()));
+      row.addEventListener("click",()=>{window.kxkoDesktop.browserNavigate(item.url);panel.hidden=true;});
+      panel.append(row);
+    }
+    if(items.length){
+      const clear=make("button","browser-panel-clear","Clear browsing history");
+      clear.addEventListener("click",()=>{localStorage.removeItem(BROWSER_HISTORY_KEY);renderBrowserPanel("history");});
+      panel.append(clear);
+    }
+  }else{
+    if(!browserDownloads.length)panel.append(make("p","browser-panel-empty","Downloads will appear here."));
+    for(const item of browserDownloads.slice(0,40)){
+      const row=make("div","browser-panel-row download-row");
+      const received=Number(item.receivedBytes||0),total=Number(item.totalBytes||0);
+      const detail=total>0?Math.round(received/total*100)+"% · "+Math.ceil(total/1024)+" KB":item.state||"Preparing";
+      row.append(make("strong","",item.filename||"Download"),make("small","",item.error||item.state+" · "+detail));
+      panel.append(row);
+    }
+  }
+}
+function receiveBrowserDownload(item){
+  if(!item?.id)return;
+  const index=browserDownloads.findIndex(existing=>existing.id===item.id);
+  if(index>=0)browserDownloads[index]={...browserDownloads[index],...item};
+  else browserDownloads.unshift(item);
+  browserDownloads=browserDownloads.slice(0,60);
+  const panel=document.getElementById("browser-panel");
+  if(panel?.dataset.kind==="downloads"&&!panel.hidden)renderBrowserPanel("downloads");
+}
+
 function renderBrowserState(state){
   if(!state)return;currentBrowserState=state;
   const tabs=document.getElementById("browser-tabs");if(!tabs)return;
@@ -336,6 +427,8 @@ function renderBrowserState(state){
     item.append(select,close);tabs.append(item);
   }
   const active=(state.tabs||[]).find(tab=>tab.id===state.activeId);
+  if(active)recordBrowserHistory(active);
+  renderBrowserBookmarks();
   const address=document.getElementById("browser-address");
   if(active&&document.activeElement!==address)address.value=active.url||"";
   document.getElementById("browser-back").disabled=!active?.canGoBack;
@@ -445,6 +538,7 @@ if (window.kxkoDesktop?.getAppInfo) {
 }
 
 window.kxkoDesktop.onBrowserState(renderBrowserState);
+window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
 window.kxkoDesktop.onBrowserOpenRequest(command=>{
   if(!command||typeof command.url!=="string")return;
   switchView("browser");
@@ -457,6 +551,10 @@ document.getElementById("browser-back").addEventListener("click",()=>window.kxko
 document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());
 document.getElementById("browser-reload").addEventListener("click",()=>window.kxkoDesktop.browserReload());
 document.getElementById("browser-new-tab").addEventListener("click",openBrowserTab);
+document.getElementById("browser-bookmark").addEventListener("click",toggleBrowserBookmark);
+document.getElementById("browser-history").addEventListener("click",()=>renderBrowserPanel("history"));
+document.getElementById("browser-downloads").addEventListener("click",()=>renderBrowserPanel("downloads"));
+renderBrowserBookmarks();
 window.addEventListener("resize",updateBrowserLayout);
 document.getElementById("refresh-integrations").addEventListener("click",refreshIntegrations);
 document.getElementById("github-connect").addEventListener("click",()=>connectIntegration("github"));
