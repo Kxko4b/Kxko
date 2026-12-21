@@ -150,6 +150,13 @@ function renderInlineMarkdown(parent, source) {
   }
   if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
 }
+function markdownTableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
+}
+function isMarkdownTableSeparator(line) {
+  const cells = markdownTableCells(line);
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
 function renderMarkdown(container, source) {
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const fence = String.fromCharCode(96).repeat(3);
@@ -197,6 +204,48 @@ function renderMarkdown(container, source) {
     if (/^ {0,3}(---+|___+|\*\*\*+)\s*$/.test(line)) {
       container.append(document.createElement("hr"));
       index++;
+      continue;
+    }
+    if (/^ {0,3}>\s?/.test(line)) {
+      const quote = document.createElement("blockquote");
+      while (index < lines.length && /^ {0,3}>\s?/.test(lines[index])) {
+        const paragraph = document.createElement("p");
+        renderInlineMarkdown(paragraph, lines[index].replace(/^ {0,3}>\s?/, ""));
+        quote.append(paragraph);
+        index++;
+      }
+      container.append(quote);
+      continue;
+    }
+    if (index + 1 < lines.length && line.includes("|") && isMarkdownTableSeparator(lines[index + 1])) {
+      const headers = markdownTableCells(line);
+      const wrapper = make("div", "markdown-table-wrap");
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      headers.forEach(value => {
+        const th = document.createElement("th");
+        renderInlineMarkdown(th, value);
+        headerRow.append(th);
+      });
+      thead.append(headerRow);
+      table.append(thead);
+      index += 2;
+      const tbody = document.createElement("tbody");
+      while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+        const cells = markdownTableCells(lines[index]);
+        const row = document.createElement("tr");
+        headers.forEach((_header, column) => {
+          const td = document.createElement("td");
+          renderInlineMarkdown(td, cells[column] || "");
+          row.append(td);
+        });
+        tbody.append(row);
+        index++;
+      }
+      table.append(tbody);
+      wrapper.append(table);
+      container.append(wrapper);
       continue;
     }
     const listMatch = line.match(/^ {0,3}([-*+]|\d+\.)\s+(.+)$/);
