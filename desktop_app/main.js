@@ -412,7 +412,11 @@ ipcMain.handle("kxko:integration-disconnect", async (_event, provider) => {
 ipcMain.handle("kxko:set-launch-at-login", (_event, enabled) => {
   if (typeof enabled !== "boolean") return {ok:false,error:"Expected a boolean startup setting."};
   if (process.platform !== "win32") return {ok:false,error:"Automatic startup is currently supported on Windows only."};
-  if (!app.isPackaged) return {ok:false,error:"Windows startup settings are available in the installed Kxko build."};
+  if (!app.isPackaged) {
+    return enabled
+      ? {ok:false,error:"Install the packaged Kxko app to enable Windows startup."}
+      : {ok:true,openAtLogin:false,unsupported:true};
+  }
   try {
     app.setLoginItemSettings({openAtLogin:enabled});
     return {ok:true,openAtLogin:app.getLoginItemSettings().openAtLogin};
