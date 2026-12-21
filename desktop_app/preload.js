@@ -5,6 +5,28 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
   getAgentStatus: () => ipcRenderer.invoke("kxko:agent-status"),
   getAgentActivity: () => ipcRenderer.invoke("kxko:agent-activity"),
   getRuntime: () => ipcRenderer.invoke("kxko:runtime"),
+  getIntegrations: () => ipcRenderer.invoke("kxko:integrations"),
+  connectIntegration: (provider, token) => ipcRenderer.invoke("kxko:integration-connect", provider, token),
+  disconnectIntegration: (provider) => ipcRenderer.invoke("kxko:integration-disconnect", provider),
+  mediaAction: (action) => ipcRenderer.invoke("kxko:media-action", action),
+  browserLayout: (payload) => ipcRenderer.invoke("kxko:browser-layout", payload),
+  browserNavigate: (url) => ipcRenderer.invoke("kxko:browser-navigate", url),
+  browserNewTab: (url) => ipcRenderer.invoke("kxko:browser-new-tab", url),
+  browserSelectTab: (id) => ipcRenderer.invoke("kxko:browser-select-tab", id),
+  browserCloseTab: (id) => ipcRenderer.invoke("kxko:browser-close-tab", id),
+  browserBack: () => ipcRenderer.invoke("kxko:browser-back"),
+  browserForward: () => ipcRenderer.invoke("kxko:browser-forward"),
+  browserReload: () => ipcRenderer.invoke("kxko:browser-reload"),
+  onBrowserState: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on("kxko:browser-state", listener);
+    return () => ipcRenderer.removeListener("kxko:browser-state", listener);
+  },
+  onPointerEvent: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on("kxko:pointer-event", listener);
+    return () => ipcRenderer.removeListener("kxko:pointer-event", listener);
+  },
   getProjects: () => ipcRenderer.invoke("kxko:projects"),
   pickImages: () => ipcRenderer.invoke("kxko:pick-images"),
   getConversations: () => ipcRenderer.invoke("kxko:conversations"),
