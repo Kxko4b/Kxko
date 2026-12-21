@@ -1290,6 +1290,8 @@ def owner_task_replaces_active_work(messages):
     if not messages:
         return False
     body = re.sub(r"\bu\b", "you", split_desktop_request_body(messages[-1][3])[0].strip().casefold())
+    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
+        return True
     # Explicitly stopping a sticky commitment is itself an owner task-control action.
     if owner_explicitly_stops_persistent_work(body):
         return True
@@ -1565,6 +1567,8 @@ def owner_message_requires_action(messages):
         return False
     body = split_desktop_request_body(messages[-1][3])[0].strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
+    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
+        return True
     if not body:
         return False
     # A clear cancellation is actionable when it targets a persisted commitment.
@@ -11894,7 +11898,7 @@ def autonomous_cycle(run_deadline=None):
             (
                 row[0],
                 row[1],
-                "message" if row[0] in work_ids and row[2] == "desktop_chat" else row[2],
+                row[2],
                 split_desktop_request_body(row[3])[0] if row[2] == "desktop_chat" else row[3],
             )
             for row in phone_messages
