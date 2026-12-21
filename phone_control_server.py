@@ -21,6 +21,7 @@ RUNTIME_EVENT_FILE = STATE_DIR / "agent_runtime.jsonl"
 RUNTIME_STATE_FILE = STATE_DIR / "agent_runtime.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
+BROWSER_COMMAND_FILE = STATE_DIR / "browser_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 12 * 1024 * 1024
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
@@ -257,6 +258,14 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
                 return self.reply(200, {"ok": True, "status": safe_status(), "runtime": runtime_state, "events": events, "configured_models": configured})
+            if path == "/api/chat/browser/command":
+                try:
+                    command = json.loads(BROWSER_COMMAND_FILE.read_text(encoding="utf-8"))
+                    if not isinstance(command, dict) or time.time() - float(command.get("created_epoch", 0)) > 180:
+                        command = None
+                except (OSError, ValueError, TypeError):
+                    command = None
+                return self.reply(200, {"ok": True, "command": command})
             if path == "/api/chat/integrations":
                 try:
                     import desktop_integrations
@@ -324,6 +333,32 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
         request_path = urlparse(self.path).path
+        if request_path == "/api/chat/browser/open":
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                    return self.reply(403, {"error": "Built-in browser commands must originate on this PC."})
+                payload = self.read_body()
+                raw_url = str(payload.get("url") or "").strip()
+                parsed = urlparse(raw_url)
+                if (len(raw_url) > 4000 or parsed.scheme not in {"http", "https"}
+                        or not parsed.hostname or parsed.username or parsed.password):
+                    return self.reply(400, {"error": "Provide a valid HTTP or HTTPS URL without embedded credentials."})
+                command = {
+                    "id": uuid.uuid4().hex,
+                    "url": parsed.geturl(),
+                    "created_epoch": time.time(),
+                }
+                BROWSER_COMMAND_FILE.parent.mkdir(parents=True, exist_ok=True)
+                temporary = BROWSER_COMMAND_FILE.with_suffix(".tmp")
+                temporary.write_text(json.dumps(command), encoding="utf-8")
+                os.replace(temporary, BROWSER_COMMAND_FILE)
+                return self.reply(202, {"ok": True, "queued": True, "command_id": command["id"]})
+            except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                return self.reply(400, {"error": str(error)[:200]})
+            except OSError:
+                logging.exception("Could not queue a built-in browser command.")
+                return self.reply(500, {"error": "Could not queue the built-in browser command."})
         if request_path.startswith("/api/chat/integrations/"):
             parts = request_path.strip("/").split("/")
             if len(parts) == 5 and parts[0:3] == ["api", "chat", "integrations"]:
