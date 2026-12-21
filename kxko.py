@@ -149,6 +149,7 @@ from kxko_domains.utils import (
 
 from kxko_domains.recovery import (
     _v2_owner_review_retry_due,
+    _v2_should_park_owner_review_hold,
     continuous_agent_enabled,
     _v2_provider_retry_remaining,
     _v2_nvidia_verified_recovery_waiting,
@@ -9820,20 +9821,8 @@ def autonomous_cycle(run_deadline=None):
     )
     if (
         continuous_agent_enabled()
-        and isinstance(runtime_task, dict)
-        and runtime_task.get("status") == "paused"
-        and isinstance(runtime_checkpoint, dict)
-        and runtime_checkpoint.get("owner_review_hold_reported")
-        and not owner_task_messages
-        # The one-shot clean retry is implemented inside
-        # run_kxko_v2_session(). Let that session execute once when the
-        # active owner goal has not used its retry yet; otherwise this
-        # scheduler-level guard makes the recovery branch unreachable.
-        and not _v2_owner_review_retry_due(runtime_task, active_goal)
-        and not (
-            active_goal
-            and not runtime_checkpoint.get("owner_goal_resume_attempted")
-            and not runtime_checkpoint.get("owner_review_hold_reported")
+        and _v2_should_park_owner_review_hold(
+            runtime_task, active_goal, owner_task_messages,
         )
     ):
         parked_session = runtime_checkpoint.get("agent_session")
