@@ -412,6 +412,13 @@ if (window.kxkoDesktop?.getAppInfo) {
 }
 
 window.kxkoDesktop.onBrowserState(renderBrowserState);
+window.kxkoDesktop.onBrowserOpenRequest(command=>{
+  if(!command||typeof command.url!=="string")return;
+  switchView("browser");
+  setValue("browser-address",command.url);
+  window.kxkoDesktop.browserNavigate(command.url);
+  setConnection("Kxko opened a page in the built-in browser","online");
+});
 document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
 document.getElementById("browser-back").addEventListener("click",()=>window.kxkoDesktop.browserBack());
 document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());
