@@ -67,6 +67,10 @@ jobs:
           PY
       - name: Test continuous agent runtime and typed tool schemas
         run: python -m unittest discover -s tests -p 'test_agent_runtime.py' -v
+      - name: Test agent no-progress guard and Blender build routing
+        run: python -m unittest discover -s tests -p 'test_no_progress_guard.py' -v
+      - name: Test agent tool result guidance
+        run: python -m unittest discover -s tests -p 'test_tool_result_guidance.py' -v
       - name: Test agent loop policy
         run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test persistent owner commitments
