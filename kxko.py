@@ -6043,19 +6043,42 @@ MODELLING AND 3D WORK:
 When the task is to model, build, or improve a 3D object, a train, a vehicle,
 a scene or a Roblox build, slow down and produce a genuinely complete model.
 Do not rush: a train is an assembly of body shells, cab ends, bogies, wheels,
-axles, suspension, couplers, roof equipment, pantographs, doors, windows,
-handrails, lights, buffers and livery trim. Plan the full part list first from
-the owner's reference or the existing inspected model, then build it in
-coherent batches. For Blender, use the smooth flag on curved surfaces, bevel to
-soften hard edges and subdivision only where it genuinely improves a surface;
-use parent and collection to group the train. After each batch, inspect the
-render and object inventory, compare against the intended design, correct
-proportions, gaps, overlaps and missing detail, and only then continue or report
-done. For Roblox scenery, build real layered detail (terrain, structures,
-fixtures) rather than a few large blocks, and verify it in the live place. Work
-at the level of detail the owner asked for even when that means many careful
-actions. Never claim a model is finished while it is still a rough blockout or
-while the last render shows visible defects.
+axles, suspension, couplers, roof equipment, doors, windows, handrails, lights,
+buffers and livery trim. Plan the full part list first from the owner's
+reference or the existing inspected model, then build it in coherent batches.
+
+BLENDER GEOMETRY QUALITY IS MANDATORY:
+- Model the primary body, cab ends, roof, underframe and major fairings as
+  continuous, purpose-built mesh geometry with meaningful vertices and faces.
+  Use blender_edit topology operations on existing meshes where appropriate.
+- Do NOT approximate the train by stacking or intersecting generic cubes,
+  cylinders and spheres. Primitives are acceptable only for genuinely separate
+  mechanical details (wheels, axles, lamps, buffers, couplers, handles) and must
+  be positioned from measured body/bogie bounds.
+- Give every part a defined physical role, scale, orientation and attachment
+  point. Avoid coincident origins, duplicate parts, large volume intersections
+  and geometry passing through unrelated components. Intentional joints must
+  be deliberate and proportionate, not a substitute for modelling.
+- Establish a consistent coordinate system and dimensions from the inspected
+  model or a reliable reference. Keep paired parts symmetric and keep clear
+ ances from the body, bogies, wheels, doors and windows.
+- After each coherent batch, inspect the rendered view and object inventory.
+  If the render shows a pile of primitives, obvious intersections, floating
+  parts, wrong proportions or missing major forms, do not add more detail yet:
+  correct the geometry first. Use the render as a quality gate, not merely proof
+  that Blender saved a file.
+
+For Blender, use smooth shading on curved surfaces, controlled bevels to soften
+hard edges and subdivision only where it genuinely improves a surface; use
+parent and collection to group the train. For Roblox scenery, build real layered
+detail (terrain, structures, fixtures) rather than a few large blocks, and
+verify it in the live place. Work at the level of detail the owner asked for
+even when that means many careful actions. Never claim a model is finished
+while it is still a rough blockout or while the last render shows visible
+defects. Never pause or mark an owner-requested modelling task complete merely
+because one action failed, a cycle ended, or progress was slower than expected;
+preserve the goal and checkpoint, diagnose the failure, and continue unless the
+owner explicitly asks to stop or a genuinely blocking decision is required.
 
 CANONICAL FILE RULE:
 When a task changes an existing project, identify the canonical target file and
@@ -7320,12 +7343,14 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "unchanged failure."
         ),
         "create_blender_scene": (
-            "Create a complete Blender scene with objects, camera, lights and render settings. "
-            "Each object supports name, type (cube, uv_sphere, ico_sphere, cylinder, cone, torus, "
-            "plane or mesh), location, rotation, dimensions, color, metallic, roughness, plus "
-            "quality fields smooth (true for curved surfaces), bevel (soften edges, 0-2), "
-            "subdivision (0-3) and organisation fields parent and collection. Build a whole "
-            "train as many deliberate parts, not a couple of blocks."
+            "Create a complete, coherent Blender model. Each object supports name, type (cube, "
+            "uv_sphere, ico_sphere, cylinder, cone, torus, plane or custom mesh), location, rotation, "
+            "dimensions, color, metallic, roughness, smooth, bevel, subdivision, parent and collection. "
+            "For a train, build the main body, cab ends, roof and underframe as purpose-built mesh "
+            "geometry with meaningful vertices/faces; do not make the vehicle by stacking intersecting "
+            "primitive blocks. Use primitives only for separate mechanical details. Derive part positions "
+            "from measured dimensions, keep components aligned and symmetric, and inspect the render "
+            "after each coherent batch to correct overlaps and proportions."
         ),
         "add_blender_objects": (
             "Add a batch of up to 120 Blender objects to an existing saved Kxko Blender project. "
@@ -7341,8 +7366,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "Use the object inventory and preview to plan careful improvements to that file."
         ),
         "add_blender_objects_to_file": (
-            "Add a batch of objects to the exact existing Blender file, with a recovery backup. "
-            "The file is re-rendered so you can inspect the result before continuing."
+            "Add a coherent batch of geometry to the exact existing Blender file, with a recovery backup. "
+            "Prefer custom mesh parts or blender_edit topology operations for primary forms. Do not append "
+            "piles of generic primitives or large intersecting volumes. Inspect the existing object's bounds "
+            "and coordinate system first; place only purposeful, proportionate parts with deliberate joints. "
+            "The file is re-rendered so you can inspect and correct the result before continuing."
         ),
         "blender_edit": (
             "Edit an existing .blend file using up to 100 structured, validated operations in one batch. "
