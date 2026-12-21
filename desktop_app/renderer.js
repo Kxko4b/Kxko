@@ -774,8 +774,9 @@ async function disconnectIntegration(provider){
   await refreshIntegrations();
 }
 async function amazonAction(action){
-  const response=await window.kxkoDesktop.mediaAction(action);
-  if(!response.ok)setIntegrationStatus("amazon-status",response.error||"Action failed",false);
+  const response=await window.kxkoDesktop.amazonMusicAction(action);
+  const result=response.data || {};
+  if(!response.ok || result.ok===false)setIntegrationStatus("amazon-status",result.message||response.error||"Action failed",false);
   await refreshIntegrations();
 }
 
@@ -820,9 +821,9 @@ document.getElementById("github-disconnect").addEventListener("click",()=>discon
 document.getElementById("supabase-disconnect").addEventListener("click",()=>disconnectIntegration("supabase"));
 document.getElementById("google-connect").addEventListener("click",connectGoogleWorkspace);
 document.getElementById("google-disconnect").addEventListener("click",()=>disconnectIntegration("google"));
-document.getElementById("amazon-prev").addEventListener("click",()=>amazonAction("media.previous"));
-document.getElementById("amazon-play").addEventListener("click",()=>amazonAction("media.play_pause"));
-document.getElementById("amazon-next").addEventListener("click",()=>amazonAction("media.next"));
+document.getElementById("amazon-prev").addEventListener("click",()=>amazonAction("previous"));
+document.getElementById("amazon-play").addEventListener("click",()=>amazonAction("play_pause"));
+document.getElementById("amazon-next").addEventListener("click",()=>amazonAction("next"));
 document.getElementById("amazon-repeat").addEventListener("click",()=>amazonAction("media.repeat_five"));
 
 document.getElementById("new-chat").addEventListener("click", createConversation);
