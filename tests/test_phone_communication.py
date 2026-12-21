@@ -115,6 +115,56 @@ class PhoneCommunicationTests(unittest.TestCase):
         self.assertIsNotNone(row[0])
         self.assertEqual(json.loads(row[1]), {})
 
+    def test_agent_owner_reply_persists_desktop_chat_without_phone_outbox(self):
+        conversation_id = "7940b45e-e95e-4f84-a234-1e0d2be0b662"
+        message_id = "c2c47d71-19d9-4335-87a7-29b121e6aca9"
+        timestamp = kxko.now()
+        with kxko.database_connection() as con:
+            con.execute(
+                "INSERT INTO desktop_conversations(id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (conversation_id, "BR648 Blender task", timestamp, timestamp),
+            )
+            con.execute(
+                "INSERT INTO desktop_messages(id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)",
+                (message_id, conversation_id, "Please model the BR648.", timestamp),
+            )
+            con.execute(
+                "INSERT INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, 'message', ?, ?)",
+                (message_id, conversation_id, "Please model the BR648.", timestamp),
+            )
+
+        result = kxko.deliver_owner_reply(
+            conversation_id, [message_id],
+            "I am looking up reference pictures and data for the BR648.",
+        )
+        self.assertTrue(result["success"])
+        self.assertTrue(result["delivered"])
+        self.assertEqual(result["channel"], "desktop")
+        self.assertEqual(self.phone.sent, [])
+        self.assertEqual(kxko.pending_phone_messages(), [])
+
+        with kxko.database_connection() as con:
+            rows = con.execute(
+                "SELECT role, body FROM desktop_messages WHERE conversation_id=? ORDER BY created_at, rowid",
+                (conversation_id,),
+            ).fetchall()
+            outbox_count = con.execute(
+                "SELECT COUNT(*) FROM phone_outbox WHERE command='message'",
+            ).fetchone()[0]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], "assistant")
+        self.assertEqual(rows[1][1], "I am looking up reference pictures and data for the BR648.")
+        self.assertEqual(outbox_count, 0)
+
+        # A retry for the same owner message must not duplicate the desktop reply.
+        kxko.deliver_owner_reply(conversation_id, [message_id], "A different retry body.")
+        with kxko.database_connection() as con:
+            count = con.execute(
+                "SELECT COUNT(*) FROM desktop_messages WHERE conversation_id=? AND role='assistant'",
+                (conversation_id,),
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_activity_lifecycle_updates_same_source_event(self):
         action = {"type": "create_blender_scene", "scene": {"name": "Test"}}
         source_event_id = "test-activity-lifecycle-001"
