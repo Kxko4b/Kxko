@@ -1683,6 +1683,52 @@ class ContinuousAgentTests(unittest.TestCase):
             for message in result.messages
         ))
 
+    def test_owner_task_replacement_during_provider_call_cancels_before_tool_execution(self):
+        requests = []
+        executed = []
+        stop_event = threading.Event()
+        incoming = {
+            "message_id": "replacement-during-provider-1",
+            "conversation_id": "chat-1",
+            "type": "desktop_task",
+            "text": "No, I mean build the BR648 in Blender.",
+        }
+        poll_count = {"value": 0}
+
+        def poll():
+            poll_count["value"] += 1
+            if poll_count["value"] >= 2:
+                stop_event.set()
+                return [incoming]
+            return []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            time.sleep(0.4)
+            return {"message": {"role": "assistant", "tool_calls": [
+                {"id": "stale-tool-call", "type": "function",
+                 "function": {"name": "step", "arguments": "{}"}},
+            ]}}
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[ToolSpec("step", "Step", {"type": "object"}, parallel_safe=False)],
+            execute_tool=lambda name, args: executed.append(name) or {"success": True},
+            should_stop=stop_event.is_set,
+            stop_reason=lambda: "owner_task_replaced",
+            poll_owner_messages=poll,
+            owner_poll_interval_seconds=0.25,
+        )
+        result = agent.run(system_prompt="rules", task="Continue the previous project.")
+
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(result.reason, "owner_task_replaced")
+        self.assertEqual(executed, [])
+        self.assertTrue(any(
+            "replacement-during-provider-1" in str(message.get("content"))
+            for message in result.messages
+        ))
+
     def test_owner_message_received_during_provider_call_defers_its_tool_calls(self):
         requests = []
         executed = []

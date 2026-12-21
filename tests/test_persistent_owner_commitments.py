@@ -68,6 +68,96 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
         )
 
 
+    def test_live_desktop_chat_correction_interrupts_and_replaces_sticky_goal(self):
+        import sqlite3
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with patch.object(kxko, "DB", database_path):
+                kxko.database()
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    cursor = con.execute(
+                        "INSERT INTO goals(created, updated, description, status) "
+                        "VALUES (?, ?, ?, 'active')",
+                        ("2026-12-20", "2026-12-20", "Keep building the Roblox railway until told to stop."),
+                    )
+                    old_goal_id = cursor.lastrowid
+                    con.execute(
+                        "INSERT INTO persistent_owner_tasks(goal_id, instruction, status, created) "
+                        "VALUES (?, ?, 'active', ?)",
+                        (old_goal_id, "Keep building the Roblox railway until told to stop.", "2026-12-20"),
+                    )
+
+                kxko.RUNTIME_WAKE_EVENT.clear()
+                activated = kxko.activate_live_owner_task_replacement([(
+                    "live-correction-1",
+                    "desktop-conversation-1",
+                    "desktop_chat",
+                    "Nono. you should model the BR648 in blender",
+                )])
+
+                goals = kxko.get_goals()
+                commitments = kxko.get_persistent_owner_commitments()
+                with closing(sqlite3.connect(database_path)) as con:
+                    old_status = con.execute(
+                        "SELECT status FROM goals WHERE id=?", (old_goal_id,)
+                    ).fetchone()[0]
+                    persistent_status = con.execute(
+                        "SELECT status FROM persistent_owner_tasks WHERE goal_id=?",
+                        (old_goal_id,),
+                    ).fetchone()[0]
+
+        self.assertTrue(activated)
+        self.assertTrue(kxko.RUNTIME_WAKE_EVENT.is_set())
+        self.assertEqual(old_status, "superseded")
+        self.assertEqual(persistent_status, "superseded")
+        self.assertEqual(commitments, [])
+        active_goals = [goal for goal in goals if goal[2] == "active"]
+        self.assertEqual(len(active_goals), 1)
+        self.assertEqual(active_goals[0][1], "Nono. you should model the BR648 in blender")
+
+    def test_live_unrelated_follow_up_does_not_interrupt_sticky_goal(self):
+        import sqlite3
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with patch.object(kxko, "DB", database_path):
+                kxko.database()
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    cursor = con.execute(
+                        "INSERT INTO goals(created, updated, description, status) "
+                        "VALUES (?, ?, ?, 'active')",
+                        ("2026-12-20", "2026-12-20", "Keep building the Roblox railway until told to stop."),
+                    )
+                    old_goal_id = cursor.lastrowid
+                    con.execute(
+                        "INSERT INTO persistent_owner_tasks(goal_id, instruction, status, created) "
+                        "VALUES (?, ?, 'active', ?)",
+                        (old_goal_id, "Keep building the Roblox railway until told to stop.", "2026-12-20"),
+                    )
+
+                kxko.RUNTIME_WAKE_EVENT.clear()
+                activated = kxko.activate_live_owner_task_replacement([(
+                    "live-follow-up-1",
+                    "desktop-conversation-1",
+                    "message",
+                    "Please inspect the Roblox project status.",
+                )])
+                goals = kxko.get_goals()
+                commitments = kxko.get_persistent_owner_commitments()
+
+        self.assertFalse(activated)
+        self.assertFalse(kxko.RUNTIME_WAKE_EVENT.is_set())
+        self.assertEqual([goal for goal in goals if goal[2] == "active"][0][0], old_goal_id)
+        self.assertEqual(len(commitments), 1)
+        self.assertEqual(commitments[0]["goal_id"], old_goal_id)
+
     def test_corrective_desktop_task_supersedes_sticky_goal_and_activates_new_goal(self):
         import sqlite3
         import tempfile
