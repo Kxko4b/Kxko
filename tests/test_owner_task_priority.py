@@ -89,7 +89,7 @@ class OwnerTaskPriorityTests(unittest.TestCase):
             "CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
         connection.execute(
-            "INSERT INTO goals(id, description, status, updated) VALUES(1, ?, 'active', 'old')",
+            "INSERT INTO goals(id, description, status, updated) VALUES(1, ?, 'paused', 'old')",
             ("Model the German BR648 train in Blender",),
         )
         connection.execute(
