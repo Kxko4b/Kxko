@@ -33,19 +33,19 @@ def fast_runtime_factory(*args, **kwargs):
     return BasePersistentRuntime(*args, **kwargs)
 
 
-def patch_main_host(test_case, *extra):
-    """Shared patches preventing host-loop tests from starting real PC services."""
-    return (
-        patch.object(kxko, "install_plugin", return_value={
+@contextlib.contextmanager
+def patch_main_host():
+    """Prevent host-loop unit tests from starting real PC services."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(kxko, "install_plugin", return_value={
             "success": True, "status": "ok", "message": "",
-        }),
-        patch.object(kxko.ROBLOX_BRIDGE, "start"),
-        patch.object(kxko, "watch_phone_stop_commands"),
-        patch.object(kxko, "watch_owner_inbox"),
-        patch.object(kxko, "watch_windows_input"),
-        patch.object(kxko, "watch_progress_screenshots"),
-        *extra,
-    )
+        }))
+        stack.enter_context(patch.object(kxko.ROBLOX_BRIDGE, "start"))
+        stack.enter_context(patch.object(kxko, "watch_phone_stop_commands"))
+        stack.enter_context(patch.object(kxko, "watch_owner_inbox"))
+        stack.enter_context(patch.object(kxko, "watch_windows_input"))
+        stack.enter_context(patch.object(kxko, "watch_progress_screenshots"))
+        yield
 
 
 
@@ -300,7 +300,7 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko, "remember"), \
              patch.object(kxko.time, "monotonic", side_effect=fake_clock), \
              patch.object(kxko, "PersistentRuntime", side_effect=runtime_factory), \
-             *patch_main_host(self), \
+             patch_main_host(), \
              contextlib.redirect_stdout(output):
             kxko.main()
 
@@ -319,7 +319,7 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
              patch.object(kxko, "PersistentRuntime", side_effect=fast_runtime_factory), \
-             *patch_main_host(self), \
+             patch_main_host(), \
              contextlib.redirect_stdout(io.StringIO()):
             kxko.main()
         self.assertEqual(cycle.call_count, 2)
@@ -347,7 +347,7 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
              patch.object(kxko.time, "monotonic", side_effect=clock), \
              patch.object(kxko, "PersistentRuntime", side_effect=runtime_factory), \
-             *patch_main_host(self), \
+             patch_main_host(), \
              contextlib.redirect_stdout(io.StringIO()):
             kxko.main()
         self.assertEqual(cycle.call_count, 1)
@@ -385,12 +385,8 @@ class FailureHandlingTests(unittest.TestCase):
                  patch.object(kxko, "install_plugin", return_value={
                      "success": True, "status": "ok", "message": "",
                  }), \
-                 patch.object(kxko.ROBLOX_BRIDGE, "start"), \
-                 patch.object(kxko, "watch_phone_stop_commands"), \
-                 patch.object(kxko, "watch_owner_inbox"), \
-                 patch.object(kxko, "watch_windows_input"), \
-                 patch.object(kxko, "watch_progress_screenshots"), \
                  patch.object(kxko, "PersistentRuntime", side_effect=fast_runtime_factory), \
+                 patch_main_host(), \
                  patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \
                  patch.object(kxko, "remember"), \
                  patch.object(kxko.time, "monotonic", side_effect=fake_monotonic), \
