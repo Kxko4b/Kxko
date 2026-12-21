@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
   connectGoogle: (clientId, clientSecret) => ipcRenderer.invoke("kxko:google-connect", clientId, clientSecret),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke("kxko:set-launch-at-login", enabled),
   mediaAction: (action) => ipcRenderer.invoke("kxko:media-action", action),
+  amazonMusicAction: (action) => ipcRenderer.invoke("kxko:amazon-music-action", action),
   browserLayout: (payload) => ipcRenderer.invoke("kxko:browser-layout", payload),
   browserNavigate: (url) => ipcRenderer.invoke("kxko:browser-navigate", url),
   browserNewTab: (url) => ipcRenderer.invoke("kxko:browser-new-tab", url),
