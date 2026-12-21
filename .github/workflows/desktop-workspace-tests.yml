@@ -32,7 +32,7 @@ jobs:
         with:
           node-version: "24"
       - name: Check Python syntax
-        run: python -m py_compile desktop_runtime.py desktop_integrations.py desktop_browser_bridge.py desktop_tools.py kxko_extra_capabilities.py phone_control_media.py phone_control_server.py kxko_runtime/desktop_messages.py kxko.py
+        run: python -m py_compile desktop_runtime.py desktop_integrations.py desktop_browser_bridge.py desktop_tools.py kxko_extra_capabilities.py phone_control_media.py phone_control_server.py kxko_runtime/desktop_messages.py kxko_runtime/router.py kxko.py
       - name: Check Electron JavaScript syntax
         run: |
           node --check desktop_app/main.js
