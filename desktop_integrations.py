@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -570,6 +571,76 @@ def github_repositories(max_results: int = 20) -> dict[str, Any]:
         for item in data if isinstance(item, dict)
     ]
     return {"success": True, "repositories": repos, "count": len(repos)}
+
+
+def validate_read_only_sql(query: str) -> str:
+    """Reject obvious multi-statement and write SQL before calling Supabase's read-only API."""
+    sql = str(query or "").strip()
+    if not sql or len(sql) > 8000 or "\x00" in sql:
+        raise ValueError("SQL must contain 1–8,000 characters.")
+    if "--" in sql or "/*" in sql or "*/" in sql:
+        raise ValueError("SQL comments are not accepted in this read-only query tool.")
+    if ";" in sql.rstrip(";"):
+        raise ValueError("Only one SQL statement is allowed.")
+    sql = sql.rstrip(";").strip()
+    first = sql.split(None, 1)[0].upper() if sql else ""
+    if first not in {"SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN"}:
+        raise ValueError("Only read-only SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN queries are allowed.")
+    if re.search(r"\b(pg_sleep|pg_read_file|pg_read_binary_file|lo_import|lo_export|dblink|set_config)\s*\(", sql, re.I):
+        raise ValueError("This SQL function is not available through Kxko's read-only query tool.")
+    return sql
+
+
+def _post_json(url: str, token: str, payload: dict[str, Any], *, host: str) -> Any:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "Kxko-Desktop/0.2",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            if urllib.parse.urlparse(response.geturl()).hostname != host:
+                raise RuntimeError("The integration endpoint redirected to an unexpected host.")
+            raw = response.read(1_500_000).decode("utf-8", errors="replace")
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return {"raw_result": raw[:1_000_000]}
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise RuntimeError("The Supabase token was rejected (HTTP 401).") from None
+        if error.code == 403:
+            raise RuntimeError("Supabase denied this request. Check that the token includes Database — Read only for this project (HTTP 403).") from None
+        if error.code == 429:
+            raise RuntimeError("Supabase rate limit reached. Try again later.") from None
+        detail = error.read(1200).decode("utf-8", errors="replace")
+        raise RuntimeError("Supabase returned HTTP " + str(error.code) + (": " + detail[:300] if detail else ".")) from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        raise RuntimeError("Supabase query error: " + type(error).__name__ + ": " + str(error)[:200]) from None
+
+
+def supabase_read_only_query(project_ref: str, query: str) -> dict[str, Any]:
+    token = _secret("supabase")
+    if not token:
+        return {"success": False, "error": "Connect Supabase in Kxko Settings → Integrations first."}
+    ref = str(project_ref or "").strip()
+    if not ref or len(ref) > 64 or not all(ch.isalnum() or ch in "-_" for ch in ref):
+        raise ValueError("Invalid Supabase project reference.")
+    sql = validate_read_only_sql(query)
+    result = _post_json(
+        "https://api.supabase.com/v1/projects/"
+        + urllib.parse.quote(ref, safe="")
+        + "/database/query/read-only",
+        token,
+        {"query": sql},
+        host="api.supabase.com",
+    )
+    return {"success": True, "project_ref": ref, "read_only": True, "result": result}
 
 
 def supabase_project_details(project_ref: str) -> dict[str, Any]:
