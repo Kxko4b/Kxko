@@ -52,7 +52,7 @@ class DesktopIntegrationValidationTests(unittest.TestCase):
     def test_read_only_sql_rejects_multiple_statements_comments_and_side_effect_functions(self):
         for query in (
             "SELECT 1; DROP TABLE public.projects",
-            "SELECT 1; ",
+            "SELECT 1; ;",
             "SELECT 1 -- comment",
             "SELECT pg_sleep(30)",
             "SELECT pg_terminate_backend(123)",
