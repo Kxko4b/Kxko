@@ -452,8 +452,8 @@ class Handler(BaseHTTPRequestHandler):
                         (message_id, conversation_id, visible_body, timestamp)
                     )
                     con.execute(
-                        "INSERT INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, 'message', ?, ?)",
-                        (message_id, conversation_id, agent_body, timestamp)
+                        "INSERT INTO phone_inbox(id, conversation_id, message_type, body, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (message_id, conversation_id, "desktop_chat" if mode == "chat" else "message", agent_body, timestamp)
                     )
                     con.execute(
                         "UPDATE desktop_conversations SET title=CASE WHEN title='New chat' THEN ? ELSE title END, updated_at=? WHERE id=?",

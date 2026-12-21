@@ -113,3 +113,16 @@
 .settings-grid select{background:#202020;color:#eee;border:1px solid #3a3a3a;border-radius:7px;padding:8px}
 .settings-grid .setting-check{display:flex;align-items:center;gap:9px}
 .setting-check input{accent-color:var(--accent)}
+
+
+/* Chat-first progress: no separate working-notes/steps panels. */
+.work-inspector{display:none!important}
+.inline-progress{
+  width:auto;max-width:76%;margin:2px 0 12px 0;padding:7px 0 7px 2px;
+  border:0;border-radius:0;background:transparent;animation:progress-in .2s ease-out;
+}
+.inline-progress-heading{gap:7px;font-size:11px;color:#aab98a}
+.progress-glow{font-size:13px}
+.inline-progress-items{gap:4px;margin:5px 0 0 20px}
+.inline-progress-item{font-size:10px;color:#888;line-height:1.45}
+.progress-tick{font-size:12px}
