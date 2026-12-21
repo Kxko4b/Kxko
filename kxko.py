@@ -11893,7 +11893,7 @@ def autonomous_cycle(run_deadline=None):
         if desktop_chat_only:
             answer_owner_messages(desktop_chat_only)
             sync_phone_outbox()
-        work_ids = {row[0] for row in desktop_work_messages}
+        answered_chat_ids = {row[0] for row in desktop_chat_only}
         phone_messages = [
             (
                 row[0],
@@ -11902,6 +11902,7 @@ def autonomous_cycle(run_deadline=None):
                 split_desktop_request_body(row[3])[0] if row[2] == "desktop_chat" else row[3],
             )
             for row in phone_messages
+            if row[0] not in answered_chat_ids
         ]
     # Handle API 6 diagnostics before task activation/planning. Cerebras is
     # disabled by default because it can incur charges after promotional credits.
