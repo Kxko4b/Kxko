@@ -47,7 +47,11 @@ class AIDecisionBudgetTests(unittest.TestCase):
         self.assertEqual(payload["options"]["num_predict"], 1024)
         self.assertEqual(payload["options"]["num_ctx"], 8192)
         self.assertFalse(payload["think"])
-        self.assertLessEqual(timeout, 60)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(
+            timeout,
+            self.config["ai_fallback"]["local_timeout_seconds"],
+        )
 
 
 if __name__ == "__main__":
