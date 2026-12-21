@@ -1166,7 +1166,7 @@ class ContinuousAgentTests(unittest.TestCase):
         )
         result = agent.run(
             system_prompt="s",
-            task="Fix kxko_runtime/agent.py so the task completes correctly.",
+            task="Fix kxko_runtime/agent/session.py so the task completes correctly.",
         )
         self.assertEqual(result.status, "paused")
         self.assertEqual(result.reason, "concrete_implementation_missing")

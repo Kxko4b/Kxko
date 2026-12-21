@@ -10,7 +10,7 @@ on:
       - "tests/test_blender_tools.py"
       - "roblox_studio_bridge.py"
       - "tests/test_roblox_scenery_batch_capacity.py"
-      - "kxko_runtime/agent.py"
+      - "kxko_runtime/agent/**"
       - "tests/test_agent_loop_policy.py"
       - "roblox_studio/RobloxStudioBridge.plugin.lua"
       - ".github/workflows/blender-edit-tests.yml"

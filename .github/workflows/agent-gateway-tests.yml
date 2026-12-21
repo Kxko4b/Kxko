@@ -5,12 +5,12 @@ on:
     branches:
       - main
     paths:
-      - "kxko_runtime/agent_gateway.py"
+      - "kxko_runtime/agent_gateway/**"
       - "tests/test_agent_gateway.py"
       - ".github/workflows/agent-gateway-tests.yml"
   pull_request:
     paths:
-      - "kxko_runtime/agent_gateway.py"
+      - "kxko_runtime/agent_gateway/**"
       - "tests/test_agent_gateway.py"
       - ".github/workflows/agent-gateway-tests.yml"
 

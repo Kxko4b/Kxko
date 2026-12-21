@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'architecture/**', 'feat/**', 'fix/**']
-    paths: ['kxko.py', 'kxko_recovery_supervisor.py', 'kxko_runtime/**', 'roblox_studio_bridge.py', 'roblox_studio/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'desktop_output.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
+    paths: ['kxko.py', 'kxko_recovery_supervisor.py', 'kxko_runtime/**', 'kxko_core/**', 'kxko_domains/**', 'roblox_studio_bridge.py', 'roblox_studio/**', 'tests/**', 'supabase/functions/kxko-agent-v2/**', 'supabase/functions/kxko-ai-assist/**', 'supabase/functions/kxko-phone-bridge/**', 'phone_bridge.py', 'kxko_desktop.py', 'desktop_output.py', 'sync_service.py', '.github/workflows/build-kxko-control.yml']
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check runtime
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py', 'kxko_repair_engine.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'phone_bridge.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py', 'kxko_repair_engine.py'] + [str(p) for folder in ('kxko_runtime', 'kxko_core', 'kxko_domains') for p in pathlib.Path(folder).rglob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - name: Install test dependencies
         run: python -m pip install playwright pillow
       - uses: denoland/setup-deno@v2
@@ -123,7 +123,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile-check application and supervisor
-        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py'] + [str(p) for p in pathlib.Path('kxko_runtime').glob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
+        run: python -c "import pathlib, py_compile; files = ['kxko.py', 'kxko_desktop.py', 'sync_service.py', 'kxko_recovery_supervisor.py'] + [str(p) for folder in ('kxko_runtime', 'kxko_core', 'kxko_domains') for p in pathlib.Path(folder).rglob('*.py')]; [py_compile.compile(p, doraise=True) for p in files]"
       - run: python -m pip install --upgrade pyinstaller
       - run: pyinstaller --noconfirm --clean --onefile --windowed --name KxkoControl kxko_desktop.py
       - uses: actions/upload-artifact@v4

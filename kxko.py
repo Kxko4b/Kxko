@@ -75,6 +75,100 @@ from kxko_runtime.work_budget import resume_or_create_work_budget
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
 
+# Pure domain logic extracted from this module (re-exported for compatibility).
+from kxko_domains.owner_messages import (
+    normalise_phone_message_payload,
+    owner_task_replaces_active_work,
+    owner_instruction_requests_persistent_work,
+    owner_explicitly_stops_persistent_work,
+    owner_task_runtime_identity,
+    queue_phone_notification,
+)
+
+from kxko_domains.actions import (
+    _action_payload_failed,
+    action_result_failed,
+    action_result_payload,
+    is_read_only_action,
+    action_failure_signature,
+    normalize_roblox_color_value,
+    coerce_roblox_color_arguments,
+    coerce_model_action,
+)
+
+from kxko_domains.roblox import (
+    rail_builder_plugin_visibility_issue,
+    roblox_explorer_instance_index,
+    roblox_verified_script_paths,
+    roblox_action_evaluation,
+    roblox_game_development_requested,
+    _scenery_part,
+    build_roblox_scenery_groups,
+    roblox_scenery_batch_action,
+    rail_builder_phone_reply_block_reason,
+    roblox_plugin_repair_explicitly_paused,
+    rail_builder_plugin_issue_from_message_history,
+    filter_rail_builder_agent_tools,
+    filter_rail_builder_feature_agent_tools,
+    refresh_rail_builder_feature_directive,
+    rail_builder_repair_evident_in_saved_session,
+    rail_builder_feature_development_goal,
+    roblox_plugin_repair_requested,
+    roblox_game_development_action,
+    is_forced_roblox_recovery_action,
+    deduplicate_rail_builder_plugin_xml,
+    recover_rail_builder_file_action,
+)
+
+from kxko_domains.context import (
+    compact_gateway_user_context,
+    _v2_redact_text,
+    _v2_redact_value,
+    _v2_sanitise_messages,
+    _v2_find_approval_tool_reference,
+    _v2_bounded_context,
+    _v2_build_task_payload,
+)
+
+from kxko_domains.workspace import (
+    normalize_workspace_path,
+    reject_retired_v2_path,
+    _atomic_write_text,
+    summarize_workspace,
+    compact_memory,
+    project_work_instruction,
+    clean_previous_work_goal,
+    is_kxko_rail_builder_plugin_edit_target,
+)
+
+from kxko_domains.utils import (
+    direct_calculation_reply,
+    browser_url_requires_owner_permission,
+)
+
+from kxko_domains.recovery import (
+    _v2_owner_review_retry_due,
+    continuous_agent_enabled,
+    _v2_provider_retry_remaining,
+    _v2_nvidia_verified_recovery_waiting,
+    _v2_nvidia_recovery_incident,
+    _v2_nvidia_restricted_alternative_handoff,
+    _v2_nvidia_safe_recovery_diagnosis,
+    _v2_nvidia_recovery_hold_details,
+    _v2_owner_status_reply,
+)
+
+from kxko_domains.desktop import (
+    discover_applications,
+    resolve_application,
+    active_window,
+    last_windows_input_tick,
+)
+
+from kxko_domains.blender import (
+    blender_wheel_objects_from_inspection,
+)
+
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
 DB = ROOT / "memory" / "kxko.db"
@@ -164,269 +258,36 @@ OWNER_REVIEW_RETRY_SECONDS = 900
 # same review-hold message on every one-second idle tick.
 _V2_PARKED_HOLD_NOTICES = set()
 
-DEFAULT_MEMORY_SETTINGS = {
-    "max_events": 10000,
-    "max_age_days": 3650,
-    "disabled_categories": [],
-    "redact_sensitive": True,
-}
-
-DEFAULT_BROWSER_SETTINGS = {
-    "max_response_bytes": 2000000,
-    "max_requests_per_action": 50,
-    "max_redirects": 8,
-    "max_content_chars": 10000,
-    "navigation_timeout_seconds": 30,
-}
-
-DEFAULT_EXECUTION_LIMITS = {
-    "max_runtime_seconds": 604800,
-    "max_cycles_per_run": 10000,
-    "max_cycle_seconds": 1800,
-    "max_model_calls_per_cycle": 20,
-    "max_action_attempts_per_cycle": 5,
-    "model_call_timeout_seconds": 600,
-    "max_consecutive_failures": 3,
-}
-
-DEFAULT_CONFIG = {
-    "provider": "ollama",
-    "model": "nemotron-3.5-bolt:e4b",
-    "coding_model": "mimo-v2.6",
-    "decision_model": "qwen3:1.7b",
-    "endpoint": "http://localhost:11434",
-    "temperature": 0.7,
-    "max_tokens": 1200,
-    "ai_fallback": {
-        "enabled": True,
-        "provider_order": ["ollama"],
-        "timeout_seconds": 45,
-        "local_timeout_seconds": 180,
-        "openai_model": "gpt-6.2-sol",
-        "anthropic_model": "claude-sonnet-4-6",
-        "openrouter_assist_model": "openrouter/free",
-        "openrouter_assist_url": "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
-        "complex_task_provider_order": ["openrouter_assist", "ollama"],
-    },
-    "cycle_interval": 30,
-    "execution_limits": dict(DEFAULT_EXECUTION_LIMITS),
-    "memory": dict(DEFAULT_MEMORY_SETTINGS),
-    "browser": dict(DEFAULT_BROWSER_SETTINGS),
-    "communication": {"enabled": True, "poll_messages": True},
-}
-
-
-class BudgetExceeded(TimeoutError):
-    """Raised when a configured Kxko execution budget is exhausted."""
+from kxko_core import budget as _core_budget
+from kxko_core import clock as _core_clock
+from kxko_core import redaction as _core_redaction
+from kxko_core import settings as _core_settings
+from kxko_core import storage as _core_storage
+from kxko_core.budget import BudgetExceeded
+from kxko_core.redaction import REDACTION_PATTERNS as _REDACTION_PATTERNS
+from kxko_core.settings import (
+    DEFAULT_BROWSER_SETTINGS,
+    DEFAULT_CONFIG,
+    DEFAULT_EXECUTION_LIMITS,
+    DEFAULT_MEMORY_SETTINGS,
+)
 
 
 def execution_limits(config=None):
-    config = CONFIG if config is None else config
-    configured = config.get("execution_limits", {})
-    if not isinstance(configured, dict):
-        raise ValueError("execution_limits must be a JSON object.")
-
-    limits = dict(DEFAULT_EXECUTION_LIMITS)
-    limits.update(configured)
-    for name, value in limits.items():
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(name + " must be a positive integer.")
-    ceilings = {
-        "max_runtime_seconds": 604800,
-        "max_cycles_per_run": 10000,
-        "max_cycle_seconds": 3600,
-        "max_model_calls_per_cycle": 100,
-        "max_action_attempts_per_cycle": 20,
-        "model_call_timeout_seconds": 1800,
-        "max_consecutive_failures": 20,
-    }
-    for name, ceiling in ceilings.items():
-        if limits[name] > ceiling:
-            raise ValueError(name + " exceeds the safe configuration ceiling.")
-    return limits
+    return _core_settings.execution_limits(CONFIG if config is None else config)
 
 
 def load_config(path=None):
     """Merge safe defaults with an existing config and validate its limits."""
-    path = ROOT / "config.json" if path is None else Path(path)
-    if path.exists():
-        stored = json.loads(path.read_text(encoding="utf-8-sig"))
-    else:
-        stored = {}
-    if not isinstance(stored, dict):
-        raise ValueError("Configuration root must be a JSON object.")
-
-    config = dict(DEFAULT_CONFIG)
-    config.update(stored)
-    # Migrate the previous local default to the requested Nemotron model.
-    # Keep any other explicitly configured model unchanged.
-    if stored.get("model") in ("qwen2.5:3b", "deepseek-r1"):
-        config["model"] = "nemotron-3.5-bolt:e4b"
-    config.setdefault("coding_model", "mimo-v2.6")
-    # Use a small Ollama model fine-tuned specifically for decisions and action selection.
-    config.setdefault("decision_model", "qwen3:1.7b")
-    if stored.get("decision_model") in ("openrouter/free", "autotrust-jev", "mesta/mantra:4b"):
-        config["decision_model"] = "qwen3:1.7b"
-    for section, defaults in (
-        ("execution_limits", DEFAULT_EXECUTION_LIMITS),
-        ("memory", DEFAULT_MEMORY_SETTINGS),
-        ("browser", DEFAULT_BROWSER_SETTINGS),
-    ):
-        saved_section = stored.get(section, {})
-        if not isinstance(saved_section, dict):
-            raise ValueError(section + " must be a JSON object.")
-        merged = dict(defaults)
-        merged.update(saved_section)
-        config[section] = merged
-
-    ai_fallback = stored.get("ai_fallback", {})
-    if not isinstance(ai_fallback, dict):
-        raise ValueError("ai_fallback must be a JSON object.")
-    fallback_defaults = DEFAULT_CONFIG["ai_fallback"]
-    config["ai_fallback"] = {**fallback_defaults, **ai_fallback}
-    # Local Ollama requests get a three-minute default. Migrate the previous
-    # built-in 60/120/240-second values so existing installations receive it too.
-    if ai_fallback.get("local_timeout_seconds") in (60, 120, 240):
-        config["ai_fallback"]["local_timeout_seconds"] = 180
-    # Migrate the previous built-in provider orders to the new secured OpenRouter
-    # proxy. Explicitly customised orders remain untouched.
-    if config["ai_fallback"].get("provider_order") == ["ollama", "openai", "anthropic"]:
-        config["ai_fallback"]["provider_order"] = ["ollama"]
-    if config["ai_fallback"].get("complex_task_provider_order") in (["openai", "anthropic", "ollama"], ["openrouter_assist", "ollama_coder", "ollama"]):
-        config["ai_fallback"]["complex_task_provider_order"] = ["openrouter_assist", "ollama"]
-    if type(config["ai_fallback"].get("enabled")) is not bool:
-        raise ValueError("ai_fallback.enabled must be a boolean.")
-    provider_order = config["ai_fallback"].get("provider_order")
-    if (
-        not isinstance(provider_order, list) or not provider_order
-        or len(provider_order) > 4
-        or any(provider not in ("ollama", "ollama_coder", "ollama_decision", "openai", "anthropic", "openrouter_assist", "openrouter_decision") for provider in provider_order)
-        or len(set(provider_order)) != len(provider_order)
-    ):
-        raise ValueError("ai_fallback.provider_order must contain unique supported providers.")
-    complex_order = config["ai_fallback"].get("complex_task_provider_order")
-    if (
-        not isinstance(complex_order, list) or not complex_order
-        or len(complex_order) > 4
-        or any(provider not in ("ollama", "ollama_coder", "openai", "anthropic", "openrouter_assist") for provider in complex_order)
-        or len(set(complex_order)) != len(complex_order)
-    ):
-        raise ValueError("ai_fallback.complex_task_provider_order must contain unique supported providers.")
-    timeout_seconds = config["ai_fallback"].get("timeout_seconds")
-    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 5 <= timeout_seconds <= 180:
-        raise ValueError("ai_fallback.timeout_seconds must be between 5 and 180.")
-    local_timeout_seconds = config["ai_fallback"].get("local_timeout_seconds")
-    if isinstance(local_timeout_seconds, bool) or not isinstance(local_timeout_seconds, int) or not 5 <= local_timeout_seconds <= 600:
-        raise ValueError("ai_fallback.local_timeout_seconds must be between 5 and 600.")
-    for model_key in ("openai_model", "anthropic_model", "openrouter_assist_model"):
-        model_name = config["ai_fallback"].get(model_key)
-        if not isinstance(model_name, str) or not model_name.strip() or len(model_name) > 200:
-            raise ValueError("ai_fallback." + model_key + " must be a non-empty model name.")
-    assist_url = config["ai_fallback"].get("openrouter_assist_url")
-    parsed_assist_url = urlparse(assist_url) if isinstance(assist_url, str) else None
-    if not parsed_assist_url or parsed_assist_url.scheme != "https" or not parsed_assist_url.netloc:
-        raise ValueError("ai_fallback.openrouter_assist_url must be a valid HTTPS URL.")
-
-    communication = stored.get("communication", {})
-    if not isinstance(communication, dict):
-        raise ValueError("communication must be a JSON object.")
-    config["communication"] = {**DEFAULT_CONFIG["communication"], **communication}
-    if any(type(config["communication"].get(key)) is not bool for key in DEFAULT_CONFIG["communication"]):
-        raise ValueError("communication options must be booleans.")
-
-    if config.get("provider") != "ollama":
-        raise ValueError("Kxko requires the local Ollama provider.")
-    model = config.get("model")
-    if not isinstance(model, str) or not model.strip() or len(model) > 200:
-        raise ValueError("model must be a non-empty model name of at most 200 characters.")
-    for key in ("coding_model", "decision_model"):
-        value = config.get(key)
-        if not isinstance(value, str) or not value.strip() or len(value) > 200:
-            raise ValueError(key + " must be a non-empty model name of at most 200 characters.")
-
-    endpoint = config.get("endpoint")
-    parsed_endpoint = urlparse(str(endpoint))
-    if (
-        parsed_endpoint.scheme != "http"
-        or parsed_endpoint.hostname not in ("localhost", "127.0.0.1", "::1")
-        or parsed_endpoint.username
-        or parsed_endpoint.password
-        or parsed_endpoint.path not in ("", "/")
-        or parsed_endpoint.query
-        or parsed_endpoint.fragment
-    ):
-        raise ValueError("Ollama endpoint must be a local HTTP endpoint.")
-    try:
-        endpoint_port = parsed_endpoint.port or 80
-    except ValueError as error:
-        raise ValueError("Ollama endpoint contains an invalid port.") from error
-    if not 1 <= endpoint_port <= 65535:
-        raise ValueError("Ollama endpoint port is invalid.")
-
-    temperature = config.get("temperature")
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or not 0 <= temperature <= 2:
-        raise ValueError("temperature must be between 0 and 2.")
-    max_tokens = config.get("max_tokens")
-    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 4096:
-        raise ValueError("max_tokens must be an integer between 1 and 4096.")
-    interval = config.get("cycle_interval")
-    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not math.isfinite(interval) or not 0 <= interval <= 3600:
-        raise ValueError("cycle_interval must be between 0 and 3600 seconds.")
-
-    execution_limits(config)
-    memory_settings(config)
-    browser_settings(config)
-    return config
+    return _core_settings.load_config(ROOT / "config.json" if path is None else Path(path))
 
 
 def memory_settings(config=None):
-    config = CONFIG if config is None else config
-    settings = dict(DEFAULT_MEMORY_SETTINGS)
-    configured = config.get("memory", {})
-    if not isinstance(configured, dict):
-        raise ValueError("memory must be a JSON object.")
-    settings.update(configured)
-
-    for field in ("max_events", "max_age_days"):
-        value = settings[field]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError("memory." + field + " must be a non-negative integer.")
-    if settings["max_events"] > 100000 or settings["max_age_days"] > 36500:
-        raise ValueError("Memory retention exceeds the safe configuration ceiling.")
-    disabled = settings["disabled_categories"]
-    if not isinstance(disabled, list) or any(
-        not isinstance(category, str)
-        or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", category)
-        for category in disabled
-    ):
-        raise ValueError("memory.disabled_categories must be a list of category names.")
-    if len(disabled) > 100 or len(set(disabled)) != len(disabled):
-        raise ValueError("memory.disabled_categories has too many or repeated entries.")
-    if settings["redact_sensitive"] is not True:
-        raise ValueError("Sensitive-data redaction is required and cannot be disabled.")
-    return settings
+    return _core_settings.memory_settings(CONFIG if config is None else config)
 
 
 def browser_settings(config=None):
-    config = CONFIG if config is None else config
-    settings = dict(DEFAULT_BROWSER_SETTINGS)
-    configured = config.get("browser", {})
-    if not isinstance(configured, dict):
-        raise ValueError("browser must be a JSON object.")
-    settings.update(configured)
-    for field in DEFAULT_BROWSER_SETTINGS:
-        value = settings[field]
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError("browser." + field + " must be a positive integer.")
-    if settings["max_response_bytes"] < 1024 or settings["max_response_bytes"] > 50000000:
-        raise ValueError("browser.max_response_bytes must be between 1024 and 50000000.")
-    if settings["max_requests_per_action"] > 500 or settings["max_redirects"] > 50:
-        raise ValueError("Browser request and redirect limits are too large.")
-    if settings["max_content_chars"] > 100000:
-        raise ValueError("browser.max_content_chars cannot exceed 100000.")
-    if settings["navigation_timeout_seconds"] > 300:
-        raise ValueError("browser.navigation_timeout_seconds cannot exceed 300.")
-    return settings
+    return _core_settings.browser_settings(CONFIG if config is None else config)
 
 
 CONFIG = load_config()
@@ -473,289 +334,49 @@ def load_current_work_app():
     return CURRENT_WORK_APP_NAME
 
 
-class ExecutionBudget:
+class ExecutionBudget(_core_budget.ExecutionBudget):
     """Shared run/cycle deadline and model/action budgets for one cycle."""
 
-    def __init__(self, limits, run_deadline=None, clock=time.monotonic):
-        self.limits = limits
-        self.clock = clock
-        self.cycle_deadline = clock() + limits["max_cycle_seconds"]
-        self.run_deadline = run_deadline
-        self.model_calls = 0
-        self.action_attempts = 0
-        self.selected_actions = 0
+    def __init__(self, limits, run_deadline=None, clock=time.monotonic, max_selected_actions=None):
+        super().__init__(
+            limits,
+            run_deadline=run_deadline,
+            clock=clock,
+            max_selected_actions=MAX_ACTIONS_PER_CYCLE if max_selected_actions is None else max_selected_actions,
+        )
 
-    def remaining_seconds(self):
-        deadlines = [self.cycle_deadline]
-        if self.run_deadline is not None:
-            deadlines.append(self.run_deadline)
-        return min(deadlines) - self.clock()
-
-    def check_time(self):
-        remaining = self.remaining_seconds()
-        if remaining <= 0:
-            raise BudgetExceeded("The cycle or run runtime limit was reached.")
-        return remaining
-
-    def begin_model_call(self):
-        remaining = self.check_time()
-        if self.model_calls >= self.limits["max_model_calls_per_cycle"]:
-            raise BudgetExceeded("The per-cycle model-call limit was reached.")
-        self.model_calls += 1
-        return min(self.limits["model_call_timeout_seconds"], remaining)
-
-    def begin_action_attempt(self):
-        self.check_time()
-        if self.action_attempts >= self.limits["max_action_attempts_per_cycle"]:
-            raise BudgetExceeded("The per-cycle action-attempt limit was reached.")
-        self.action_attempts += 1
-
-    def begin_selected_action(self):
-        self.check_time()
-        if self.selected_actions >= MAX_ACTIONS_PER_CYCLE:
-            raise BudgetExceeded("The per-cycle selected-action limit was reached.")
-        self.selected_actions += 1
 
 def now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return _core_clock.now()
 
 
 def current_time_context():
     """Give the planner an authoritative local clock and calendar context."""
-    current = datetime.now().astimezone()
-    hour = current.hour
-    if 5 <= hour < 12:
-        day_part = "morning"
-    elif 12 <= hour < 17:
-        day_part = "afternoon"
-    elif 17 <= hour < 22:
-        day_part = "evening"
-    else:
-        day_part = "night"
-    return {
-        "local_datetime": current.isoformat(timespec="seconds"),
-        "local_date": current.strftime("%A, %d %B %Y"),
-        "local_time_24h": current.strftime("%H:%M:%S"),
-        "timezone_name": current.tzname() or "system local time",
-        "utc_offset": current.strftime("%z"),
-        "unix_timestamp": int(current.timestamp()),
-        "day_part": day_part,
-    }
+    return _core_clock.current_time_context()
 
 # ---------------- DATABASE ----------------
 
 @contextmanager
 def database_connection():
     """Open one SQLite connection with transaction handling and guaranteed close."""
-    with closing(sqlite3.connect(DB)) as con:
-        with con:
-            yield con
+    with _core_storage.connection(DB) as con:
+        yield con
+
 
 def database():
     with database_connection() as con:
-        con.execute("BEGIN IMMEDIATE")
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY,
-                time TEXT,
-                category TEXT,
-                content TEXT,
-                protected INTEGER NOT NULL DEFAULT 0 CHECK(protected IN (0, 1))
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS goals (
-                id INTEGER PRIMARY KEY,
-                created TEXT,
-                updated TEXT,
-                description TEXT,
-                status TEXT
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS projects (
-                id INTEGER PRIMARY KEY,
-                created TEXT,
-                name TEXT,
-                description TEXT,
-                status TEXT
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS persistent_owner_tasks (
-                goal_id INTEGER PRIMARY KEY,
-                instruction TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active',
-                created TEXT NOT NULL,
-                stopped_at TEXT,
-                stop_reason TEXT,
-                FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
-            )
-        """)
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_persistent_owner_tasks_status "
-            "ON persistent_owner_tasks(status, created)"
-        )
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS project_tasks (
-                id INTEGER PRIMARY KEY,
-                project_id INTEGER NOT NULL,
-                title TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'pending',
-                result TEXT NOT NULL DEFAULT '',
-                sequence INTEGER NOT NULL DEFAULT 0,
-                created TEXT NOT NULL,
-                updated TEXT NOT NULL,
-                completed TEXT,
-                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS project_plans (
-                project_id INTEGER PRIMARY KEY,
-                completion_criteria TEXT NOT NULL DEFAULT '',
-                blender_project_id TEXT,
-                updated TEXT NOT NULL,
-                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY,
-                applied TEXT NOT NULL
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS agent_state (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-        """)
-
-        event_columns = {
-            row[1] for row in con.execute("PRAGMA table_info(events)").fetchall()
-        }
-        if "protected" not in event_columns:
-            con.execute(
-                "ALTER TABLE events ADD COLUMN protected INTEGER NOT NULL DEFAULT 0 CHECK(protected IN (0, 1))"
-            )
-        con.execute(
-            "UPDATE events SET protected=1 WHERE LOWER(category) IN ('identity', 'identity_memory')"
-        )
-        con.execute(
-            "INSERT OR IGNORE INTO schema_migrations(version, applied) VALUES (?, ?)",
-            (1, now())
-        )
-
-        goal_columns = {
-            row[1] for row in con.execute("PRAGMA table_info(goals)").fetchall()
-        }
-        if "updated" not in goal_columns:
-            con.execute("ALTER TABLE goals ADD COLUMN updated TEXT")
-        con.execute("UPDATE goals SET updated=created WHERE updated IS NULL OR updated=''")
-        con.execute(
-            "INSERT OR IGNORE INTO schema_migrations(version, applied) VALUES (?, ?)",
-            (2, now())
-        )
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS phone_outbox (
-                id TEXT PRIMARY KEY,
-                command TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                sent_at TEXT,
-                attempts INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS phone_inbox (
-                id TEXT PRIMARY KEY,
-                conversation_id TEXT NOT NULL,
-                message_type TEXT NOT NULL,
-                body TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                processed_at TEXT
-            )
-        """)
-        con.execute("CREATE INDEX IF NOT EXISTS phone_inbox_pending ON phone_inbox(processed_at, created_at)")
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS desktop_conversations (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL DEFAULT 'New chat',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS desktop_messages (
-                id TEXT PRIMARY KEY,
-                conversation_id TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
-                body TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(conversation_id) REFERENCES desktop_conversations(id) ON DELETE CASCADE
-            )
-        """)
-        con.execute("CREATE INDEX IF NOT EXISTS desktop_messages_order ON desktop_messages(conversation_id, created_at)")
-        con.execute(
-            "INSERT OR IGNORE INTO schema_migrations(version, applied) VALUES (?, ?)",
-            (3, now())
-        )
-        current_version = con.execute("PRAGMA user_version").fetchone()[0]
-        if current_version < 3:
-            con.execute("PRAGMA user_version=3")
-        _prune_events(con)
+        _core_storage.bootstrap_database(con, timestamp=now, prune=_prune_events)
 
 
 IDENTITY_MEMORY_CATEGORIES = {"identity", "identity_memory"}
 
-_REDACTION_PATTERNS = (
-    (re.compile(r"(?i)\b(?:bearer\s+)[A-Za-z0-9._~+/-]+=*"), "[REDACTED]"),
-    (re.compile(r"(?i)\b(?:sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)([\"']?(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)[\"']?\s*[:=]\s*[\"']?)[^\s,;\"'}]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)([?&](?:password|passwd|secret|token|session[_-]?id|key|api[_-]?key|code|auth)=)[^&#\s]+"), r"\1[REDACTED]"),
-    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
-    (re.compile(r"(?<![\w.])(?!\d{1,3}(?:\.\d{1,3}){3}(?!\d))\+?\d[\d(). -]{7,}\d(?![\w.])"), "[REDACTED_PHONE]"),
-    (re.compile(r"(?i)[A-Z]:\\Users\\[^\\\s]+"), r"[REDACTED_USER_PATH]"),
-)
-
 
 def redact_sensitive(content):
-    if isinstance(content, (dict, list, tuple)):
-        text = json.dumps(content, ensure_ascii=False, default=str)
-    elif isinstance(content, str):
-        text = content
-    else:
-        text = str(content)
-    for pattern, replacement in _REDACTION_PATTERNS:
-        text = pattern.sub(replacement, text)
-    return text[:MAX_MEMORY_CONTENT_CHARS]
+    return _core_redaction.redact_sensitive(content, MAX_MEMORY_CONTENT_CHARS)
 
 
 def _prune_events(con):
-    settings = memory_settings()
-    if settings["max_age_days"] == 0:
-        con.execute("DELETE FROM events WHERE protected=0")
-    else:
-        cutoff = (datetime.now().astimezone() - timedelta(days=settings["max_age_days"])).isoformat(timespec="seconds")
-        con.execute(
-            "DELETE FROM events WHERE protected=0 AND time IS NOT NULL AND julianday(time) < julianday(?)",
-            (cutoff,)
-        )
-
-    max_events = settings["max_events"]
-    if max_events == 0:
-        con.execute("DELETE FROM events WHERE protected=0")
-    else:
-        con.execute(
-            "DELETE FROM events WHERE protected=0 AND id NOT IN "
-            "(SELECT id FROM events WHERE protected=0 ORDER BY id DESC LIMIT ?)",
-            (max_events,)
-        )
+    _core_storage.prune_events(con, memory_settings(), datetime.now().astimezone())
 
 
 def remember(category, content, protected=False):
@@ -829,38 +450,6 @@ def delete_memory(event_id):
 
 def phone_enabled():
     return PHONE.enabled and CONFIG.get("communication", {}).get("enabled", True) is True
-
-
-def normalise_phone_message_payload(event_id, payload):
-    """Ensure every outbound message has stable UUID conversation and message IDs."""
-    if not isinstance(payload, dict):
-        return payload, False
-    normalised = dict(payload)
-    changed = False
-
-    try:
-        conversation_id = str(uuid.UUID(str(normalised.get("conversation_id", ""))))
-    except (ValueError, TypeError, AttributeError):
-        conversation_id = str(uuid.uuid5(
-            uuid.NAMESPACE_URL, "kxko-phone-conversation:" + str(event_id)
-        ))
-        changed = True
-    if normalised.get("conversation_id") != conversation_id:
-        normalised["conversation_id"] = conversation_id
-        changed = True
-
-    try:
-        message_id = str(uuid.UUID(str(normalised.get("id", ""))))
-    except (ValueError, TypeError, AttributeError):
-        message_id = str(uuid.uuid5(
-            uuid.NAMESPACE_URL, "kxko-phone-message:" + str(event_id)
-        ))
-        changed = True
-    if normalised.get("id") != message_id:
-        normalised["id"] = message_id
-        changed = True
-
-    return normalised, changed
 
 
 def queue_phone_command(command, payload, event_id=None, sensitive=False):
@@ -1371,70 +960,6 @@ def owner_message_attempts(message_id, increment=False):
     return count
 
 
-def owner_task_replaces_active_work(messages):
-    """Only an actual new instruction replaces the current goal; corrections add context."""
-    if not messages:
-        return False
-    body = re.sub(r"\bu\b", "you", split_desktop_request_body(messages[-1][3])[0].strip().casefold())
-    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
-        return True
-    if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
-        return True
-    # Explicitly stopping a sticky commitment is itself an owner task-control action.
-    if owner_explicitly_stops_persistent_work(body):
-        return True
-    new_task_patterns = (
-        # Explicit PRIORITY: prefixes may be followed directly by an imperative.
-        r"^\s*new\s+task\s*:",
-        r"^\s*priority\s*:\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
-        # Explicit diagnostic/task prefixes are common in phone instructions.
-        r"^\s*(?:priority\s+)?(?:diagnostic|task|instruction)\s*:",
-        r"^\s*(?:first|before\s+anything\s+else|priority)\s*[, :]\s*(?:please\s+)?(?:verify|inspect|check|confirm|read|list|report|find|review|diagnose|test|fix|make|build|create|investigate)\b",
-        r"^\s*(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|install|configure|test|run|launch|open|continue|resume|finish|complete|set\s+up|look\s+into|work\s+on|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\b",
-        r"(?:^|[.!?]\s+)(?:please\s+)?(?:do|make|build|create|start|begin|fix|resolve|research|investigate|implement|develop|design|write|update|change|add|remove|test|run|continue|finish|complete|verify|inspect|check|confirm|read|list|report|find|review|diagnose|summarize|explain|compare)\s+(?:the|your|this|my|all|everything)\b",
-        r"\b(?:i want you to|i need you to|your task is to|i want kxko to|kxko's task is to)\b",
-        r"\b(?:you|kxko|the agent)\s+(?:should|must|need to|needs to)\s+(?:only\s+)?(?:make|create|edit|improve|modify|see|read|get|understand|follow|work|focus|concentrate|use)\b",
-        r"\b(?:you|kxko|the agent)\s+(?:should|must|need to|needs to)\s+be\s+able\s+to\s+(?:see|read|get|understand|recognise|recognize|infer|extract|follow|focus|concentrate|identify|complete|execute)\b",
-        r"\b(?:new task|instead,?\s+(?:do|make|build|create|work)|forget that,?\s+(?:do|make|build|create))\b",
-        r"\b(?:pause|stop)\s+(?:what|whatever)\s+(?:you(?:'re| are))\s+doing\b",
-        r"\b(?:correction|update|change\s+of\s+priority)\b.{0,200}\b(?:the\s+)?active\s+task\s+is\b",
-        r"\b(?:the|my|this)\s+.{1,80}\s+(?:isn't|isnt|is\s+not|wasn't|wasnt|was\s+not|won't|wont|doesn't|doesnt|does\s+not|no\s+longer)\s+(?:working|work|loading|load|opening|open|showing|show|appearing|appear|connecting|connect|starting|start|running|run|available|visible)\b",
-        r"\b(?:stop|pause|suspend|cancel)\b.{0,160}\b(?:instead|resume|continue|switch\s+to|focus\s+on)\b",
-        # An explicit pause-and-prioritise instruction replaces the current task.
-        r"\b(?:set|put)\s+(?:that|this|the|current|existing)\s+(?:project|task|work)\s+(?:on\s+pause|on\s+hold|aside)\b.{0,240}\b(?:first|before|then|instead|priorit)\w*\b",
-        r"\b(?:complete|finish|fix|resolve|repair|prioritise|prioritize)\s+(?:the|your|this)\s+.{1,80}?\s+(?:project|task|work)\b.{0,100}\b(?:first|before|instead|next)\b",
-
-    )
-    return any(re.search(pattern, body) for pattern in new_task_patterns)
-
-def owner_instruction_requests_persistent_work(message):
-    """Recognise an owner commitment that must survive cycles and restarts."""
-    text = re.sub(r"\bu\b", "you", str(message or "").casefold())
-    patterns = (
-        r"\buntil\s+i\s+(?:tell|say|ask)\s+(?:you\s+)?(?:to\s+)?(?:stop|pause|cancel|change|switch|otherwise)\b",
-        r"\buntil\s+i\s+tell\s+you\s+otherwise\b",
-        r"\buntil\s+i\s+tell\s+you\s+not\s+to\s+anymore\b",
-        r"\bkeep\s+(?:working|building|developing|improving|maintaining)\b.{0,180}\b(?:until|unless)\b",
-        r"\b(?:do\s+not|don't|never)\s+stop\s+working\b",
-        r"\bcontinue\s+(?:working|developing|building)\b.{0,160}\buntil\b",
-        r"\b(?:make|treat)\s+this\s+(?:a|the)\s+persistent\s+(?:task|goal|commitment)\b",
-    )
-    return any(re.search(pattern, text) for pattern in patterns)
-
-
-def owner_explicitly_stops_persistent_work(message):
-    """Only clear a sticky commitment when the owner clearly asks to stop it."""
-    text = re.sub(r"\bu\b", "you", str(message or "").casefold())
-    patterns = (
-        r"\b(?:stop|pause|cancel|abandon|drop)\s+(?:(?:working|doing|continuing)(?:\s+on)?\s+)?(?:this|that|the current|the (?:current )?(?:task|project)|your|it|the\s+.{1,80}\s+(?:task|project))\b",
-        r"\b(?:you can|please|i want you to)\s+(?:stop|pause|cancel)\b",
-        r"\bi\s+(?:do not|don't)\s+want you to\s+(?:keep\s+)?working on\s+(?:this|that|it|the current)\b",
-        r"\bno longer\s+(?:work on|continue)\b",
-        r"\bdo not\s+(?:continue|keep working on)\s+(?:this|that|it|the current)\b",
-    )
-    return any(re.search(pattern, text) for pattern in patterns)
-
-
 def get_persistent_owner_commitments():
     """Return active owner commitments whose goals still exist and are active."""
     try:
@@ -1474,32 +999,6 @@ def stop_persistent_owner_commitments(message, reason=None):
                 (timestamp, goal_id),
             )
     return len(rows)
-
-
-def owner_task_runtime_identity(owner_task_messages=None, active_goal=None, project_task_focus=None):
-    """Use the active goal created from the owner brief as stable cross-cycle identity.
-
-    Owner messages determine task content and can replace stale goals during task
-    activation. Once persisted, the new goal ID must remain the runtime identity
-    after the inbox message is acknowledged, so checkpoints and single-file
-    staging survive later autonomous cycles.
-    """
-    if isinstance(active_goal, (list, tuple)) and active_goal:
-        return "owner-goal:" + str(active_goal[0])
-    if owner_task_messages:
-        latest = owner_task_messages[-1]
-        if isinstance(latest, (list, tuple)) and latest:
-            return "owner-message:" + str(latest[0])
-    if isinstance(project_task_focus, dict) and isinstance(project_task_focus.get("task"), dict):
-        task_id = project_task_focus["task"].get("id")
-        if task_id is not None:
-            return (
-                "project-task:"
-                + str(project_task_focus.get("project_id"))
-                + ":"
-                + str(task_id)
-            )
-    return None
 
 
 def recover_unactivated_replacement_task():
@@ -1606,49 +1105,6 @@ def activate_replacement_owner_task(messages):
     )
     return True
 
-def rail_builder_plugin_visibility_issue(messages):
-    """Recognise owner reports that the Rail Builder Studio plugin has disappeared."""
-    if not messages:
-        return False
-    latest = messages[-1]
-    if not isinstance(latest, (list, tuple)) or len(latest) < 4:
-        return False
-    body = re.sub(r"\s+", " ", str(latest[3] or "").strip().casefold())
-    if not body:
-        return False
-    identifies_plugin = any(term in body for term in (
-        "rail builder", "rail-builder", "railbuilder",
-    ))
-    if not identifies_plugin:
-        return False
-
-    visibility_phrases = (
-        "not showing", "isn't showing", "isnt showing", "wasn't showing", "wasnt showing",
-        "not appearing", "isn't appearing", "isnt appearing", "no longer appears",
-        "no longer shows", "not visible", "isn't visible", "isnt visible",
-        "disappeared", "vanished", "missing", "is gone", "was gone",
-        "not loading", "isn't loading", "isnt loading", "won't load", "wont load",
-        "not listed", "can't see", "cannot see", "can't find", "cannot find",
-        "toolbar is gone", "toolbar disappeared", "button disappeared",
-    )
-    if any(phrase in body for phrase in visibility_phrases):
-        return True
-
-    # Accept a short status report such as "the Rail Builder plugin isn't there
-    # anymore", including common typing errors in "showing".
-    negative_state = re.search(
-        r"\b(?:isn't|isnt|wasn't|wasnt|doesn't|doesnt|won't|wont|not|no longer)\b",
-        body,
-    )
-    missing_state = re.search(
-        r"\b(?:show\w*|shwo\w*|appear\w*|visible|load\w*|listed|there|available)\b",
-        body,
-    )
-    return bool(negative_state and missing_state and any(
-        term in body for term in ("plugin", "toolbar", "button")
-    ))
-
-
 def owner_message_requires_action(messages):
     """Detect work requests, including conversational phrasing and shorthand."""
     if not messages:
@@ -1730,41 +1186,6 @@ def should_consolidate_website_projects(owner_task_messages, goals):
         owner_task_messages and owner_message_requires_action(owner_task_messages)
     )
     return not (active_goal or incoming_owner_task)
-
-
-def direct_calculation_reply(message):
-    """Answer simple one-operation arithmetic questions without depending on an AI provider."""
-    if not isinstance(message, str):
-        return None
-    # Only answer a message that consists entirely of one simple arithmetic
-    # expression. An unanchored search used to match fragments inside algebra,
-    # worksheets and ordinary sentences (for example, the "2 - 5" in x^2 - 5x),
-    # then return that fragment's result instead of answering the actual question.
-    match = re.fullmatch(
-        r"\s*(?:(?:what\s+is|calculate|compute)\s+)?"
-        r"(-?\d+(?:\.\d+)?)\s*([+\-×x*/÷])\s*"
-        r"(-?\d+(?:\.\d+)?)\s*(?:=\s*\?)?\s*\??\s*",
-        message.strip(),
-        flags=re.IGNORECASE,
-    )
-    if not match:
-        return None
-    left, operator, right = match.groups()
-    a, b = float(left), float(right)
-    if operator == "+":
-        result = a + b
-    elif operator == "-":
-        result = a - b
-    elif operator in ("×", "x", "*"):
-        result = a * b
-    else:
-        if b == 0:
-            return "That calculation is undefined because division by zero is not allowed."
-        result = a / b
-    if not math.isfinite(result):
-        return None
-    rendered = str(int(result)) if result.is_integer() else f"{result:.10g}"
-    return rendered
 
 
 def answer_owner_messages(messages):
@@ -1909,11 +1330,6 @@ def answer_owner_messages(messages):
             continue
 
         mark_phone_messages_processed([message_id])
-
-
-def queue_phone_notification(kind, title, body, dedupe_key):
-    """Notifications are disabled; do not enqueue remote work or retry rows."""
-    return None
 
 
 def record_phone_activity(action, result, outcome, source_event_id=None):
@@ -2429,403 +1845,6 @@ def get_recent_failed_actions(limit=30):
     return signatures
 
 
-def _action_payload_failed(payload):
-    if not isinstance(payload, dict):
-        return False
-    if payload.get("success") is False:
-        return True
-    if payload.get("scenery_batch_blocked") is True:
-        return True
-    # Roblox output/playtest calls can succeed as bridge transports while
-    # reporting Lua/plugin errors inside the returned result envelope.
-    try:
-        if int(payload.get("errors", 0) or 0) > 0:
-            return True
-    except (TypeError, ValueError):
-        pass
-    nested = payload.get("result")
-    if isinstance(nested, dict) and _action_payload_failed(nested):
-        return True
-    return False
-
-
-def action_result_failed(result):
-    if isinstance(result, dict):
-        return _action_payload_failed(result)
-    if not isinstance(result, str):
-        return False
-
-    normalized = result.lstrip()
-    # Some tools serialize result envelopes as JSON text. Treat embedded
-    # Studio/plugin errors as failures even when the bridge itself returned 200.
-    if normalized.startswith("{"):
-        try:
-            payload = json.loads(normalized)
-        except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, dict) and _action_payload_failed(payload):
-            return True
-
-    failure_prefixes = (
-        "Action failed:",
-        "Action rejected:",
-        "Rejected:",
-        "File does not exist.",
-        "Directory does not exist.",
-        "File exceeds reading limit.",
-        "Active goal not found.",
-        "Project not found.",
-        "Application not found in the Start Menu.",
-        "Unsupported application action.",
-        "Launch failed",
-        "Refused:",
-        "Dry run:",
-        "Project task not found.",
-        "Project plan not found.",
-        "Completion blocked:",
-        "Goal completion blocked:",
-        "Project task completion blocked:",
-    )
-    return normalized.startswith(failure_prefixes)
-
-
-def action_result_payload(result):
-    """Return a structured action result, including JSON envelopes serialized by tool adapters."""
-    if isinstance(result, dict):
-        return result
-    if isinstance(result, str):
-        normalized = result.strip()
-        if normalized.startswith("{"):
-            try:
-                payload = json.loads(normalized)
-            except (TypeError, ValueError):
-                return None
-            return payload if isinstance(payload, dict) else None
-    return None
-
-
-def roblox_explorer_instance_index(explorer_snapshot):
-    """Return exact game-relative Instance paths and classes from a successful Explorer result."""
-    if not isinstance(explorer_snapshot, dict):
-        return {}
-    cached_scripts = explorer_snapshot.get("script_index")
-    if isinstance(cached_scripts, dict):
-        return {
-            str(path): str(class_name)
-            for path, class_name in cached_scripts.items()
-            if isinstance(path, str) and isinstance(class_name, str)
-        }
-    payload = action_result_payload(explorer_snapshot.get("result"))
-    if not isinstance(payload, dict) or payload.get("success") is not True:
-        return {}
-    index = {}
-
-    def walk(node, depth=0):
-        if depth > 12:
-            return
-        if isinstance(node, dict):
-            path = node.get("path")
-            if isinstance(path, str) and path.strip():
-                raw_path = path.strip()
-                normalized_path = (
-                    "game" if raw_path == "game"
-                    else raw_path if raw_path.startswith("game.")
-                    else "game." + raw_path
-                )
-                index[normalized_path] = str(node.get("class_name") or "")
-            children = node.get("children", [])
-            if isinstance(children, list):
-                for child in children:
-                    walk(child, depth + 1)
-        elif isinstance(node, list):
-            for child in node:
-                walk(child, depth + 1)
-
-    walk(payload.get("tree"))
-    return index
-
-
-def roblox_verified_script_paths(explorer_snapshot):
-    """List existing scripts from a successful Explorer snapshot, prioritising railway systems."""
-    index = roblox_explorer_instance_index(explorer_snapshot)
-    keywords = ("rail", "track", "train", "switch", "signal", "lever", "point", "bogie", "vehicle")
-    paths = [
-        path for path, class_name in index.items()
-        if class_name in {"Script", "LocalScript", "ModuleScript"}
-    ]
-    return sorted(
-        paths,
-        key=lambda path: (
-            -sum(1 for word in keywords if word in path.casefold()),
-            path.casefold(),
-        ),
-    )
-
-
-def is_read_only_action(action):
-    """Return whether an action is read-only without interpreting its arguments payload."""
-    if not isinstance(action, dict):
-        return False
-
-    kind = action.get("type")
-    if kind in {"list_files", "read_file", "search_files"}:
-        return True
-    if kind != "roblox_studio":
-        return False
-
-    # Roblox operation is a top-level action field. The arguments value is
-    # commonly a JSON string containing operation-specific parameters.
-    operation = action.get("operation")
-    return isinstance(operation, str) and operation.casefold() in {
-        "status", "explorer", "read_script",
-    }
-
-
-def roblox_action_evaluation(action, result):
-    """Evaluate the actual Roblox bridge envelope instead of its JSON-string wrapper."""
-    payload = action_result_payload(result)
-    if payload is None or payload.get("success") is not True:
-        detail = (
-            payload.get("error", "The bridge returned no successful result.")
-            if isinstance(payload, dict) else str(result)
-        )
-        detail_text = str(detail)
-        if "Script not found at the requested Explorer path" in detail_text:
-            next_direction = (
-                "The requested script path does not exist. Stop all script creation/editing attempts for now. "
-                "The very next Roblox Studio action MUST be explorer with root_path=game and max_depth=5. "
-                "Use only exact paths and class names in the returned tree. Do not invent BR648_DrivingServer "
-                "or any other script name, do not target the bridge/plugin, and do not add arbitrary movement "
-                "mechanics. After inspecting the real game structure, identify a feature grounded in existing "
-                "game objects and scripts."
-            )
-        elif "write_script requires arguments.source" in detail_text or "Script source must be a string" in detail_text:
-            next_direction = (
-                "The write_script request was malformed because complete script text was not supplied as a "
-                "string in arguments.source. No code change occurred. Do not retry write_script and do not "
-                "create a new script. First run explorer on game, then read an exact existing script path "
-                "returned by that tree. Only propose write_script after you have the full existing source "
-                "and a specific game-related reason to change it; include the entire updated source as a "
-                "plain string in arguments.source (under 50 KB)."
-            )
-        else:
-            next_direction = (
-                "Diagnose this exact operation error. Do not repeat the failed operation unchanged. "
-                "If the issue concerns a script path or source, stop editing and inspect the live game "
-                "Explorer before selecting another action."
-            )
-        return {
-            "assessment": "The Roblox Studio operation did not succeed: " + detail_text[:220],
-            "usefulness": "low",
-            "next_direction": next_direction,
-        }
-
-    operation = str(action.get("operation", "Studio operation"))
-    if operation == "status":
-        return {
-            "assessment": "Roblox Studio status succeeded and the existing live place is reachable.",
-            "usefulness": "medium",
-            "next_direction": (
-                "Inspect the existing place's Explorer hierarchy, then continue with a concrete "
-                "game-development operation instead of repeating setup checks."
-            ),
-        }
-    if operation == "explorer":
-        return {
-            "assessment": (
-                "Successfully inspected the live Roblox Studio Explorer hierarchy. "
-                "This was a read-only inspection; no game objects were changed."
-            ),
-            "usefulness": "medium",
-            "next_direction": (
-                "Use the inspected hierarchy to make the next concrete improvement in the existing game. "
-                "Choose a suitable create_instance operation or inspect a relevant existing script; "
-                "do not repeat successful status/Explorer checks or recommend plugin installation."
-            ),
-        }
-    if operation == "create_instance":
-        return {
-            "assessment": (
-                "Roblox Studio successfully created the requested instance in the existing live place."
-            ),
-            "usefulness": "high",
-            "next_direction": (
-                "Verify the new instance at its returned Explorer path, then use Output or a playtest "
-                "to check the change before adding more."
-            ),
-        }
-    if operation == "output":
-        entries = payload.get("entries", [])
-        plugin_http_warnings = [
-            str(item.get("message", ""))
-            for item in entries
-            if isinstance(item, dict)
-            and "HttpService permission denied" in str(item.get("message", ""))
-        ]
-        error_count = int(payload.get("errors", 0) or 0)
-        warning_count = int(payload.get("warnings", 0) or 0)
-        if plugin_http_warnings and error_count:
-            return {
-                "assessment": (
-                    "Studio Output retrieval succeeded, but diagnostics contain "
-                    + str(error_count) + " error(s), "
-                    + str(warning_count) + " warning(s), including "
-                    + str(len(plugin_http_warnings))
-                    + " third-party plugin HttpService warning(s). The actual error is not identified "
-                    "by the supplied excerpt and must not be assumed to be caused by that plugin."
-                ),
-                "usefulness": "low",
-                "next_direction": (
-                    "Retrieve or inspect the complete Output entries and isolate entries whose severity "
-                    "is Enum.MessageType.MessageError. Ignore the repeated third-party HttpService "
-                    "warnings. Fix only an error proven to originate from Place1, then re-run Output."
-                ),
-            }
-        if plugin_http_warnings:
-            return {
-                "assessment": (
-                    "Studio Output was retrieved, and the visible diagnostics include "
-                    + str(len(plugin_http_warnings))
-                    + " HttpService permission warning(s) from a third-party plugin; these do not "
-                    "establish that Place1 itself is broken."
-                ),
-                "usefulness": "low",
-                "next_direction": (
-                    "Do not repeat Output polling or edit Place1 to fix this third-party plugin warning. "
-                    "Continue with the actual Place1 Explorer hierarchy and existing game scripts."
-                ),
-            }
-        if error_count or warning_count:
-            return {
-                "assessment": (
-                    "Studio Output was retrieved and reports "
-                    + str(error_count) + " error(s) and "
-                    + str(warning_count) + " warning(s)."
-                ),
-                "usefulness": "low" if error_count else "medium",
-                "next_direction": (
-                    "Inspect the specific game-related Output entries and fix only errors attributable "
-                    "to Place1. Ignore unrelated third-party plugin warnings."
-                ),
-            }
-        return {
-            "assessment": "Studio Output was retrieved and reports no errors or warnings.",
-            "usefulness": "medium",
-            "next_direction": "Continue with the next evidence-based improvement in the existing Place1 game.",
-        }
-    if operation == "read_script":
-        return {
-            "assessment": "Successfully read the requested script from the existing live Roblox place.",
-            "usefulness": "medium",
-            "next_direction": (
-                "Use the inspected source to identify a specific improvement. Existing-script changes "
-                "may use write_script directly; the active Place1 development goal already authorises this edit."
-            ),
-        }
-    if operation == "write_script":
-        return {
-            "assessment": "Roblox Studio successfully updated the script in the live place.",
-            "usefulness": "high",
-            "next_direction": "Inspect Output and run a playtest to verify the script change.",
-        }
-    if operation == "playtest":
-        try:
-            error_count = int(payload.get("errors", 0) or 0)
-        except (TypeError, ValueError):
-            error_count = 0
-        try:
-            warning_count = int(payload.get("warnings", 0) or 0)
-        except (TypeError, ValueError):
-            warning_count = 0
-        if error_count:
-            return {
-                "assessment": (
-                    "The playtest operation returned, but Studio reported "
-                    + str(error_count) + " error(s) and "
-                    + str(warning_count) + " warning(s); the test is not verified as passing."
-                ),
-                "usefulness": "low",
-                "next_direction": (
-                    "Inspect the returned entries and identify the exact error-severity messages. "
-                    "Ignore third-party plugin HttpService warnings unless the owner asks for plugin repair. "
-                    "Fix only a confirmed Place1 game error, then run one new playtest to verify."
-                ),
-            }
-        if payload.get("is_playing") is False:
-            return {
-                "assessment": (
-                    "Studio returned the playtest diagnostics, but is_playing is false; "
-                    "this result does not prove that a live playtest is currently running."
-                ),
-                "usefulness": "medium",
-                "next_direction": (
-                    "Check the exact playtest operation response and Studio state before claiming the game "
-                    "was tested. Start or resume a playtest only through the supported Roblox Studio action."
-                ),
-            }
-        return {
-            "assessment": "The Roblox Studio playtest returned with no reported errors.",
-            "usefulness": "medium",
-            "next_direction": "Continue with the next concrete game-development improvement.",
-        }
-    if operation == "output":
-        return {
-            "assessment": "Studio Output was retrieved successfully.",
-            "usefulness": "medium",
-            "next_direction": (
-                "Inspect only game-related error entries; ignore unrelated third-party plugin warnings."
-            ),
-        }
-    return {
-        "assessment": "Roblox Studio operation '" + operation + "' returned success.",
-        "usefulness": "medium",
-        "next_direction": "Continue with the next useful operation in the existing Roblox game.",
-    }
-
-
-def roblox_game_development_requested(messages, goals=None):
-    """Recognise an explicit Roblox game-building task, separate from plugin maintenance."""
-    # A concrete report that the Rail Builder plugin has disappeared takes
-    # priority over the persistent Place1 goal until the plugin issue is resolved.
-    if rail_builder_plugin_visibility_issue(messages):
-        return False
-    message_text = " ".join(
-        str(row[3]) for row in (messages or [])
-        if isinstance(row, (list, tuple)) and len(row) > 3
-    ).casefold()
-    goal_text = " ".join(
-        str(goal[1]) for goal in (goals or [])
-        if isinstance(goal, (list, tuple)) and len(goal) > 1
-    ).casefold()
-
-    game_request = (
-        "roblox" in message_text
-        and any(term in message_text for term in (
-            "roblox game", "game development", "building the game",
-            "build the game", "existing place", "game project",
-        ))
-        and any(term in message_text for term in (
-            "resume", "continue", "build", "develop", "highest-priority",
-            "highest priority", "active goal", "focus on",
-        ))
-    )
-    if game_request:
-        return True
-
-    return (
-        "roblox" in goal_text
-        and any(term in goal_text for term in (
-            "roblox game development", "game development in existing place",
-            "build the roblox game",
-        ))
-        and not any(term in goal_text for term in (
-            "rail builder", "localscript.rbxmx", "duplicate toolbar",
-            "plugin repair", "repository sync", "github sync",
-        ))
-    )
-
-
-
 def roblox_scenery_focus_from_message(messages, goals=None):
     """Recognise a concrete scenery request for the active Roblox game."""
     if not messages:
@@ -2928,145 +1947,6 @@ def complete_roblox_scenery_focus(result=None):
         return False
 
 
-def _scenery_part(name, position, size, material, color, shape="Block",
-                  orientation=None, can_collide=False):
-    properties = {
-        "Anchored": True,
-        "CanCollide": bool(can_collide),
-        "CastShadow": True,
-        "Material": material,
-        "Color": color,
-        "Shape": shape,
-        "Position": [round(float(value), 2) for value in position],
-        "Size": [round(float(value), 2) for value in size],
-    }
-    if orientation is not None:
-        properties["Orientation"] = [round(float(value), 2) for value in orientation]
-    return {"name": name, "properties": properties}
-
-
-def build_roblox_scenery_groups():
-    """Build textured, anchored tree, farm, crop and farmhouse geometry."""
-    groups = []
-
-    # Three tree belts frame the existing railway without placing geometry
-    # directly on the known BR648 track centre-lines.
-    tree_positions = [
-        (-760, -150), (-730, -45), (-760, 65), (-720, 175), (-650, 255), (-600, 325),
-        (-210, -535), (-105, -570), (5, -550), (115, -585), (225, -545), (320, -510),
-        (660, 245), (745, 285), (835, 255), (925, 290), (1010, 235), (1080, 165),
-    ]
-    for index, (x, z) in enumerate(tree_positions, 1):
-        crown = "#477B3F" if index % 2 else "#568B45"
-        lighter = "#67984D" if index % 3 else "#739F55"
-        parts = [
-            _scenery_part("Trunk", (x, 6, z), (12, 1.8, 1.8), "Wood", "#765035",
-                          "Cylinder", (0, 0, 90), True),
-            _scenery_part("Canopy_Lower", (x, 13, z), (12, 12, 12), "LeafyGrass", crown, "Ball"),
-            _scenery_part("Canopy_Upper", (x + 1.2, 18, z - 0.4), (9, 9, 9), "LeafyGrass", lighter, "Ball"),
-            _scenery_part("Canopy_Side", (x - 3.2, 14, z + 1.5), (8, 8, 8), "Grass", crown, "Ball"),
-        ]
-        groups.append({"name": "Tree_{:02d}".format(index), "parts": parts})
-
-    # Two cultivated plots: earthy textured beds with repeated green stalks
-    # and naturally straw-coloured seed heads, never blue placeholder wheat.
-    for field_index, center_x in enumerate((735, 825), 1):
-        parts = [
-            _scenery_part(
-                "Soil_Bed", (center_x, 0.35, -85), (58, 0.7, 92),
-                "Ground", "#684A32", "Block", None, True,
-            )
-        ]
-        for row in range(6):
-            plant_x = center_x - 22 + row * 8.8
-            for column in range(8):
-                plant_z = -123 + column * 10.5 + (row % 2) * 2.5
-                plant_number = row * 8 + column + 1
-                parts.append(_scenery_part(
-                    "CropStem_{:02d}_{:02d}".format(row + 1, column + 1),
-                    (plant_x, 2.0, plant_z), (2.8, 0.26, 0.26),
-                    "Grass", "#4D7B37", "Cylinder", (0, 0, 90),
-                ))
-                parts.append(_scenery_part(
-                    "SeedHead_{:02d}_{:02d}".format(row + 1, column + 1),
-                    (plant_x + 0.1, 3.55, plant_z), (0.85, 1.45, 0.85),
-                    "Grass", "#C2A04A" if plant_number % 3 else "#D0B05A", "Ball",
-                ))
-        groups.append({"name": "CropField_{:02d}".format(field_index), "parts": parts})
-
-    # Farmhouse and barn use separate textured materials and visible framing.
-    house_parts = [
-        _scenery_part("Timber_Floor", (870, 0.75, -250), (38, 1.5, 30), "WoodPlanks", "#76563A", "Block", None, True),
-        _scenery_part("Back_Wall", (870, 8, -264), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
-        _scenery_part("Front_Wall", (870, 8, -236), (38, 15, 1.2), "WoodPlanks", "#D0B98E", "Block", None, True),
-        _scenery_part("Left_Wall", (851, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
-        _scenery_part("Right_Wall", (889, 8, -250), (1.2, 15, 28), "WoodPlanks", "#C7AD80", "Block", None, True),
-        _scenery_part("Roof", (870, 16.4, -250), (43, 3, 34), "Slate", "#743F31", "Block", None, True),
-        _scenery_part("Door", (870, 4.5, -235.2), (5, 9, 0.5), "Wood", "#543923", "Block", None, True),
-        _scenery_part("Window_Left", (859, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
-        _scenery_part("Window_Right", (881, 9, -235.15), (5, 4, 0.35), "Glass", "#8FB9C5"),
-        _scenery_part("Chimney", (882, 20, -258), (4, 8, 4), "Brick", "#874D3B", "Block", None, True),
-    ]
-    groups.append({"name": "Farmhouse", "parts": house_parts})
-
-    barn_parts = [
-        _scenery_part("Barn_Floor", (950, 0.7, -250), (32, 1.4, 26), "WoodPlanks", "#60462F", "Block", None, True),
-        _scenery_part("Barn_Back", (950, 8, -262), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
-        _scenery_part("Barn_Front", (950, 8, -238), (32, 14, 1), "WoodPlanks", "#A64E3A", "Block", None, True),
-        _scenery_part("Barn_Left", (934, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
-        _scenery_part("Barn_Right", (966, 8, -250), (1, 14, 24), "WoodPlanks", "#A64E3A", "Block", None, True),
-        _scenery_part("Barn_Roof", (950, 15.5, -250), (36, 2.5, 30), "Slate", "#563C34", "Block", None, True),
-        _scenery_part("Barn_Door", (950, 5, -237), (10, 10, 0.5), "Wood", "#5B3828", "Block", None, True),
-    ]
-    groups.append({"name": "Barn", "parts": barn_parts})
-
-    # A low timber fence defines the farm boundary and keeps the fields legible.
-    fence_parts = []
-    for z in (-142, -25):
-        for x in range(700, 1001, 25):
-            fence_parts.append(_scenery_part(
-                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
-            ))
-        for segment_start in (700, 800, 900):
-            segment_center = segment_start + 50
-            fence_parts.append(_scenery_part(
-                "Fence_Rail_Lower", (segment_center, 1.4, z), (100, 0.65, 0.65),
-                "Wood", "#8A6642", "Block", None, True,
-            ))
-            fence_parts.append(_scenery_part(
-                "Fence_Rail_Upper", (segment_center, 3.1, z), (100, 0.65, 0.65),
-                "Wood", "#8A6642", "Block", None, True,
-            ))
-    for x in (700, 1000):
-        for z in range(-130, -30, 25):
-            fence_parts.append(_scenery_part(
-                "Fence_Post", (x, 2.3, z), (0.9, 4.6, 0.9), "Wood", "#765035", "Block", None, True,
-            ))
-        fence_parts.append(_scenery_part(
-            "Fence_Rail_Lower", (x, 1.4, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
-        ))
-        fence_parts.append(_scenery_part(
-            "Fence_Rail_Upper", (x, 3.1, -85), (0.65, 0.65, 120), "Wood", "#8A6642", "Block", None, True,
-        ))
-    groups.append({"name": "Farm_Fence", "parts": fence_parts})
-
-    return groups
-
-
-def roblox_scenery_batch_action():
-    groups = build_roblox_scenery_groups()
-    arguments = {
-        "name": "Kxko_Scenery",
-        "parent_path": "game.Workspace",
-        "groups": groups,
-    }
-    return {
-        "type": "roblox_studio",
-        "operation": "scenery_batch",
-        "arguments": json.dumps(arguments, ensure_ascii=False, separators=(",", ":")),
-    }
-
-
 def roblox_scenery_development_action(messages=None, goals=None, context=None):
     """Return one deterministic, non-visual scenery build for the persisted owner request."""
     focus = (context or {}).get("roblox_scenery_focus") if isinstance(context, dict) else None
@@ -3113,381 +1993,6 @@ def block_roblox_scenery_focus(error):
     return save_roblox_scenery_focus(focus)
 
 
-def rail_builder_phone_reply_block_reason(owner_rows, conversation_id, message_ids, body):
-    """Stop unsupported Rail Builder success claims and unbound phone replies."""
-    rows = [
-        row for row in (owner_rows or [])
-        if isinstance(row, (list, tuple)) and len(row) > 3
-    ]
-    if not rows:
-        return "A Rail Builder reply needs the exact current owner message; none is attached to this task."
-    latest = rows[-1]
-    expected_message_id = str(latest[0] or "").strip()
-    expected_conversation_id = str(latest[1] or "").strip()
-    if not expected_message_id or not expected_conversation_id:
-        return "The current owner message is missing its stable message or conversation ID."
-    if conversation_id != expected_conversation_id:
-        return "Use the conversation ID attached to the latest owner message."
-    if expected_message_id not in set(message_ids or []):
-        return "Include the exact latest owner message ID when replying about Rail Builder."
-
-    reply_text = str(body or "").casefold()
-    owner_text = str(latest[3] or "").casefold()
-
-    visibility_claim = any(marker in reply_text for marker in (
-        "installed and active",
-        "successfully installed",
-        "is now installed",
-        "now installed",
-        "is active in roblox studio",
-        "toolbar is visible",
-        "is now visible",
-        "now appears in the plugins",
-        "is showing in the plugins",
-        "you can use the 'rail builder'",
-        "successfully restored",
-        "has been restored",
-        "is working again",
-        "is fixed",
-    ))
-    removal_claim = any(marker in reply_text for marker in (
-        "track-builder plugin has been removed",
-        "track builder plugin has been removed",
-        "removed the conflicting track-builder",
-        "removed the previous track-builder",
-        "uninstalled the conflicting track-builder",
-    ))
-
-    owner_confirms_visible = (
-        "rail builder" in owner_text
-        and any(marker in owner_text for marker in (
-            "i can see", "is visible", "toolbar is back", "it's back",
-            "it is back", "is showing now", "appears now", "works now",
-        ))
-    )
-    owner_confirms_removed = (
-        ("track-builder" in owner_text or "track builder" in owner_text)
-        and any(marker in owner_text for marker in ("removed", "deleted", "uninstalled"))
-    )
-    if visibility_claim and not owner_confirms_visible:
-        return (
-            "Do not report Rail Builder as installed, active, visible, restored or working: "
-            "there is no live confirmation from the owner that its toolbar is visible."
-        )
-    if removal_claim and not owner_confirms_removed:
-        return (
-            "Do not claim the conflicting Track-Builder plugin was removed: "
-            "there is no owner confirmation of that exact change."
-        )
-    return None
-
-
-def roblox_plugin_repair_explicitly_paused(messages):
-    """Detect owner cancellation of the stale Rail Builder visibility/integration subtask."""
-    rows = [
-        row for row in (messages or [])
-        if isinstance(row, (list, tuple)) and len(row) > 3
-    ]
-    latest_text = str(rows[-1][3] or "").casefold() if rows else ""
-    mentions_plugin_task = any(
-        marker in latest_text for marker in ("rail builder", "rail-builder", "plugin", "roblox studio")
-    )
-    # The owner may cancel only the Studio integration/visibility investigation
-    # while still asking Kxko to develop the Rail Builder plugin itself. Treat
-    # that distinction as an explicit cancellation of the stale subtask.
-    integration_stop = bool(
-        re.search(
-            r"\b(?:do not|don't|dont)\s+(?:continue|resume|work on)\b"
-            r".{0,100}\b(?:the\s+)?roblox studio integration\b",
-            latest_text,
-        )
-        or (
-            re.search(r"\b(?:roblox studio integration|studio integration)\b", latest_text)
-            and re.search(r"\b(?:already done|already complete|already completed|finished)\b", latest_text)
-            and re.search(r"\b(?:do not|don't|dont|stop|no longer)\b", latest_text)
-        )
-    )
-    # Only treat an imperative aimed at the repair task as a cancellation.
-    # Substring checks for "stop" incorrectly classified "the plugin stopped
-    # showing" as an instruction to stop the repair.
-    repair_targets = r"(?:rail[\s-]*builder|plugin repair|plugin work|plugin task)"
-    action_before_target = re.search(
-        r"\b(?:stop|pause|cancel|hold off on|put on hold)\b"
-        r".{0,80}\b" + repair_targets + r"\b",
-        latest_text,
-    )
-    action_after_target = re.search(
-        r"\b" + repair_targets
-        + r"\b.{0,80}\b(?:stop working on|pause|cancel|put on hold)\b",
-        latest_text,
-    )
-    refusal_before_target = re.search(
-        r"\b(?:do not|don't|dont)\s+(?:continue|resume|repair|work on)\b"
-        r".{0,80}\b" + repair_targets + r"\b",
-        latest_text,
-    )
-    explicit_pause = mentions_plugin_task and bool(
-        integration_stop or action_before_target or action_after_target or refusal_before_target
-    )
-    explicit_switch = any(marker in latest_text for marker in (
-        "not rail builder", "not the rail builder", "not plugin repair",
-        "focus on game development instead", "game development, not plugin",
-        "do not repair the rail builder", "don't repair the rail builder",
-    ))
-    return bool(explicit_pause or explicit_switch)
-
-
-def rail_builder_plugin_issue_from_message_history(message_bodies):
-    """Return True/False for the latest Rail Builder issue state, or None if unknown."""
-    issue_active = None
-    for raw_body in message_bodies or []:
-        body = str(raw_body or "").strip()
-        if not body:
-            continue
-        row = (None, None, "message", body)
-        if roblox_plugin_repair_explicitly_paused([row]):
-            issue_active = False
-        elif rail_builder_plugin_visibility_issue([row]):
-            issue_active = True
-    return issue_active
-
-
-def filter_rail_builder_agent_tools(tools, has_owner_messages=False):
-    """Legacy compatibility wrapper; task focus never removes registered tools."""
-    return list(tools or [])
-
-
-def filter_rail_builder_feature_agent_tools(tools, has_owner_messages=False):
-    """Keep the full registered tool surface available during Rail Builder engineering.
-
-    Task focus belongs in the instructions, not a tool allowlist. The agent may
-    need the Studio bridge, shell/linter, Git, browser research or file tools to
-    inspect consumers and verify a complete implementation. Host-side path,
-    permission, validation and consequential-action checks remain authoritative.
-    """
-    return list(tools or [])
-
-
-def refresh_rail_builder_feature_directive(previous_system, directive):
-    """Replace the legacy narrow Rail Builder prompt in a resumed task session."""
-    previous_system = str(previous_system or "")
-    directive = str(directive or "")
-    if not directive:
-        return previous_system
-    legacy_marker = "ACTIVE OWNER TASK — IMPLEMENT RAIL BUILDER FEATURES"
-    current_marker = "ACTIVE OWNER TASK — DELIVER A COMPLETE, PRODUCTION-QUALITY RAIL BUILDER"
-    if legacy_marker in previous_system:
-        previous_system = previous_system.split(legacy_marker, 1)[0].rstrip()
-        return previous_system + "\n\n" + directive.lstrip()
-    if current_marker not in previous_system:
-        return previous_system.rstrip() + "\n\n" + directive.lstrip()
-    return previous_system
-
-
-def rail_builder_repair_evident_in_saved_session(messages):
-    """Recover a plugin-repair subtask from the saved tool transcript if inbox context is gone."""
-    try:
-        transcript = json.dumps(messages or [], ensure_ascii=False, default=str).casefold()
-    except (TypeError, ValueError):
-        transcript = str(messages or "").casefold()
-    if "rail builder" not in transcript and "rail-builder" not in transcript:
-        return False
-
-    # Direct evidence of the missing-toolbar report survives inside prior
-    # user payloads, even if the corresponding phone inbox row was acknowledged.
-    reported_missing = any(marker in transcript for marker in (
-        "not showing", "isn't showing", "isnt showing", "wasn't showing",
-        "wasnt showing", "not visible", "disappeared", "no longer appears",
-        "no longer shows", "toolbar is gone", "button disappeared",
-    ))
-    if reported_missing:
-        return True
-
-    # Migration path for the corrupted session: identify a real assistant
-    # tool call, not merely the updater name mentioned in a system prompt.
-    # This updater only reinstalls KxkoBridge. Its success cannot verify the
-    # separate Rail Builder plugin.
-    attempted_wrong_updater = False
-    for message in messages or []:
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        for call in message.get("tool_calls", []) or []:
-            if not isinstance(call, dict):
-                continue
-            function = call.get("function", {})
-            if isinstance(function, dict) and str(function.get("name") or "").casefold() == "update_roblox_studio_plugin":
-                attempted_wrong_updater = True
-                break
-        if attempted_wrong_updater:
-            break
-    wrong_updater_loop = (
-        attempted_wrong_updater
-        and any(marker in transcript for marker in (
-            "rail builder", "rail-builder", "railbuilder",
-        ))
-        and any(marker in transcript for marker in (
-            "already up to date",
-            "kxkobridge",
-            "track-builder plugin has been removed",
-            "track builder plugin has been removed",
-            "rail builder plugin is now installed and active",
-            "rail builder toolbar is visible",
-        ))
-    )
-    return bool(wrong_updater_loop)
-
-
-def rail_builder_feature_development_goal(goals):
-    """Distinguish Rail Builder feature implementation from obsolete Studio visibility repair."""
-    text = " ".join(
-        str(goal[1]) for goal in (goals or [])
-        if isinstance(goal, (list, tuple)) and len(goal) > 1
-    ).casefold()
-    if not text:
-        return False
-    feature_markers = (
-        "snap highlight", "parallel track", "settings panel",
-        "signal snapping", "signaledge", "numeric input for ramp",
-        "s-curve", "grass clearing", "railpiece",
-    )
-    return "rail builder" in text and sum(marker in text for marker in feature_markers) >= 2
-
-
-
-
-def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
-    """Check whether any active owner goal has reached its scheduled review retry."""
-    if not isinstance(runtime_task, dict) or runtime_task.get("status") != "paused":
-        return False
-    checkpoint = runtime_task.get("checkpoint", {})
-    if not isinstance(checkpoint, dict) or not checkpoint.get("owner_review_hold_reported"):
-        return False
-    goal_is_active = (
-        isinstance(active_goal, (list, tuple))
-        and len(active_goal) >= 3
-        and str(active_goal[2]).casefold() == "active"
-    )
-    if not goal_is_active:
-        return False
-    try:
-        retry_after = float(checkpoint.get("owner_review_retry_after") or 0)
-    except (TypeError, ValueError):
-        retry_after = 0
-    now_value = time.time() if current_time is None else float(current_time)
-    return retry_after <= now_value
-
-
-def roblox_plugin_repair_requested(messages, goals=None):
-    """Recognise a focused Rail Builder repair even while Place1 remains active."""
-    if roblox_plugin_repair_explicitly_paused(messages):
-        return False
-    rows = [
-        row for row in (messages or [])
-        if isinstance(row, (list, tuple)) and len(row) > 3
-    ]
-    latest_text = str(rows[-1][3] or "").casefold() if rows else ""
-
-    # Do this before checking the persistent game-development goal. Otherwise
-    # "Roblox game development in existing Place1" masks a later report that
-    # the separate Rail Builder Studio plugin has vanished.
-    if rail_builder_plugin_visibility_issue(messages):
-        return True
-
-    # A persistent Rail Builder goal that enumerates implementation features is
-    # development work, not the older Studio toolbar/visibility investigation.
-    # Do not let the generic "rail builder" goal marker reclassify it as plugin
-    # installation repair.
-    if rail_builder_feature_development_goal(goals):
-        return False
-
-    if roblox_game_development_requested(messages, goals):
-        return False
-
-    message_text = " ".join(str(row[3]) for row in rows).casefold()
-    goal_text = " ".join(
-        str(goal[1]) for goal in (goals or [])
-        if isinstance(goal, (list, tuple)) and len(goal) > 1
-    ).casefold()
-
-    scope_text = message_text + " " + goal_text
-    return (
-        ("roblox" in scope_text or "rail builder" in message_text)
-        and any(marker in scope_text for marker in (
-            "rail builder", "localscript.rbxmx", "raw.githubusercontent.com",
-            "10366079803", "duplicate toolbar", "duplicate button",
-            "toolbar button", "cannot create more than one button",
-        ))
-        and any(marker in scope_text for marker in (
-            "localscript.rbxmx", "raw.githubusercontent.com", "10366079803",
-            "duplicate", "toolbar", "rail builder",
-        ))
-    )
-
-
-def roblox_game_development_action(messages, goals=None, context=None):
-    """Choose a bounded live-Studio inspection when AI decision providers fail."""
-    if not roblox_game_development_requested(messages, goals):
-        return None
-
-    context = context if isinstance(context, dict) else {}
-    recent = set(str(item) for item in context.get("recent_actions", []) if isinstance(item, str))
-    failed = set(str(item) for item in context.get("recently_failed_actions", []) if isinstance(item, str))
-
-    def unseen(action):
-        signature = json.dumps(action, sort_keys=True, ensure_ascii=False)
-        return signature not in recent and action_failure_signature(action) not in failed
-
-    previous = context.get("previous_roblox_explorer")
-    if isinstance(previous, dict):
-        payload = action_result_payload(previous.get("result"))
-        tree = payload.get("tree") if isinstance(payload, dict) else None
-        script_paths = []
-
-        def walk(node, depth=0):
-            if depth > 7 or len(script_paths) >= 100:
-                return
-            if isinstance(node, dict):
-                class_name = str(node.get("class_name", ""))
-                path = node.get("path")
-                if class_name in {"Script", "LocalScript", "ModuleScript"} and isinstance(path, str):
-                    script_path = path if path.startswith("game.") else "game." + path
-                    if script_path not in script_paths:
-                        script_paths.append(script_path)
-                children = node.get("children", [])
-                if isinstance(children, list):
-                    for child in children:
-                        walk(child, depth + 1)
-            elif isinstance(node, list):
-                for child in node:
-                    walk(child, depth + 1)
-
-        walk(tree)
-        for script_path in script_paths:
-            action = {
-                "type": "roblox_studio",
-                "operation": "read_script",
-                "arguments": json.dumps({"path": script_path}, separators=(",", ":")),
-            }
-            if unseen(action):
-                return action
-
-    for root in (
-        "game.ServerScriptService",
-        "game.ReplicatedStorage",
-        "game.StarterPlayer",
-        "game.Workspace.CustomRailLayout",
-        "game",
-    ):
-        action = {
-            "type": "roblox_studio",
-            "operation": "explorer",
-            "arguments": json.dumps({"root_path": root, "max_depth": 5}, separators=(",", ":")),
-        }
-        if unseen(action):
-            return action
-    return None
-
-
 def recover_invalid_roblox_game_action(action, messages, goals=None, context=None):
     """Replace a malformed Roblox model call with an untried, read-only Studio inspection.
 
@@ -3513,223 +2018,7 @@ def recover_invalid_roblox_game_action(action, messages, goals=None, context=Non
     return fallback
 
 
-def is_forced_roblox_recovery_action(action, recovered_from_malformed_model_output):
-    """Allow only the deterministic read-only replacement past duplicate guards."""
-    return bool(
-        recovered_from_malformed_model_output
-        and isinstance(action, dict)
-        and action.get("type") == "roblox_studio"
-        and action.get("operation") in {"explorer", "read_script"}
-    )
-
-
-def action_failure_signature(action):
-    canonical = json.dumps(action, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
 # ---------------- AI PROVIDER ----------------
-
-def compact_gateway_user_context(user, task="complex_work"):
-    """Trim cloud prompts while preserving the active task and essential evidence."""
-    if not isinstance(user, dict):
-        return {"input": str(user)[:6000]}
-
-    if task == "decision_eval":
-        return {
-            "goal": str(user.get("goal", ""))[:500],
-            "planned_action": user.get("planned_action"),
-            "actual_result": str(user.get("actual_result", ""))[:2200],
-            "reflection": str(user.get("reflection", ""))[:500],
-            "previous_evaluations": [
-                str(item)[:220] for item in user.get("previous_evaluations", [])[:2]
-            ] if isinstance(user.get("previous_evaluations"), list) else [],
-        }
-
-    if task == "problem_escalation":
-        # Incident reports have a different shape from normal owner-task context.
-        # Preserve the evidence that NVIDIA needs instead of compacting it away.
-        raw_failures = user.get("provider_failures", [])
-        if not isinstance(raw_failures, list):
-            raw_failures = [raw_failures] if raw_failures else []
-        raw_fields = user.get("required_fields", [])
-        if not isinstance(raw_fields, list):
-            raw_fields = []
-        task_excerpt = user.get("task_excerpt", "")
-        if not isinstance(task_excerpt, str):
-            task_excerpt = json.dumps(task_excerpt, ensure_ascii=False, default=str)
-        return {
-            "incident_kind": str(user.get("kind", ""))[:120],
-            "requested_profile": str(user.get("requested_profile", ""))[:80],
-            "required_fields": [str(item)[:80] for item in raw_fields[:12]],
-            "provider_failures": [str(item)[:1200] for item in raw_failures[:10]],
-            "task_excerpt": task_excerpt[:6000],
-        }
-
-    def clipped(value, string_limit=300, list_limit=5, depth=0):
-        if depth > 4:
-            return str(value)[:120]
-        if isinstance(value, str):
-            return value[:string_limit]
-        if isinstance(value, dict):
-            return {
-                str(key)[:80]: clipped(item, string_limit, list_limit, depth + 1)
-                for key, item in list(value.items())[:12]
-            }
-        if isinstance(value, (list, tuple)):
-            return [
-                clipped(item, string_limit, list_limit, depth + 1)
-                for item in list(value)[:list_limit]
-            ]
-        if value is None or isinstance(value, (bool, int, float)):
-            return value
-        return str(value)[:120]
-
-    def compact_inspection(value, object_limit=32):
-        if not isinstance(value, dict):
-            return clipped(value, 1200, 4)
-        result = {
-            "path": str(value.get("path", ""))[:500],
-            "truncated": bool(value.get("truncated", False)),
-        }
-        raw = value.get("result")
-        if isinstance(raw, str):
-            try:
-                parsed = json.loads(raw)
-            except (TypeError, ValueError):
-                result["result"] = raw[:4200]
-                result["truncated"] = True
-                return result
-            if isinstance(parsed, dict):
-                items = parsed.get("objects", [])
-                if not isinstance(items, list):
-                    items = []
-                keywords = (
-                    "kop", "train", "car", "body", "bogie", "wheel", "axle",
-                    "chassis", "coach", "icm", "rail", "frame", "cab",
-                )
-                ranked = sorted(
-                    enumerate(items),
-                    key=lambda pair: (
-                        0 if isinstance(pair[1], dict) and any(
-                            word in str(pair[1].get("name", "")).casefold()
-                            for word in keywords
-                        ) else 1,
-                        pair[0],
-                    ),
-                )
-                selected = []
-                for _, obj in ranked[:object_limit]:
-                    if not isinstance(obj, dict):
-                        continue
-                    entry = {
-                        key: obj[key] for key in (
-                            "name", "type", "location", "dimensions",
-                            "vertices", "polygons",
-                        ) if key in obj
-                    }
-                    if isinstance(obj.get("materials"), list):
-                        entry["materials"] = obj["materials"][:3]
-                    selected.append(entry)
-                compact = {
-                    key: parsed[key] for key in (
-                        "scene", "object_count", "objects_truncated", "camera",
-                        "render_file", "render_error", "status", "blend_file",
-                    ) if key in parsed
-                }
-                compact["objects"] = selected
-                if len(items) > len(selected):
-                    compact["objects_truncated"] = True
-                result["result"] = json.dumps(
-                    compact, ensure_ascii=False, separators=(",", ":")
-                )
-                result["truncated"] = result["truncated"] or len(items) > len(selected)
-                return result
-        result["result"] = clipped(raw, 4200, 4)
-        return result
-
-    blender_mode = bool(user.get("preferred_blender_file"))
-    compact = {
-        "instruction": str(user.get("instruction", ""))[:1400],
-        "cycle_number": user.get("cycle_number"),
-        "preferred_blender_file": str(user.get("preferred_blender_file", ""))[:500],
-    }
-
-    messages = user.get("phone_messages")
-    if isinstance(messages, list) and messages:
-        compact["phone_messages"] = [
-            {
-                "message_id": item.get("message_id"),
-                "type": item.get("type"),
-                "text": str(item.get("text", ""))[:1100],
-            }
-            for item in messages[-2:] if isinstance(item, dict)
-        ]
-
-    goals = user.get("active_and_previous_goals")
-    if isinstance(goals, list):
-        active = [item for item in goals if isinstance(item, dict) and item.get("status") == "active"]
-        selected_goals = (active or [item for item in goals if isinstance(item, dict)])[:3]
-        compact["active_and_previous_goals"] = [
-            {
-                "id": item.get("id"),
-                "description": str(item.get("description", ""))[:650],
-                "status": item.get("status"),
-            }
-            for item in selected_goals
-        ]
-
-    inspection = user.get("previous_blender_inspection")
-    if inspection:
-        compact["previous_blender_inspection"] = compact_inspection(inspection)
-
-    if not blender_mode:
-        if user.get("previous_file_read"):
-            compact["previous_file_read"] = clipped(user["previous_file_read"], 12000, 3)
-        if user.get("projects"):
-            compact["projects"] = clipped(user["projects"], 260, 3)
-        if user.get("active_project_focus"):
-            compact["active_project_focus"] = clipped(user["active_project_focus"], 300, 3)
-
-    if isinstance(user.get("recent_actions"), list):
-        compact["recent_actions"] = [
-            str(item)[:360] for item in user["recent_actions"][-3:]
-        ]
-    if isinstance(user.get("previous_evaluations"), list):
-        compact["previous_evaluations"] = [
-            str(item)[:240] for item in user["previous_evaluations"][:2]
-        ]
-    if isinstance(user.get("recent_history"), list):
-        compact["recent_history"] = clipped(user["recent_history"][:4], 180, 4)
-    if isinstance(user.get("workspace"), (list, tuple)):
-        compact["workspace"] = clipped(user["workspace"][:14], 100, 14)
-    if not blender_mode and isinstance(user.get("recently_failed_actions"), list):
-        compact["recently_failed_actions"] = [
-            str(item)[:180] for item in user["recently_failed_actions"][:5]
-        ]
-
-    # Keep a hard character budget for the user payload so 8K-TPM providers
-    # are not sent the entire local memory and inspection history.
-    def payload_size():
-        return len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
-
-    if payload_size() > 9000:
-        compact.pop("workspace", None)
-    if payload_size() > 9000:
-        compact.pop("recent_history", None)
-    if payload_size() > 9000:
-        compact.pop("recent_actions", None)
-    if payload_size() > 9000:
-        compact.pop("previous_evaluations", None)
-    if payload_size() > 9000 and "previous_blender_inspection" in compact:
-        compact["previous_blender_inspection"] = compact_inspection(inspection, object_limit=20)
-    if payload_size() > 9000:
-        compact.pop("active_and_previous_goals", None)
-    if payload_size() > 9000 and "phone_messages" in compact:
-        compact["phone_messages"][-1]["text"] = compact["phone_messages"][-1]["text"][:500]
-    if payload_size() > 9000:
-        compact.pop("previous_blender_inspection", None)
-    return compact
-
 
 class AIProvider:
     """Routes routine work locally and demanding work to cloud reasoning models."""
@@ -4528,91 +2817,6 @@ AI = AIProvider(CONFIG)
 
 # ---------------- WINDOWS APPLICATION TOOLS ----------------
 
-def discover_applications():
-    folders = [
-        Path(os.environ.get("APPDATA", "")) /
-        "Microsoft/Windows/Start Menu/Programs",
-        Path(os.environ.get("PROGRAMDATA", "")) /
-        "Microsoft/Windows/Start Menu/Programs"
-    ]
-
-    applications = {}
-
-    for folder in folders:
-        if not folder.exists():
-            continue
-
-        for shortcut in folder.rglob("*.lnk"):
-            name = shortcut.stem.strip()
-            if name:
-                applications[name.lower()] = {
-                    "name": name,
-                    "path": str(shortcut)
-                }
-
-    return applications
-
-
-def resolve_application(applications, requested):
-    """Resolve an installed app by exact name or an unambiguous versioned base name."""
-    requested = str(requested or "").strip()
-    if not requested:
-        return None
-
-    exact = applications.get(requested.casefold())
-    if exact:
-        return exact
-
-    def compact(value):
-        return re.sub(r"[^a-z0-9]", "", str(value).casefold())
-
-    requested_key = compact(requested)
-    if not requested_key:
-        return None
-
-    matches = []
-    for app in applications.values():
-        name = str(app.get("name", "")).strip()
-        # A trailing version is metadata, not part of the product name:
-        # "Blender 5.1" can satisfy a request for "Blender".
-        base_name = re.sub(
-            r"\s+v?\d+(?:[._-]\d+)*$",
-            "",
-            name,
-            flags=re.IGNORECASE,
-        ).strip()
-        if compact(base_name) == requested_key:
-            matches.append(app)
-            continue
-
-        # Also permit a request for a partial version, e.g. "Blender 5"
-        # to resolve to "Blender 5.1", but never guess between variants.
-        candidate_key = compact(name)
-        if candidate_key.startswith(requested_key) and candidate_key[len(requested_key):].isdigit():
-            matches.append(app)
-
-    unique = {str(app.get("path", app.get("name", ""))).casefold(): app for app in matches}
-    return next(iter(unique.values())) if len(unique) == 1 else None
-
-
-def active_window():
-    try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-
-        if not hwnd:
-            return "No active window detected."
-
-        length = user32.GetWindowTextLengthW(hwnd)
-        buffer = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buffer, length + 1)
-
-        return buffer.value or "Untitled window"
-
-    except Exception as error:
-        return "Window observation unavailable: " + str(error)
-
-
 def close_last_kxko_application():
     """Ask only the last app Kxko launched to close; never kill a process."""
     global LAST_KXKO_APP_NAME
@@ -4676,21 +2880,6 @@ def watch_phone_stop_commands(stop_watcher):
             pass
         # The lightweight stop-only check runs every 10 seconds, not every second.
         stop_watcher.wait(10.0)
-
-
-def last_windows_input_tick():
-    """Return Windows' last physical input tick, or None off Windows."""
-    class LastInputInfo(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-
-    try:
-        info = LastInputInfo()
-        info.cbSize = ctypes.sizeof(info)
-        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-            return info.dwTime
-    except (AttributeError, OSError):
-        return None
-    return None
 
 
 APP_BLOCK_SECONDS = 300
@@ -4819,14 +3008,6 @@ def application_action(action):
 
 # ---------------- WORKSPACE TOOLS ----------------
 
-def normalize_workspace_path(relative):
-    """Normalize model-supplied paths to be relative to WORKSPACE exactly once."""
-    candidate = Path(relative)
-    if not candidate.is_absolute() and candidate.parts and candidate.parts[0].casefold() == "workspace":
-        candidate = Path(*candidate.parts[1:])
-    return candidate
-
-
 def roblox_game_mode_active():
     """Return whether any persisted active Roblox task owns the current work scope."""
     try:
@@ -4845,16 +3026,6 @@ def roblox_game_mode_active():
     except sqlite3.Error:
         # Fail closed for repository access if the scope state cannot be verified.
         return True
-
-
-def reject_retired_v2_path(raw_path):
-    """No-op: the owner removed the retired-path restriction.
-
-    Kept as a named hook because the executor and several call sites still
-    invoke it. The Windows account's own filesystem permissions are the only
-    remaining boundary.
-    """
-    return None
 
 
 def safe_path(relative, approved_path=None):
@@ -4904,17 +3075,6 @@ def _verified_source_backup(path: Path) -> Path:
     if backup.read_bytes() != original:
         raise OSError("Source backup did not verify byte-for-byte.")
     return backup
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    """Replace a text file atomically without changing existing line endings."""
-    temporary = path.with_name(path.name + ".kxko-tmp-" + uuid.uuid4().hex)
-    try:
-        with temporary.open("x", encoding="utf-8", newline="") as stream:
-            stream.write(content)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _run_git(args, cwd=None, timeout=30):
@@ -5006,30 +3166,6 @@ def external_path_target(action):
     if kind == "write_file" and target.exists():
         raise FileExistsError("File already exists; use edit_file after inspecting it.")
     return target
-
-
-def is_kxko_rail_builder_plugin_edit_target(action):
-    """Recognize only Kxko's own installed Roblox Rail Builder plugin source.
-
-    This exact managed plugin is part of the owner's active Roblox development
-    workflow. Its source edit does not need a phone approval prompt; the normal
-    edit executor still creates and verifies a rollback backup.
-    """
-    if not isinstance(action, dict) or action.get("type") != "edit_file":
-        return False
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    raw_path = action.get("path")
-    if not local_app_data or not isinstance(raw_path, str) or not raw_path.strip():
-        return False
-    try:
-        target = Path(os.path.expandvars(raw_path)).resolve()
-        expected = (
-            Path(local_app_data) / "Roblox" / "Plugins"
-            / "KxkoRailBuilder.plugin.lua"
-        ).resolve()
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return os.path.normcase(str(target)) == os.path.normcase(str(expected))
 
 
 def is_roblox_plugin_read_target(action):
@@ -5214,144 +3350,6 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
 
 
 
-def blender_wheel_objects_from_inspection(inspection):
-    """Build a conservative wheel-and-hub set from the inspected train body's bounds."""
-    if not isinstance(inspection, dict):
-        return []
-    raw = inspection.get("result")
-    try:
-        report = json.loads(raw) if isinstance(raw, str) else raw
-    except (TypeError, ValueError):
-        return []
-    if not isinstance(report, dict) or not isinstance(report.get("objects"), list):
-        return []
-
-    objects = report["objects"]
-    if any(
-        any(token in str(item.get("name", "")).casefold()
-            for token in ("wheel", "bogie", "axle", "wheelset"))
-        for item in objects if isinstance(item, dict)
-    ):
-        return []
-
-    candidates = []
-    for item in objects:
-        if not isinstance(item, dict) or item.get("type") != "MESH":
-            continue
-        dimensions = item.get("dimensions")
-        location = item.get("location")
-        if (
-            not isinstance(dimensions, list) or len(dimensions) != 3
-            or not isinstance(location, list) or len(location) != 3
-        ):
-            continue
-        try:
-            dims = [float(value) for value in dimensions]
-            loc = [float(value) for value in location]
-        except (TypeError, ValueError):
-            continue
-        if any(not math.isfinite(value) for value in dims + loc):
-            continue
-        if any(value <= 0.08 or value > 90 for value in dims):
-            continue
-        if any(abs(value) > 90 for value in loc):
-            continue
-        horizontal_axis = 0 if dims[0] >= dims[1] else 1
-        width_axis = 1 - horizontal_axis
-        length_value = dims[horizontal_axis]
-        width_value = dims[width_axis]
-        height_value = dims[2]
-        if length_value < max(width_value, height_value) * 1.25:
-            continue
-        name = str(item.get("name", "")).casefold()
-        name_score = 1 if any(
-            token in name for token in ("kop", "train", "car", "body", "coach", "icm")
-        ) else 0
-        volume = dims[0] * dims[1] * dims[2]
-        candidates.append((
-            name_score, length_value, volume,
-            item, dims, loc, horizontal_axis, width_axis,
-        ))
-
-    if not candidates:
-        return []
-    candidates.sort(key=lambda candidate: (
-        candidate[0], candidate[1], candidate[2]
-    ), reverse=True)
-    _, length_value, _, body, dims, loc, length_axis, width_axis = candidates[0]
-    width_value = dims[width_axis]
-    height_value = dims[2]
-
-    radius = min(height_value * 0.15, width_value * 0.17)
-    thickness = min(width_value * 0.075, height_value * 0.09)
-    if radius < 0.025 or thickness < 0.02:
-        return []
-
-    diameter = radius * 2
-    centre_z = loc[2] - height_value / 2 - radius * 0.70
-    side_offset = width_value / 2 + thickness * 0.42
-    axle_offsets = (
-        -length_value * 0.32,
-        -length_value * 0.23,
-        length_value * 0.23,
-        length_value * 0.32,
-    )
-    wheel_rotation = [0, 0, 0]
-    if width_axis == 0:
-        wheel_rotation = [0, 90, 0]
-    elif width_axis == 1:
-        wheel_rotation = [90, 0, 0]
-
-    result = []
-    wheel_color = [0.035, 0.04, 0.045, 1]
-    hub_color = [0.36, 0.39, 0.42, 1]
-    for axle_index, offset in enumerate(axle_offsets, start=1):
-        for side_name, side_sign in (("left", -1), ("right", 1)):
-            position = list(loc)
-            position[length_axis] += offset
-            position[width_axis] += side_sign * side_offset
-            position[2] = centre_z
-            wheel_dimensions = [diameter, diameter, diameter]
-            wheel_dimensions[width_axis] = thickness
-            wheel_name = f"Kxko {side_name} wheel {axle_index}"
-            result.append({
-                "name": wheel_name,
-                "type": "cylinder",
-                "location": position,
-                "rotation": wheel_rotation,
-                "dimensions": wheel_dimensions,
-                "color": wheel_color,
-                "metallic": 0.35,
-                "roughness": 0.62,
-            })
-
-            hub_position = list(position)
-            hub_position[width_axis] += side_sign * (thickness * 0.55)
-            hub_dimensions = [diameter * 0.38, diameter * 0.38, diameter * 0.38]
-            hub_dimensions[width_axis] = max(thickness * 0.22, 0.025)
-            result.append({
-                "name": f"Kxko {side_name} wheel hub {axle_index}",
-                "type": "cylinder",
-                "location": hub_position,
-                "rotation": wheel_rotation,
-                "dimensions": hub_dimensions,
-                "color": hub_color,
-                "metallic": 0.78,
-                "roughness": 0.28,
-            })
-
-    try:
-        return blender_tools.validate_scene({
-            "name": "Koploper wheel assemblies",
-            "objects": result,
-            "camera": {},
-            "lights": [],
-            "render": {},
-        })["objects"]
-    except (TypeError, ValueError):
-        return []
-
-
 def enforce_persistent_blender_goal_action(action, decision, context):
     """Enforce inspect-first and exact-file updates for a persisted Blender owner goal."""
     if not isinstance(context, dict):
@@ -5484,71 +3482,6 @@ def enforce_persistent_blender_goal_action(action, decision, context):
         "Review the existing model before attempting geometry changes."
     )
     return {"type": "inspect_blender_file", "path": relative_path}
-
-
-def deduplicate_rail_builder_plugin_xml(xml_text):
-    """Remove only an exact second copy of the Rail Builder LocalScript in its XML source."""
-    import xml.etree.ElementTree as ET
-
-    if not isinstance(xml_text, str) or not xml_text:
-        raise ValueError("The cached plugin XML is empty.")
-    root = ET.fromstring(xml_text)
-    source_nodes = root.findall(".//ProtectedString[@name='Source']")
-    if len(source_nodes) != 1:
-        raise ValueError("Expected exactly one ProtectedString named Source.")
-    parsed_source = source_nodes[0].text or ""
-    marker = "-- Kxko Rail Builder v3"
-    if parsed_source.count(marker) != 2:
-        raise ValueError("The plugin source does not contain exactly two Rail Builder script copies.")
-    first_at = parsed_source.find(marker)
-    second_at = parsed_source.find(marker, first_at + len(marker))
-    first_script = parsed_source[first_at:second_at]
-    second_script = parsed_source[second_at:]
-    if first_script.strip() != second_script.strip():
-        raise ValueError("The two Rail Builder script copies differ; refusing an unsafe automatic edit.")
-
-    # Preserve every byte of the XML outside the CDATA payload. ElementTree is
-    # used to validate structure, not to serialize/reformat Studio metadata.
-    source_pattern = re.compile(
-        r'(<ProtectedString\b(?=[^>]*\bname=["\']Source["\'])[^>]*>)(.*?)(</ProtectedString>)',
-        re.DOTALL,
-    )
-    matches = list(source_pattern.finditer(xml_text))
-    if len(matches) != 1:
-        raise ValueError("Could not isolate exactly one raw Source element.")
-    match = matches[0]
-    inner = match.group(2)
-    cdata_open = inner.find("<![CDATA[")
-    cdata_close = inner.rfind("]]>")
-    if cdata_open < 0 or cdata_close < cdata_open + len("<![CDATA["):
-        raise ValueError("Source is not stored as a single CDATA section; refusing to reformat XML.")
-    cdata_start = cdata_open + len("<![CDATA[")
-    if inner[cdata_close + 3:].strip():
-        raise ValueError("Unexpected content after the Source CDATA section.")
-    raw_source = inner[cdata_start:cdata_close]
-    if raw_source != parsed_source:
-        raise ValueError("Raw CDATA and parsed XML source differ; refusing the edit.")
-
-    cleaned_source = raw_source[:second_at]
-    if (
-        cleaned_source.count(marker) != 1
-        or cleaned_source.count('plugin:CreateToolbar("Kxko Rail Builder")') != 1
-        or cleaned_source.count("toolbar:CreateButton(") != 1
-    ):
-        raise ValueError("The cleaned source failed its duplicate-count checks.")
-    updated_inner = inner[:cdata_start] + cleaned_source + inner[cdata_close:]
-    updated_xml = xml_text[:match.start(2)] + updated_inner + xml_text[match.end(2):]
-    verified_root = ET.fromstring(updated_xml)
-    verified_nodes = verified_root.findall(".//ProtectedString[@name='Source']")
-    verified_source = verified_nodes[0].text or ""
-    if (
-        len(verified_nodes) != 1
-        or verified_source.count(marker) != 1
-        or verified_source.count('plugin:CreateToolbar("Kxko Rail Builder")') != 1
-        or verified_source.count("toolbar:CreateButton(") != 1
-    ):
-        raise ValueError("Updated plugin XML failed structural or source verification.")
-    return updated_xml
 
 
 def owner_task_model_failure_fallback(messages, goals=None, context=None):
@@ -5761,210 +3694,6 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         }
     }
 
-def normalize_roblox_color_value(value):
-    """Convert common model colour formats into values accepted by the Studio bridge."""
-    named = {
-        "red": "#FF0000", "green": "#008000", "blue": "#0000FF",
-        "white": "#FFFFFF", "black": "#000000", "yellow": "#FFFF00",
-        "orange": "#FFA500", "purple": "#800080", "pink": "#FFC0CB",
-        "grey": "#808080", "gray": "#808080", "brown": "#A52A2A",
-        "cyan": "#00FFFF", "magenta": "#FF00FF", "lime": "#00FF00",
-        "navy": "#000080", "silver": "#C0C0C0", "maroon": "#800000",
-    }
-    if isinstance(value, str):
-        text = value.strip()
-        if text.casefold() in named:
-            return named[text.casefold()]
-        rgb = re.fullmatch(
-            r"rgb\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if rgb:
-            channels = [max(0, min(255, int(part))) for part in rgb.groups()]
-            return "#" + "".join(f"{part:02X}" for part in channels)
-        return value
-    if isinstance(value, (list, tuple)) and len(value) == 3:
-        try:
-            channels = [float(part) for part in value]
-            if any(part > 1 for part in channels):
-                channels = [max(0, min(255, part)) / 255 for part in channels]
-            return channels
-        except (TypeError, ValueError):
-            return value
-    if isinstance(value, dict):
-        keys = (
-            ("r", "g", "b") if all(key in value for key in ("r", "g", "b"))
-            else ("R", "G", "B")
-        )
-        if all(key in value for key in keys):
-            try:
-                channels = [float(value[key]) for key in keys]
-                if any(part > 1 for part in channels):
-                    channels = [max(0, min(255, part)) / 255 for part in channels]
-                return dict(zip(("r", "g", "b"), channels))
-            except (TypeError, ValueError):
-                return value
-    return value
-
-
-def coerce_roblox_color_arguments(action):
-    if not isinstance(action, dict) or action.get("type") != "roblox_studio":
-        return action
-    if action.get("operation") not in {"create_instance", "update_instance"}:
-        return action
-    raw = action.get("arguments", "{}")
-    try:
-        args = json.loads(raw) if isinstance(raw, str) else dict(raw)
-    except (TypeError, ValueError):
-        return action
-    properties = args.get("properties")
-    if isinstance(properties, dict):
-        for key in (
-            "Color", "TextColor3", "ImageColor3", "BackgroundColor3",
-            "BorderColor3", "TextStrokeColor3",
-        ):
-            if key in properties:
-                properties[key] = normalize_roblox_color_value(properties[key])
-        action["arguments"] = json.dumps(args, separators=(",", ":"), ensure_ascii=False)
-    return action
-
-
-def recover_rail_builder_file_action(action, enabled, context=None):
-    """Keep Rail Builder edits on the known source without converting failed edits into repeated reads.
-
-    A first discovery/read is redirected to the exact managed source. Once that
-    source is cached, a complete write_file is normalized to edit_file because
-    the target already exists. Incomplete edits are left intact so validation
-    reports the missing field instead of silently rereading the same file.
-    """
-    if not enabled or not isinstance(action, dict):
-        return None
-
-    kind = action.get("type")
-    if kind not in {
-        "write_file", "edit_file", "read_file",
-        "list_external_files", "list_files",
-    }:
-        return None
-
-    target = "roblox_studio/KxkoRailBuilder.plugin.lua"
-    previous_read = (context or {}).get("previous_file_read")
-    has_cached_source = (
-        isinstance(previous_read, dict)
-        and str(previous_read.get("path", "")).replace("\\", "/").casefold()
-        == target.casefold()
-        and isinstance(previous_read.get("content"), str)
-        and bool(previous_read.get("content"))
-        and not previous_read.get("truncated")
-    )
-    raw_path = action.get("path")
-    normalized_path = (
-        str(raw_path).replace("\\", "/").casefold()
-        if isinstance(raw_path, str) else ""
-    )
-    content = action.get("content")
-
-    if has_cached_source:
-        if kind == "write_file":
-            # The target already exists, so a well-formed write is an edit.
-            # A missing content field must reach validation as an error; never
-            # turn it into another successful read that makes no task progress.
-            if isinstance(content, str) and content and normalized_path in {"", target.casefold()}:
-                return {"type": "edit_file", "path": target, "content": content}
-            if normalized_path == target.casefold() and not isinstance(content, str):
-                return action
-            return {"type": "invalid_rail_builder_target"}
-        if kind == "edit_file":
-            if normalized_path == target.casefold() and isinstance(content, str):
-                return None
-            return {"type": "invalid_rail_builder_target"}
-        if kind == "read_file" and normalized_path == target.casefold():
-            return None
-        return {"type": "invalid_rail_builder_target"}
-
-    # Before the exact source has been read, keep all file work scoped to it.
-    if (
-        kind == "read_file"
-        and normalized_path == target.casefold()
-    ):
-        return None
-    return {"type": "read_file", "path": target}
-
-
-def coerce_model_action(action):
-    """Drop harmless extra keys and coerce numeric strings so a small model can act."""
-    if not isinstance(action, dict):
-        return action
-    kind = action.get("type")
-    if not isinstance(kind, str) or kind not in ACTION_FIELDS:
-        return action
-    extra = set(action) - ACTION_FIELDS[kind] - {"type"}
-    if extra & DANGEROUS_ACTION_FIELDS:
-        return action
-    coerced = {"type": kind}
-    for field in ACTION_FIELDS[kind]:
-        if field not in action:
-            continue
-        value = action[field]
-        if field in {"id", "task_id", "project_db_id", "x", "y"} and isinstance(value, str):
-            text = value.strip()
-            if text.isdigit():
-                value = int(text)
-        coerced[field] = value
-
-    if kind == "roblox_studio":
-        coerced = coerce_roblox_color_arguments(coerced)
-
-    # Task status is managed by the project database, not accepted as model
-    # input during plan creation. Strip harmless status/metadata keys from
-    # nested task objects rather than rejecting an otherwise valid plan.
-    if kind == "create_project_plan" and isinstance(coerced.get("tasks"), list):
-        coerced["tasks"] = [
-            {key: task[key] for key in ("title", "description") if key in task}
-            if isinstance(task, dict) else task
-            for task in coerced["tasks"]
-        ]
-    return coerced
-
-
-def summarize_workspace(files):
-    if not isinstance(files, list):
-        return {"file_count": 0, "notable_files": [], "blender_scene_ids": []}
-    blender_ids = []
-    notable = []
-    for raw in files:
-        if not isinstance(raw, str):
-            continue
-        normalized = raw.replace("\\", "/")
-        parts = Path(normalized).parts
-        if len(parts) >= 2 and parts[0] in {"blender", "blender_incremental_test_3ch3prdw"}:
-            scene = parts[1]
-            if scene.startswith("scene_") and scene not in blender_ids:
-                blender_ids.append(scene)
-            continue
-        notable.append(normalized)
-    return {
-        "file_count": len(files),
-        "notable_files": notable[:40],
-        "blender_scene_ids": blender_ids[:20],
-        "already_listed": True,
-    }
-
-
-def compact_memory(rows, limit=8, chars=220):
-    compact = []
-    for row in rows[:limit]:
-        if not isinstance(row, (list, tuple)) or len(row) < 3:
-            continue
-        compact.append({
-            "time": row[0],
-            "category": row[1],
-            "content": str(row[2])[:chars],
-        })
-    return compact
-
-
 def discover_blender_projects(workspace=None):
     """Find valid persistent Blender projects already present in the workspace."""
     root = Path(workspace or WORKSPACE).resolve()
@@ -6040,61 +3769,6 @@ def link_existing_blender_projects(projects, workspace=None):
                 project.get("name"), "->", candidate["project_id"]
             )
     return projects
-
-
-def project_work_instruction(focus_items):
-    """Balance open-ended autonomy with meaningful progress on existing work."""
-    focus_lines = []
-    for item in focus_items[:4]:
-        task = item.get("task") or {}
-        title = str(item.get("project_name") or "Existing project")
-        task_title = str(task.get("title") or "").strip()
-        if task_title:
-            focus_lines.append(title + ": " + task_title)
-    focus_text = (
-        "Potential existing work (choose only if it is the most useful next step): "
-        + "; ".join(focus_lines) + ". "
-        if focus_lines else ""
-    )
-    return (
-        "Choose the next useful action independently using your knowledge, interests, "
-        "recent experience, available tools, and the owner's standing preferences. "
-        + focus_text
-        + "Balance exploration with revisiting and improving previous work. "
-        "Treat active project tasks as context, not commands; do not create duplicate "
-        "projects or duplicate plans for work that already has an active project. "
-        "Use previous_evaluations and recent_actions to avoid repeating work or advice. "
-        "If research has already answered a question, stop researching and make a concrete "
-        "artifact or implementation step. For an existing website/diary project, prefer "
-        "creating new files with write_file and updating existing text files with edit_file. "
-        "Use read_file to inspect source, then edit_file to replace its complete content; "
-        "write_file is only for new paths and never overwrites existing files. "
-        "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, scenery_batch, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. Every Lua script you write is syntax-validated first (block/end balance, repeat/until, delimiters, unterminated strings/comments); a truncated or malformed script is rejected before it reaches Studio, so write complete scripts and fix the reported problem rather than retrying the same incomplete text. Use visual critique only when the current owner request permits vision; if the owner says no vision, never capture screenshots or call local/cloud vision models, and verify geometry through operation results, Explorer and text Output instead. "
-        "For serious Roblox modelling, do not settle for primitive block-outs: establish a reference-backed scale and silhouette, build named hierarchical Models, use wedges and corner wedges for architectural profiles, SpecialMesh/MeshPart assets where available, layered materials and textures, and procedural Studio scripts for repeated or curved geometry. Use scenery_batch for efficient anchored scenery chunks, and write_script for complete reusable procedural builders when geometry is too complex for a flat part list; never attempt the unsupported execute operation. Keep geometry intentional, varied, aligned and performant, avoid overlapping filler parts, and use visual QA plus Explorer/output evidence to identify and correct defects over multiple passes whenever vision is permitted. "
-        "For serious Blender modelling, treat the first render as a draft rather than a finished deliverable. Plan proportions and silhouette, use custom meshes for designed forms and curves for cables, pipes, rails and trim, use topology operations and non-destructive modifiers, smooth/bevel only where physically appropriate, organise collections and object names, create deliberate UVs and material-node networks, and set a useful camera and lighting rig. Inspect existing .blend files before editing, preserve existing work, render and inspect the result, then make targeted corrections in successive passes; do not claim visual quality without render evidence. The trusted Blender tools accept structured geometry and operations, not arbitrary model-supplied Python; use their supported geometry, curve, text, topology, modifier, UV and shader capabilities instead of trying to bypass the validator. "
-        "Prefer complete, coherent assets with strong proportions, clean topology, believable materials, useful detail and good presentation over raw object counts. When a job is large, split it into logical stages and continue across cycles rather than stopping at the first successful batch. "
-        "Follow explicit owner instructions first and respect all tool permissions and safety limits."
-    )
-
-
-def clean_previous_work_goal(value, limit=220):
-    """Strip repeated autonomous prefixes from a previously generated goal."""
-    text = str(value or "").strip()
-    prefixes = ("self-directed initiative:",)
-    changed = True
-    while changed:
-        changed = False
-        for prefix in prefixes:
-            if text.casefold().startswith(prefix):
-                text = text[len(prefix):].strip()
-                changed = True
-    parts = [
-        part.strip() for part in text.split(" / ")
-        if part.strip()
-        and not re.fullmatch(r"(?i)kxko\s+v2\s+autonomous\s+task\s+\d+", part.strip())
-    ]
-    cleaned = " / ".join(parts) or text
-    return cleaned[:limit]
 
 
 def self_directed_work_context(all_projects=None, limit=6):
@@ -6293,45 +3967,6 @@ def run_self_directed_independent_work(
         budget,
         runtime_journal,
         task_id,
-    )
-
-
-def browser_url_requires_owner_permission(url):
-    """Return True for loopback/private/special-use destinations in a browser URL."""
-    from urllib.parse import urlsplit
-
-    try:
-        parsed = urlsplit(str(url))
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        if parsed.username or parsed.password:
-            return False
-        _ = parsed.port
-        host = parsed.hostname.rstrip(".").casefold()
-    except ValueError:
-        return False
-
-    if (
-        host == "localhost"
-        or host.endswith((".localhost", ".local", ".lan", ".internal", ".home", ".test"))
-        or "." not in host
-    ):
-        return True
-
-    try:
-        address = ipaddress.ip_address(host)
-        return not address.is_global
-    except ValueError:
-        pass
-
-    try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    return any(
-        not ipaddress.ip_address(answer[4][0]).is_global
-        for answer in answers
     )
 
 
@@ -8245,57 +5880,6 @@ do not wait for one; retry with corrected arguments or a different approach.
 """.strip()
 
 
-def _v2_redact_text(value, max_string_chars=200000):
-    """Redact secrets while preserving unambiguous ISO date/time values."""
-    text_value = str(value)
-    protected_dates = {}
-
-    def protect(match):
-        token = "__KXKO_ISO_DATE_" + str(len(protected_dates)) + "__"
-        protected_dates[token] = match.group(0)
-        return token
-
-    text_value = re.sub(
-        r"\b\d{4}-\d{2}-\d{2}(?:[T ](?:[01]\d|2[0-3]):[0-5]\d"
-        r"(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:0\d|1\d|2[0-3]):[0-5]\d)?)?\b",
-        protect,
-        text_value,
-    )
-    for pattern, replacement in _REDACTION_PATTERNS:
-        text_value = pattern.sub(replacement, text_value)
-    for token, original in protected_dates.items():
-        text_value = text_value.replace(token, original)
-    return text_value[:max_string_chars]
-
-
-def _v2_redact_value(value, max_string_chars=200000):
-    """Redact secrets recursively without corrupting task dates or tool-call JSON."""
-    if isinstance(value, str):
-        return _v2_redact_text(value, max_string_chars)
-    if isinstance(value, dict):
-        return {
-            str(key): _v2_redact_value(item, max_string_chars)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_v2_redact_value(item, max_string_chars) for item in value]
-    if isinstance(value, tuple):
-        return [_v2_redact_value(item, max_string_chars) for item in value]
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return _v2_redact_value(str(value), max_string_chars)
-
-
-def _v2_sanitise_messages(messages):
-    """Redact secrets recursively while preserving native tool-call JSON."""
-    safe = []
-    for message in list(messages or [])[-220:]:
-        if not isinstance(message, dict):
-            continue
-        safe.append(_v2_redact_value(message))
-    return safe
-
-
 def _v2_store_approval_mapping(
     action_hash, task_id, tool_call_id, *, request_id=None, event_id=None,
     remote_status=None, last_checked_at=None, tool_name=None,
@@ -8338,51 +5922,6 @@ def _v2_store_approval_mapping(
             (key, json.dumps(mapping)),
         )
     return mapping
-
-
-def _v2_find_approval_tool_reference(messages, action_hash):
-    """Find the exact native tool call corresponding to one approval result."""
-    for result_message in reversed(list(messages or [])):
-        if not isinstance(result_message, dict) or result_message.get("role") != "tool":
-            continue
-        try:
-            result = json.loads(result_message.get("content", ""))
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(result, dict) or (
-            result.get("status") != "approval_required"
-            or result.get("approval_id") != action_hash
-        ):
-            continue
-        call_id = str(result_message.get("tool_call_id") or "")
-        if not call_id:
-            continue
-        for assistant_message in reversed(list(messages or [])):
-            if not isinstance(assistant_message, dict) or assistant_message.get("role") != "assistant":
-                continue
-            for call in assistant_message.get("tool_calls", []):
-                if not isinstance(call, dict) or str(call.get("id") or "") != call_id:
-                    continue
-                function = call.get("function")
-                if not isinstance(function, dict):
-                    continue
-                name = str(function.get("name") or "")
-                try:
-                    arguments = json.loads(function.get("arguments") or "{}")
-                except (TypeError, ValueError):
-                    continue
-                if not name or not isinstance(arguments, dict):
-                    continue
-                action = {"type": name, **arguments}
-                # The tool result already binds this approval hash to this exact
-                # tool_call_id. Re-hashing reconstructed arguments is brittle
-                # because adapters may normalize optional fields.
-                return {
-                    "tool_call_id": call_id,
-                    "tool_name": name,
-                    "action": action,
-                }
-    return None
 
 
 def _v2_remove_approval_mapping(action_hash, task_id=None):
@@ -8562,409 +6101,6 @@ def _v2_queue_owner_approval(action, task_id, reason, tool_call_id=None):
         "error": error,
         "error_type": status,
     }
-
-
-def _v2_bounded_context(value, *, string_limit=2000, list_limit=8, depth=0):
-    """Bound arbitrary context data while keeping its useful structure."""
-    if depth > 5:
-        return str(value)[:300]
-    if isinstance(value, str):
-        return value[:string_limit]
-    if isinstance(value, dict):
-        return {
-            str(key)[:100]: _v2_bounded_context(
-                item,
-                string_limit=string_limit,
-                list_limit=list_limit,
-                depth=depth + 1,
-            )
-            for key, item in list(value.items())[:32]
-        }
-    if isinstance(value, (list, tuple)):
-        return [
-            _v2_bounded_context(
-                item,
-                string_limit=string_limit,
-                list_limit=list_limit,
-                depth=depth + 1,
-            )
-            for item in list(value)[-list_limit:]
-        ]
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return str(value)[:300]
-
-
-def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_text):
-    """Create a compact, secret-redacted starting prompt for a long-running task."""
-    base_context = dict(context or {})
-    base_context["instruction"] = str(task_instruction or "")[:4000]
-    compact = compact_gateway_user_context(base_context, task="complex_work")
-
-    # The legacy compactor predates the native tool-use runtime. Preserve the
-    # specific evidence the continuous agent needs without forwarding the
-    # entire local memory/workspace inventory on every new task.
-    for key in ("current_time", "cycle_number"):
-        if key in base_context:
-            compact[key] = _v2_bounded_context(base_context[key], string_limit=500)
-
-    approvals = base_context.get("pending_owner_approvals")
-    if isinstance(approvals, list):
-        compact["pending_owner_approvals"] = [
-            _v2_bounded_context(item, string_limit=600, list_limit=6)
-            for item in approvals[-8:]
-        ]
-
-    conversation = base_context.get("recent_phone_conversation")
-    if isinstance(conversation, list):
-        compact["recent_phone_conversation"] = [
-            {
-                "speaker": str(item.get("speaker", ""))[:30],
-                "time": str(item.get("time", ""))[:60],
-                "text": str(item.get("text", ""))[:1000],
-            }
-            for item in conversation[-8:]
-            if isinstance(item, dict)
-        ]
-
-    # These integration-specific snapshots carry information that is not
-    # present in the generic project/goal summary.
-    special_limits = {
-        "previous_roblox_explorer": 7000,
-        "previous_roblox_script_read": 16000,
-        "previous_roblox_action": 3500,
-        # Idle autonomy needs its real previous-work snapshot; the generic
-        # compactor would otherwise drop this key entirely.
-        "self_directed_work": 900,
-    }
-    for key, limit in special_limits.items():
-        if key in base_context and base_context[key] is not None:
-            compact[key] = _v2_bounded_context(
-                base_context[key],
-                string_limit=limit,
-                list_limit=16,
-            )
-
-    owner_messages = []
-    for row in list(owner_task_messages or [])[-4:]:
-        if not isinstance(row, (list, tuple)) or len(row) < 4:
-            continue
-        owner_messages.append({
-            "message_id": str(row[0])[:100],
-            "conversation_id": str(row[1])[:100],
-            "type": str(row[2])[:40],
-            "text": redact_sensitive(str(row[3]))[:10000],
-        })
-
-    payload = {
-        "owner_instruction": redact_sensitive(str(task_instruction or ""))[:4000],
-        "owner_messages": owner_messages,
-        "current_goal": redact_sensitive(str(goal_text or ""))[:2000],
-        "current_context": _v2_redact_value(compact, max_string_chars=20000),
-    }
-
-    # Keep one predictable request ceiling. If an unusual source snapshot is
-    # still large, discard older history before dropping task-specific evidence.
-    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
-        payload["current_context"].pop("recent_history", None)
-        payload["current_context"].pop("recent_actions", None)
-        payload["current_context"].pop("workspace", None)
-    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
-        payload["current_context"]["previous_roblox_script_read"] = _v2_bounded_context(
-            base_context.get("previous_roblox_script_read", ""),
-            string_limit=8000,
-            list_limit=8,
-        )
-        payload["owner_messages"] = owner_messages[-2:]
-    if len(json.dumps(payload, ensure_ascii=False, default=str)) > 65000:
-        payload["current_context"].pop("previous_roblox_explorer", None)
-        payload["current_context"].pop("previous_roblox_action", None)
-
-    return _v2_redact_value(payload, max_string_chars=20000)
-
-
-def continuous_agent_enabled():
-    """Use the continuous owner-task executor by default when its gateway is configured.
-
-    An explicit false environment setting remains an emergency rollback switch.
-    """
-    setting = os.environ.get("KXKO_V2_AGENT_ENABLED", "").strip().casefold()
-    if setting in {"0", "false", "no", "off"}:
-        return False
-    return bool(os.environ.get("KXKO_AGENT_SECRET", "").strip())
-
-
-def _v2_provider_retry_remaining(runtime_task, current_time=None):
-    """Avoid hammering exhausted AI providers after a transport-wide failure."""
-    checkpoint = runtime_task.get("checkpoint") if isinstance(runtime_task, dict) else {}
-    session = checkpoint.get("agent_session") if isinstance(checkpoint, dict) else {}
-    if not isinstance(session, dict):
-        return 0
-    reason = str(session.get("reason") or "")
-    if not reason.startswith((
-        "model_transport_failed",
-        "model_transport_failed_after_nvidia_escalation",
-    )):
-        return 0
-    try:
-        retry_seconds = int(os.environ.get("KXKO_V2_PROVIDER_FAILURE_BACKOFF_SECONDS", "15"))
-    except (TypeError, ValueError):
-        retry_seconds = 15
-    # Keep a short cooldown so recovery is responsive without instantly
-    # hammering providers that have just returned quota/transport failures.
-    retry_seconds = max(5, min(600, retry_seconds))
-    try:
-        failed_at = float(session.get("updated_at") or runtime_task.get("updated_at") or 0)
-    except (TypeError, ValueError):
-        failed_at = 0
-    if failed_at <= 0:
-        return 0
-    now_value = time.time() if current_time is None else float(current_time)
-    return max(0, int(retry_seconds - (now_value - failed_at)))
-
-
-def _v2_nvidia_verified_recovery_waiting():
-    """Wake the autonomous scheduler early when NVIDIA has verified a recovery handoff."""
-    state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
-    incident_db = state_dir / "recovery_incidents.sqlite3"
-    if not incident_db.exists():
-        return False
-    try:
-        with closing(sqlite3.connect(
-            f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=1
-        )) as con:
-            row = con.execute(
-                "SELECT 1 FROM incidents WHERE status IN "
-                "('verified_diagnosis_safe_to_resume','verified_main_push_owner_review') "
-                "AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1",
-                (time.time() - 1800,),
-            ).fetchone()
-        return bool(row)
-    except (sqlite3.Error, OSError):
-        return False
-
-
-def _v2_nvidia_recovery_incident(task_id, pause_reason):
-    """Read the latest independent NVIDIA incident record for this exact paused task."""
-    state_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "KxkoSync"
-    incident_db = state_dir / "recovery_incidents.sqlite3"
-    if not incident_db.exists():
-        return None
-    try:
-        with closing(sqlite3.connect(f"file:{incident_db.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
-            row = con.execute(
-                "SELECT status,diagnosis_json,updated_at FROM incidents "
-                "WHERE task_id=? AND reason=? ORDER BY updated_at DESC LIMIT 1",
-                (str(task_id), str(pause_reason)),
-            ).fetchone()
-    except (sqlite3.Error, OSError):
-        return None
-    if not row:
-        return None
-    status, raw, updated_at = row
-    try:
-        stored = json.loads(raw or "{}")
-    except (TypeError, ValueError):
-        stored = {}
-    if not isinstance(stored, dict):
-        stored = {}
-    return {
-        "status": str(status or "unknown"),
-        "diagnosis": stored,
-        "updated_at": float(updated_at or 0),
-    }
-
-
-def _v2_nvidia_restricted_alternative_handoff(incident, stored, analysis):
-    """Allow a fresh task only around a specifically denied shell action, never through it."""
-    if (
-        not isinstance(incident, dict)
-        or incident.get("status") != "diagnosed_owner_review_required"
-        or not isinstance(analysis, dict)
-        or analysis.get("requires_owner_approval") is not True
-        or analysis.get("code_change_required") is not False
-        or str(analysis.get("confidence") or "").casefold() != "high"
-        or not isinstance(analysis.get("safe_repair_plan"), list)
-        or not analysis.get("safe_repair_plan")
-        or not analysis.get("verification_plan")
-    ):
-        return None
-
-    evidence = json.dumps({
-        "root_cause": analysis.get("root_cause", ""),
-        "evidence": analysis.get("evidence", ""),
-        "safe_repair_plan": analysis.get("safe_repair_plan", []),
-    }, ensure_ascii=False, default=str).casefold()
-    # Match only a concrete host-preflight denial. Plain word co-occurrence is
-    # not enough: a diagnosis can mention "host preflight" or "run_shell" while
-    # explicitly saying no denial was recorded.
-    denial_markers = (
-        "host_preflight",
-        "host preflight denied",
-        "host preflight denial",
-        "host preflight blocked",
-        "host preflight restriction",
-        "blocked by host preflight",
-    )
-    denies_preflight = any(marker in evidence for marker in denial_markers)
-    negated = (
-        "no host preflight" in evidence
-        or "no host_preflight" in evidence
-        or "not blocked by host preflight" in evidence
-        or "no run_shell denial" in evidence
-    )
-    if "run_shell" not in evidence or not denies_preflight or negated:
-        return None
-
-    # This is deliberately not an approval-free repair. It only lets the primary
-    # agent make progress with unrelated, already-authorised tools. Any external
-    # file operation must still go through the normal exact-action owner approval.
-    return {
-        **analysis,
-        "verified_recovery": {
-            "mode": "restricted_alternative",
-            "code_change_required": False,
-            "owner_approval_required": True,
-            "blocked_operations": ["run_shell"],
-            "nvidia_model": stored.get("model"),
-            "verified_at": incident.get("updated_at"),
-        },
-    }
-
-
-def _v2_nvidia_safe_recovery_diagnosis(task_id, pause_reason):
-    """Return a verified recovery handoff or a tightly restricted alternative path."""
-    incident = _v2_nvidia_recovery_incident(task_id, pause_reason)
-    if not incident:
-        return None
-    stored = incident.get("diagnosis", {})
-    if not isinstance(stored, dict):
-        return None
-    analysis = stored.get("analysis", {})
-    if not isinstance(analysis, dict):
-        return None
-
-    restricted = _v2_nvidia_restricted_alternative_handoff(incident, stored, analysis)
-    if restricted is not None:
-        return restricted
-
-    strict_gate = (
-        analysis.get("requires_owner_approval") is False
-        and str(analysis.get("confidence") or "").casefold() == "high"
-    )
-    approved_repair_gate = (
-        incident.get("status") == "verified_main_push_owner_review"
-        and stored.get("owner_approval_active") is True
-        and isinstance(analysis.get("confidence_score"), (int, float))
-        and not isinstance(analysis.get("confidence_score"), bool)
-        and 25 <= analysis.get("confidence_score") <= 100
-    )
-    common_gate = (
-        (strict_gate or approved_repair_gate)
-        and isinstance(analysis.get("safe_repair_plan"), list)
-        and bool(analysis.get("safe_repair_plan"))
-        and bool(analysis.get("verification_plan"))
-    )
-    if not common_gate:
-        return None
-
-    if incident.get("status") in {
-        "verified_diagnosis_safe_to_resume",
-        "diagnosed_no_code_change_required",
-    }:
-        if analysis.get("code_change_required") is not False:
-            return None
-        return {
-            **analysis,
-            "verified_recovery": {
-                "mode": "diagnosis_only",
-                "code_change_required": False,
-                "nvidia_model": stored.get("model"),
-                "verified_at": incident.get("updated_at"),
-            },
-        }
-
-    if incident.get("status") == "verified_main_push_owner_review":
-        repair = stored.get("repair", {})
-        if (
-            not isinstance(repair, dict)
-            or analysis.get("code_change_required") is not True
-            or repair.get("pushed_to_main") is not True
-            or repair.get("force_pushed") is not False
-        ):
-            return None
-        return {
-            **analysis,
-            "verified_recovery": {
-                "mode": "tested_code_repair",
-                "branch": "main",
-                "changed_files": repair.get("changed_files", []),
-                "verification": repair.get("verification"),
-                "nvidia_model": stored.get("model"),
-                "verified_at": incident.get("updated_at"),
-            },
-        }
-    return None
-
-
-def _v2_nvidia_recovery_hold_details(task_id, pause_reason):
-    """Describe why the supervisor has not authorised a recovery handoff."""
-    incident = _v2_nvidia_recovery_incident(task_id, pause_reason)
-    if not incident:
-        return "No matching incident record is available in the supervisor journal."
-    stored = incident.get("diagnosis", {})
-    analysis = stored.get("analysis", {}) if isinstance(stored, dict) else {}
-    repair = stored.get("repair", {}) if isinstance(stored, dict) else {}
-    parts = ["supervisor_status=" + str(incident.get("status") or "unknown")]
-    if isinstance(analysis, dict):
-        if analysis.get("confidence") is not None:
-            parts.append("confidence=" + str(analysis.get("confidence")))
-        if analysis.get("requires_owner_approval") is not None:
-            parts.append("requires_owner_approval=" + str(analysis.get("requires_owner_approval")))
-        if analysis.get("code_change_required") is not None:
-            parts.append("code_change_required=" + str(analysis.get("code_change_required")))
-        root_cause = str(analysis.get("root_cause") or analysis.get("diagnosis") or "").strip()
-        if root_cause:
-            parts.append("diagnosis=" + redact_sensitive(root_cause)[:350])
-    if isinstance(repair, dict) and repair.get("error"):
-        parts.append("repair=" + redact_sensitive(str(repair.get("error")))[:500])
-    return " | ".join(parts)
-
-
-def _v2_owner_status_reply(result, goal_text):
-    """Return an honest owner-facing update when a V2 session has no final text."""
-    def value(name, default=""):
-        return result.get(name, default) if isinstance(result, dict) else getattr(result, name, default)
-
-    content = value("content", "")
-    if isinstance(content, str) and content.strip():
-        return redact_sensitive(content).strip()[:4000]
-
-    status = str(value("status", "paused") or "paused")
-    reason = redact_sensitive(str(value("reason", "") or "")).strip()[:500]
-    goal = str(goal_text or "the active task").strip()[:240]
-    if status == "approval_required":
-        return (
-            "I’m paused at an owner-permission checkpoint while I verify the live status "
-            "of an earlier operation for " + goal + ". I have not repeated the protected "
-            "operation. I’ll continue once its permission state is resolved."
-        )
-    if status == "paused":
-        detail = "Reason: " + reason if reason else "The current work cycle reached a safe pause."
-        return (
-            "I had to pause " + goal + ". " + detail +
-            " The task checkpoint is saved, so I can resume without starting over."
-        )
-    if status == "cancelled":
-        return "I stopped the current session for " + goal + ". No further operation was started."
-    if status == "completed":
-        return (
-            "The session for " + goal +
-            " ended, but it did not return a written summary. I’m checking the saved activity "
-            "before claiming the work is complete."
-        )
-    detail = "Reason: " + reason if reason else "No additional detail was returned."
-    return "The session for " + goal + " ended with status " + status + ". " + detail
 
 
 def _v2_queue_diary_entry(task_id, category, body, source_key):

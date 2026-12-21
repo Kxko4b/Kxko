@@ -1,0 +1,382 @@
+"""Supabase-backed tool transport: native tools first, decision gateway fallback."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any
+
+from .compaction import CompactionMixin
+from .local_fallback import LocalFallbackMixin
+from .fallback import FallbackMixin
+
+
+class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
+    """Use native OpenRouter tools first, then the multi-provider decision gateway.
+
+    The native tool endpoint currently uses OpenRouter's tool-capable catalogue.
+    If that route is unavailable, the secondary AI Assist endpoint can obtain a
+    structured next-action decision from the other configured providers. The
+    host still validates and executes every returned action exactly as usual.
+    API credentials stay server-side.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str | None = None,
+        fallback_url: str | None = None,
+        agent_secret: str | None = None,
+        model: str | None = None,
+        profile: str = "fast",
+        timeout_seconds: int = 180,
+        fallback_timeout_seconds: int = 90,
+        local_url: str | None = None,
+        local_model: str | None = None,
+        local_timeout_seconds: int | None = None,
+    ):
+        self.url = (
+            url
+            or os.environ.get(
+                "KXKO_AGENT_V2_URL",
+                "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-agent-v2",
+            )
+        ).strip()
+        self.fallback_url = (
+            fallback_url
+            or os.environ.get(
+                "KXKO_AI_ASSIST_URL",
+                "https://ggewdpazpeoielbqrcgm.supabase.co/functions/v1/kxko-ai-assist",
+            )
+        ).strip()
+        self.agent_secret = (
+            agent_secret if agent_secret is not None
+            else os.environ.get("KXKO_AGENT_SECRET", "")
+        ).strip()
+        self.model = (
+            model if model is not None
+            else os.environ.get("KXKO_AGENT_MODEL", "openrouter/free")
+        ).strip() or "openrouter/free"
+        self.profile = profile if profile in {"fast", "owner_decision", "engineering", "research", "evaluation"} else "fast"
+        self.timeout_seconds = max(10, min(900, int(timeout_seconds)))
+        self.fallback_timeout_seconds = max(10, min(180, int(fallback_timeout_seconds)))
+        self.local_url = (
+            local_url
+            or os.environ.get("KXKO_LOCAL_OLLAMA_URL", "http://127.0.0.1:11434")
+        ).strip().rstrip("/")
+        self.local_model = (
+            local_model
+            or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "qwen3:4b")
+        ).strip()
+        self.local_timeout_seconds = None if local_timeout_seconds is None else max(10, int(local_timeout_seconds))
+        self._assist_only = False
+        self._fallback_turns = 0
+        # Memoised prompt-cache key: system prompt + tool catalogue are stable
+        # for the whole session, so avoid re-serialising the catalogue every turn.
+        self._prompt_cache_memo: dict[str, Any] | None = None
+
+    def _derive_prompt_cache_key(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+    ) -> str:
+        """Derive a stable cache key for the pre-generated system prompt + tools.
+
+        The key only changes when the system text or tool catalogue changes, so
+        repeated tool-decision turns reuse the memo instead of JSON-encoding the
+        entire tool catalogue again.
+        """
+        system = messages[0].get("content") if messages else ""
+        memo = self._prompt_cache_memo
+        if (
+            isinstance(system, str)
+            and memo is not None
+            and memo["system"] == system
+            and memo["tools_id"] == id(tools)
+            and memo["tools_len"] == len(tools)
+        ):
+            return memo["key"]
+        cache_source = json.dumps(
+            {"system": system, "tools": tools},
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        key = hashlib.sha256(cache_source.encode("utf-8")).hexdigest()[:40]
+        if isinstance(system, str):
+            self._prompt_cache_memo = {
+                "system": system,
+                "tools_id": id(tools),
+                "tools_len": len(tools),
+                "key": key,
+            }
+        return key
+
+    def __call__(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        if self._is_local_file_maintenance(messages):
+            # A local-only maintenance task must not consume hosted API quota.
+            # If Ollama is unavailable, pause with a visible error instead of
+            # silently sending private filesystem work to a cloud provider.
+            return self._local_ollama_decision(messages, tools)
+        if not self.url:
+            raise RuntimeError("KXKO_AGENT_V2_URL is not configured.")
+        if not self.agent_secret:
+            raise RuntimeError("KXKO_AGENT_SECRET is not configured.")
+
+        # Once the native OpenRouter route fails, stay on the multi-provider
+        # transport for this conversation. Probe the native route every fifth
+        # turn so recovery is detected without wasting a failed request each turn.
+        if self._assist_only:
+            self._fallback_turns += 1
+            if self._fallback_turns % 5 != 0:
+                fallback_reason = "native tool gateway is in cooldown after a recent upstream failure"
+                try:
+                    result = self._multi_provider_fallback(messages, tools, fallback_reason)
+                    result["fallback_from"] = "kxko-agent-v2"
+                    result["fallback_reason"] = "native_gateway_cooldown"
+                    return result
+                except Exception as hosted_error:
+                    print(
+                        "KXKO HOSTED FALLBACK FAILED; switching to local Ollama:",
+                        str(hosted_error)[:700],
+                    )
+                    result = self._local_ollama_decision(messages, tools)
+                    result["fallback_from"] = "hosted_ai_assist"
+                    result["fallback_reason"] = str(hosted_error)[:700]
+                    result["local_fallback"] = True
+                    return result
+            primary = self.model
+        else:
+            primary = (model or self.model).strip()
+
+        configured_fallbacks = [
+            item.strip()
+            for item in os.environ.get("KXKO_AGENT_MODEL_FALLBACKS", "").split(",")
+            if item.strip()
+        ]
+        candidates = list(dict.fromkeys([primary, *configured_fallbacks]))
+        last_quota_error = None
+        fallback_reason = None
+
+        # Give the provider a stable handle for the pre-generated prefix. The
+        # system prompt and tool catalogue are the same on every action, so the
+        # gateway can cache them once instead of paying to re-read them for
+        # every single tool decision.
+        prompt_cache_key = self._derive_prompt_cache_key(messages, tools)
+        prompt_cache_enabled = (
+            os.environ.get("KXKO_AGENT_PROMPT_CACHE", "1").strip().lower()
+            not in {"0", "false", "off", "no"}
+        )
+
+        for candidate in candidates:
+            request_payload = {
+                "messages": messages,
+                "tools": tools,
+                "model": candidate,
+                "parallel_tool_calls": True,
+                "profile": self.profile,
+                "prompt_cache_key": prompt_cache_key,
+                "prompt_cache": prompt_cache_enabled,
+            }
+            request = urllib.request.Request(
+                self.url,
+                data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "x-kxko-agent-key": self.agent_secret,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                    raw = response.read().decode("utf-8", errors="replace")
+                    status = getattr(response, "status", 200)
+            except urllib.error.HTTPError as error:
+                raw = error.read().decode("utf-8", errors="replace")
+                status = error.code
+                try:
+                    error_payload = json.loads(raw)
+                    detail = error_payload.get("error") or error_payload.get("message") or raw[:4000]
+                    upstream_attempts = error_payload.get("attempts")
+                    if isinstance(upstream_attempts, list):
+                        upstream_details = [
+                            str(item.get("detail") or "")[:500]
+                            for item in upstream_attempts[:8]
+                            if isinstance(item, dict)
+                        ]
+                        if upstream_details:
+                            detail = str(detail)[:1800] + " | upstream attempts: " + " ; ".join(upstream_details)
+                except ValueError:
+                    detail = raw[:4000]
+
+                if self._is_context_overflow_error(detail):
+                    compacted = self._compact_messages_for_context(messages, 22000)
+                    if compacted == messages:
+                        fallback_reason = (
+                            "context overflow; no additional safe compaction was possible: "
+                            + str(detail)[:1200]
+                        )
+                        break
+
+                    before_chars = sum(
+                        len(json.dumps(item, ensure_ascii=False, default=str)) for item in messages
+                    )
+                    after_chars = sum(
+                        len(json.dumps(item, ensure_ascii=False, default=str)) for item in compacted
+                    )
+                    print(
+                        "KXKO CONTEXT RECOVERY | provider=" + candidate
+                        + " | before_chars=" + str(before_chars)
+                        + " | after_chars=" + str(after_chars)
+                    )
+                    messages = compacted
+                    request_payload["messages"] = messages
+                    retry_request = urllib.request.Request(
+                        self.url,
+                        data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                            "x-kxko-agent-key": self.agent_secret,
+                        },
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(retry_request, timeout=self.timeout_seconds) as retry_response:
+                            raw = retry_response.read().decode("utf-8", errors="replace")
+                            status = getattr(retry_response, "status", 200)
+                    except urllib.error.HTTPError as retry_error:
+                        raw = retry_error.read().decode("utf-8", errors="replace")
+                        status = retry_error.code
+                        try:
+                            retry_payload = json.loads(raw)
+                            detail = retry_payload.get("error") or retry_payload.get("message") or raw[:4000]
+                        except ValueError:
+                            detail = raw[:4000]
+                        if status in {401, 403}:
+                            raise RuntimeError(
+                                "Kxko V2 agent gateway HTTP " + str(status)
+                                + " after context compaction: " + str(detail)[:2000]
+                            ) from retry_error
+                        fallback_reason = (
+                            "context overflow remained after compaction; HTTP "
+                            + str(status) + ": " + str(detail)[:1200]
+                        )
+                        break
+                    except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
+                        fallback_reason = (
+                            "context overflow after compaction; retry transport failed: "
+                            + type(retry_error).__name__ + ": " + str(retry_error)[:700]
+                        )
+                        break
+                    if status >= 400:
+                        fallback_reason = (
+                            "context recovery retry returned HTTP " + str(status)
+                            + ": " + str(raw)[:1200]
+                        )
+                        break
+                    # A successful compacted response continues through the
+                    # normal response parser below.
+                else:
+                    if error.code in {402, 429, 503} and candidate != candidates[-1]:
+                        last_quota_error = (
+                            "model=" + candidate + " HTTP " + str(error.code) + ": " + str(detail)[:1000]
+                        )
+                        continue
+
+                    detail_folded = str(detail).casefold()
+                    catalogue_unavailable = (
+                        error.code == 400
+                        and any(marker in detail_folded for marker in (
+                            "no currently available free model",
+                            "not listed as supporting native tool calls",
+                            "paid models are disabled",
+                        ))
+                    )
+                    if error.code in {402, 429, 502, 503, 504} or catalogue_unavailable:
+                        fallback_reason = (
+                            "primary model=" + candidate + " HTTP " + str(error.code)
+                            + ": " + str(detail)[:1500]
+                        )
+                        break
+
+                    raise RuntimeError(
+                        "Kxko V2 agent gateway HTTP " + str(error.code) + " for model "
+                        + candidate + ": " + str(detail)[:4000]
+                    ) from error
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                fallback_reason = (
+                    "primary model=" + candidate + " transport failure: "
+                    + type(error).__name__ + ": " + str(error)[:1000]
+                )
+                break
+
+            try:
+                result = json.loads(raw)
+            except ValueError as error:
+                raise RuntimeError(
+                    "Kxko V2 agent gateway returned invalid JSON (HTTP "
+                    + str(status) + ")."
+                ) from error
+            if not isinstance(result, dict):
+                raise RuntimeError("Kxko V2 agent gateway returned a non-object response.")
+            if result.get("error"):
+                raise RuntimeError("Kxko V2 agent gateway: " + str(result["error"])[:4000])
+            if not isinstance(result.get("message"), dict):
+                raise RuntimeError("Kxko V2 agent gateway response has no assistant message.")
+            if candidate != primary:
+                result["quota_fallback_from"] = primary
+                result["quota_fallback_to"] = candidate
+            self._assist_only = False
+            self._fallback_turns = 0
+            return result
+
+        if fallback_reason:
+            try:
+                result = self._multi_provider_fallback(messages, tools, fallback_reason)
+                result["fallback_from"] = "kxko-agent-v2"
+                result["fallback_reason"] = fallback_reason
+                self._assist_only = True
+                self._fallback_turns = 0
+                return result
+            except Exception as hosted_error:
+                hosted_message = str(hosted_error)
+                # Deterministic rejections must surface loudly instead of being
+                # masked by a local retry: an unregistered tool call is a hard
+                # safety rejection, and 401/403 mean bad credentials that no
+                # fallback provider can fix.
+                if (
+                    "unregistered tool" in hosted_message
+                    or "HTTP 401" in hosted_message
+                    or "HTTP 403" in hosted_message
+                ):
+                    raise
+                print(
+                    "KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:",
+                    str(hosted_error)[:700],
+                )
+                result = self._local_ollama_decision(messages, tools)
+                result["fallback_from"] = "hosted_ai_assist"
+                result["fallback_reason"] = str(hosted_error)[:700]
+                result["local_fallback"] = True
+                self._assist_only = True
+                self._fallback_turns = 0
+                return result
+
+        raise RuntimeError(
+            "All configured native-tool models exhausted their daily/provider quota. "
+            + str(last_quota_error or "")
+        )
+
+
+# Bind the forward reference used by the compaction mixin.
+from . import compaction as _compaction  # noqa: E402
+
+_compaction.SupabaseToolTransport = SupabaseToolTransport

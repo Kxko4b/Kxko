@@ -11,16 +11,25 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "kxko.py"
 
 
+DOMAIN_SOURCES = sorted((ROOT / "kxko_domains").glob("*.py"))
+
+
 def load_functions(*names, extra_globals=None):
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    nodes = [
-        node for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in names
-    ]
-    found = {node.name for node in nodes}
-    if found != set(names):
-        raise AssertionError(f"Missing functions: {set(names) - found}")
+    remaining = set(names)
+    nodes = []
+    for source in [SOURCE, *DOMAIN_SOURCES]:
+        if not remaining:
+            break
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in remaining
+            ):
+                nodes.append(node)
+                remaining.discard(node.name)
+    if remaining:
+        raise AssertionError(f"Missing functions: {remaining}")
     namespace = {"__builtins__": __builtins__}
     namespace.update(extra_globals or {})
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)

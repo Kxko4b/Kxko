@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "kxko.py").read_text(encoding="utf-8")
+ROBLOX_DOMAIN_SOURCE = (ROOT / "kxko_domains" / "roblox.py").read_text(encoding="utf-8")
 
 
 class RobloxTaskFilesystemAccessTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
         )
 
     def test_feature_development_goal_is_not_classified_as_visibility_repair(self):
-        tree = ast.parse(SOURCE)
+        tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
         function = next(
             node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -67,7 +68,7 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
         self.assertFalse(is_feature_work([(1, "Roblox game development in Place1", "active")]))
 
     def test_feature_work_exposes_source_editing_and_hides_unrelated_tools(self):
-        tree = ast.parse(SOURCE)
+        tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
         function = next(
             node for node in tree.body
             if isinstance(node, ast.FunctionDef)
@@ -103,7 +104,7 @@ class RobloxTaskFilesystemAccessTests(unittest.TestCase):
         self.assertIn("rail_builder_feature_work_directive", SOURCE)
 
     def test_owner_can_cancel_studio_integration_without_cancelling_plugin_development(self):
-        tree = ast.parse(SOURCE)
+        tree = ast.parse(ROBLOX_DOMAIN_SOURCE)
         function = next(
             node for node in tree.body
             if isinstance(node, ast.FunctionDef)

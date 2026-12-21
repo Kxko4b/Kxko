@@ -1,0 +1,441 @@
+"""Local Ollama decision fallback used when hosted gateways are unavailable."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any
+
+
+class LocalFallbackMixin:
+    @classmethod
+    def _is_local_file_maintenance(cls, messages: list[dict[str, Any]]) -> bool:
+        """Route clearly local file/desktop housekeeping away from paid APIs."""
+        text = cls._conversation_text(messages)
+        local_intent = (
+            "file explorer", "windows explorer", "organize my files", "organise my files",
+            "sort my files", "sort files", "rename my files", "rename files",
+            "move my files", "move files", "clean up my files", "clean up files",
+            "organize folders", "organise folders", "folder organization",
+            "folder organisation", "desktop cleanup", "downloads folder",
+            "documents folder", "local file management", "local files",
+        )
+        online_intent = (
+            "search the web", "web search", "internet", "online research",
+            "latest news", "current prices", "github", "browser_search",
+            "browser_open", "api integration", "remote server",
+        )
+        return any(marker in text for marker in local_intent) and not any(
+            marker in text for marker in online_intent
+        )
+
+    @staticmethod
+    def _ollama_compatible_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert OpenAI-style tool-call history into Ollama's object arguments format."""
+        try:
+            copied = json.loads(json.dumps(messages, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            copied = [dict(item) for item in messages if isinstance(item, dict)]
+
+        cleaned: list[dict[str, Any]] = []
+        valid_call_ids: set[str] = set()
+        for item in copied:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            if role == "assistant" and isinstance(item.get("tool_calls"), list):
+                valid_calls = []
+                for call in item["tool_calls"]:
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get("function")
+                    if not isinstance(function, dict):
+                        continue
+                    arguments = function.get("arguments", {})
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except (TypeError, ValueError):
+                            # A truncated historical call must not poison the
+                            # emergency local request; its orphan tool result is
+                            # removed below as well.
+                            continue
+                    if not isinstance(arguments, dict):
+                        continue
+                    call["function"]["arguments"] = arguments
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and call_id:
+                        valid_call_ids.add(call_id)
+                    valid_calls.append(call)
+                item["tool_calls"] = valid_calls
+                if not valid_calls:
+                    item.pop("tool_calls", None)
+                    if item.get("content") is None:
+                        item["content"] = (
+                            "[A malformed earlier tool call was omitted during local fallback.]"
+                        )
+            elif role == "tool":
+                call_id = item.get("tool_call_id")
+                if call_id and call_id not in valid_call_ids:
+                    continue
+            cleaned.append(item)
+        return cleaned
+
+    def _local_ollama_decision(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run a local-only tool decision; this method never contacts a hosted API."""
+        allowed_local_tools = {
+            "list_files", "read_file", "write_file", "edit_file",
+            "list_applications", "get_active_window", "observe_desktop",
+            "open_application", "roblox_studio",
+            "phone_reply", "phone_question", "phone_notification", "phone_thought",
+            "browser_search", "browser_open",
+            "inspect_blender_file", "add_blender_objects_to_file",
+            "list_blender_projects", "create_blender_scene",
+            "add_blender_objects", "save_blender_project",
+        }
+        local_tools = [
+            item for item in tools
+            if isinstance(item, dict)
+            and isinstance(item.get("function"), dict)
+            and item["function"].get("name") in allowed_local_tools
+        ]
+        if not local_tools:
+            raise RuntimeError(
+                "Local-only task selected, but no approved local file/desktop tools are registered."
+            )
+        # Local fallback must not inherit the entire hosted transcript, but the
+        # tiny local model still needs the original system rules, the owner's
+        # task/goal, durable task memory and the newest real tool evidence.
+        # Repeated empty assistant turns and completion-check noise previously
+        # crowded out every useful observation.
+        prepared = self._ollama_compatible_messages(
+            [dict(item) for item in messages if isinstance(item, dict)]
+        )
+        filtered: list[dict[str, Any]] = []
+        for item in prepared:
+            role = item.get("role")
+            content = item.get("content")
+            if role == "assistant" and not item.get("tool_calls") and not (
+                isinstance(content, str) and content.strip()
+            ):
+                continue
+            if role == "system" and isinstance(content, str) and content.startswith(
+                "The host-side completion check did not verify"
+            ):
+                continue
+            filtered.append(item)
+        # Keep only the newest copy of identical system reminders.
+        deduped: list[dict[str, Any]] = []
+        seen_system: set[str] = set()
+        for item in reversed(filtered):
+            if item.get("role") == "system" and isinstance(item.get("content"), str):
+                if item["content"] in seen_system:
+                    continue
+                seen_system.add(item["content"])
+            deduped.append(item)
+        deduped.reverse()
+        filtered = deduped
+
+        first_system = next(
+            (item for item in filtered if item.get("role") == "system"), None
+        )
+        first_owner = next(
+            (item for item in filtered if item.get("role") == "user"), None
+        )
+        task_memory = [
+            item for item in filtered
+            if item.get("role") == "system"
+            and isinstance(item.get("content"), str)
+            and (
+                item["content"].startswith("<!-- KXKO TASK MEMORY START -->")
+                or item["content"].startswith("TASK MEMORY")
+            )
+        ][-2:]
+        protected_ids = {
+            id(item) for item in [first_system, first_owner, *task_memory]
+            if item is not None
+        }
+        remaining_messages = [
+            item for item in filtered if id(item) not in protected_ids
+        ]
+        tail = remaining_messages[-8:]
+        tail_ids = {id(item) for item in tail}
+        # Include the two most recent successful earlier observations with
+        # their assistant tool-call envelopes so the local model knows what
+        # already worked (for example discovered .blend project paths).
+        earlier_pair_indexes: list[int] = []
+        successful_seen = 0
+        for index in range(len(remaining_messages) - 1, -1, -1):
+            item = remaining_messages[index]
+            if id(item) in tail_ids or item.get("role") != "tool":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str):
+                continue
+            looks_successful = (
+                '"success": true' in content.casefold()
+                or item.get("name") == "list_blender_projects"
+            )
+            if not looks_successful:
+                continue
+            pair = [index]
+            if index > 0 and remaining_messages[index - 1].get("role") == "assistant":
+                pair.insert(0, index - 1)
+            earlier_pair_indexes = pair + earlier_pair_indexes
+            successful_seen += 1
+            if successful_seen >= 2:
+                break
+        earlier_selected = [remaining_messages[index] for index in earlier_pair_indexes]
+        local_messages = [
+            item for item in [first_system, first_owner, *task_memory, *earlier_selected, *tail]
+            if item is not None
+        ]
+
+        def clip_middle(text: str, limit: int) -> str:
+            if len(text) <= limit:
+                return text
+            if limit <= 100:
+                return text[:limit]
+            tail_len = min(220, max(40, limit // 4))
+            return (
+                text[: max(1, limit - tail_len - 38)]
+                + "\n[Earlier local context truncated]\n"
+                + text[-tail_len:]
+            )
+
+        def compact_local_task(content: Any, limit: int = 3000) -> str | None:
+            """Keep the authoritative owner goal and relevant task state for the small model."""
+            if not isinstance(content, str):
+                return None
+            try:
+                payload = json.loads(content)
+            except (TypeError, ValueError):
+                return clip_middle(content, limit)
+            if not isinstance(payload, dict):
+                return clip_middle(content, limit)
+            essential: dict[str, Any] = {}
+            for key in ("owner_instruction", "owner_messages", "current_goal"):
+                if key in payload:
+                    value = payload[key]
+                    if key == "owner_messages" and isinstance(value, list):
+                        essential[key] = value[-3:]
+                    else:
+                        essential[key] = value
+            context = payload.get("current_context")
+            if isinstance(context, dict):
+                keep_context: dict[str, Any] = {}
+                # Do not carry stale unrelated recent_actions into a tiny local
+                # context: they can name paths from an older project and derail
+                # the current Blender task.
+                for key in (
+                    "active_and_previous_goals", "preferred_blender_file",
+                    "previous_blender_inspection", "active_project_focus",
+                    "workspace",
+                ):
+                    if key in context:
+                        keep_context[key] = context[key]
+                if keep_context:
+                    essential["current_context"] = keep_context
+            if not essential:
+                return clip_middle(content, limit)
+            rendered = json.dumps(essential, ensure_ascii=False, default=str)
+            while len(rendered) > limit:
+                # Shrink the longest leaf while keeping goal text.
+                candidates: list[tuple[int, str, str | None]] = []
+                for key, value in list(essential.items()):
+                    if isinstance(value, str):
+                        candidates.append((len(value), key, None))
+                    elif isinstance(value, dict):
+                        for subkey, subvalue in value.items():
+                            text = json.dumps(subvalue, ensure_ascii=False, default=str)
+                            candidates.append((len(text), key, subkey))
+                    elif isinstance(value, list):
+                        text = json.dumps(value, ensure_ascii=False, default=str)
+                        candidates.append((len(text), key, None))
+                if not candidates:
+                    break
+                _, key, subkey = max(candidates, key=lambda entry: entry[0])
+                if subkey is None:
+                    value = essential[key]
+                    if isinstance(value, list):
+                        essential[key] = value[-1:] if len(value) > 1 else []
+                    else:
+                        essential[key] = clip_middle(str(value), max(200, len(str(value)) // 2))
+                else:
+                    context_map = essential.get(key)
+                    if isinstance(context_map, dict) and subkey in context_map:
+                        original = json.dumps(context_map[subkey], ensure_ascii=False, default=str)
+                        context_map[subkey] = clip_middle(original, max(240, len(original) // 2))
+                new_rendered = json.dumps(essential, ensure_ascii=False, default=str)
+                if new_rendered == rendered:
+                    break
+                rendered = new_rendered
+            return rendered[:limit]
+
+        def trim_local_arguments(value: Any, limit: int = 700) -> Any:
+            if isinstance(value, str):
+                return value if len(value) <= limit else value[:limit] + "\n[Argument truncated]"
+            if isinstance(value, list):
+                return [trim_local_arguments(item, limit) for item in value[:12]]
+            if isinstance(value, dict):
+                return {
+                    key: trim_local_arguments(child, limit)
+                    for key, child in list(value.items())[:30]
+                }
+            return value
+
+        budget = 12_000
+        compacted_messages: list[dict[str, Any]] = []
+        used = 0
+        for index, item in enumerate(local_messages):
+            is_first_owner = first_owner is not None and item is first_owner
+            item = dict(item)
+            content = item.get("content")
+            if isinstance(content, str):
+                if index == 0 and item.get("role") == "system":
+                    head, tail_text = 1500, 400
+                    if len(content) <= head + tail_text:
+                        clipped = content
+                    else:
+                        clipped = content[:head] + "\n[Local fallback omitted middle of system rules]\n" + content[-tail_text:]
+                elif is_first_owner and item.get("role") == "user":
+                    clipped = compact_local_task(content, 3000) or ""
+                elif item.get("role") == "system" and (
+                    content.startswith("<!-- KXKO TASK MEMORY START -->")
+                    or content.startswith("TASK MEMORY")
+                ):
+                    clipped = clip_middle(content, 1200)
+                elif item.get("role") == "system":
+                    clipped = clip_middle(content, 900)
+                elif item.get("role") == "tool":
+                    clipped = clip_middle(content, 1200)
+                else:
+                    clipped = clip_middle(content, 700)
+                item["content"] = clipped
+                used += len(clipped)
+            if isinstance(item.get("tool_calls"), list):
+                calls = []
+                for call in item["tool_calls"]:
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get("function")
+                    if isinstance(function, dict):
+                        function = dict(function)
+                        function["arguments"] = trim_local_arguments(function.get("arguments", {}))
+                        call = {**call, "function": function}
+                    calls.append(call)
+                item["tool_calls"] = calls
+                used += len(json.dumps(calls, ensure_ascii=False, default=str))
+            compacted_messages.append(item)
+
+        # If the selected context still exceeds the local budget, shorten tool
+        # observations first (oldest to newest), then drop the oldest non-core
+        # exchange while keeping the system task, owner goal and newest result.
+        protected_count = 1 + (1 if first_owner is not None else 0) + len(task_memory)
+        for index in range(protected_count, len(compacted_messages)):
+            if used <= budget:
+                break
+            item = compacted_messages[index]
+            content = item.get("content")
+            if isinstance(content, str) and len(content) > 500:
+                trimmed = clip_middle(content, 500)
+                used -= len(content) - len(trimmed)
+                item["content"] = trimmed
+        while used > budget and len(compacted_messages) > protected_count + 2:
+            drop_index = protected_count
+            removed = compacted_messages.pop(drop_index)
+            content = removed.get("content")
+            if isinstance(content, str):
+                used -= len(content)
+            used -= len(json.dumps(removed.get("tool_calls") or [], ensure_ascii=False, default=str))
+        while used > budget:
+            changed = False
+            for index in range(protected_count, len(compacted_messages)):
+                item = compacted_messages[index]
+                content = item.get("content")
+                if isinstance(content, str) and len(content) > 220:
+                    trimmed = clip_middle(content, max(200, len(content) // 2))
+                    used -= len(content) - len(trimmed)
+                    item["content"] = trimmed
+                    changed = True
+                    if used <= budget:
+                        break
+            if not changed:
+                break
+        local_messages = self._ollama_compatible_messages(compacted_messages)
+        print(
+            "KXKO LOCAL FALLBACK CONTEXT | messages=" + str(len(local_messages))
+            + " | chars=" + str(sum(len(json.dumps(item, ensure_ascii=False, default=str)) for item in local_messages))
+        )
+
+        def compact_local_schema(value: Any, depth: int = 0) -> Any:
+            if depth > 7:
+                return {}
+            if isinstance(value, dict):
+                return {
+                    key: (child[:100] if key == "description" and isinstance(child, str)
+                          else compact_local_schema(child, depth + 1))
+                    for key, child in value.items()
+                    if key not in {"examples", "default", "title"}
+                }
+            if isinstance(value, list):
+                return [compact_local_schema(child, depth + 1) for child in value[:24]]
+            return value
+
+        for item in local_tools:
+            function = item.get("function")
+            if isinstance(function, dict):
+                function["description"] = str(function.get("description") or "")[:180]
+                function["parameters"] = compact_local_schema(function.get("parameters") or {})
+        payload = {
+            "model": self.local_model,
+            "messages": local_messages,
+            "tools": local_tools,
+            "stream": False,
+            "keep_alive": "2m",
+            "think": False,
+            "options": {
+                "temperature": 0.1,
+                "num_ctx": 8192,
+                "num_predict": 700,
+            },
+        }
+        request = urllib.request.Request(
+            self.local_url + "/api/chat",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
+            ) from error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise RuntimeError(
+                "Local Ollama unavailable (" + type(error).__name__ + "): " + str(error)[:700]
+            ) from error
+        message = result.get("message") if isinstance(result, dict) else None
+        if not isinstance(message, dict):
+            raise RuntimeError("Local Ollama returned no assistant message.")
+        returned_model = str(result.get("model") or self.local_model)
+        print(
+            "KXKO LOCAL-ONLY ROUTE | provider=ollama | model=" + returned_model
+            + " | hosted_api_calls=0"
+        )
+        return {
+            "message": message,
+            "model": returned_model,
+            "provider": "ollama_local",
+            "local_only": True,
+        }

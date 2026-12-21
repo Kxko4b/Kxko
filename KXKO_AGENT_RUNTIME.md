@@ -70,7 +70,7 @@ The V2 agent builds its system prompt once per session and keeps the system
 message byte-identical for every action. Durable task memory is appended as a
 short tail system message instead of being spliced into the system prompt, so
 the large prefix (system prompt plus the full tool catalogue) stays stable.
-`kxko_runtime/agent_gateway.py` derives a stable `prompt_cache_key` from that
+`kxko_runtime/agent_gateway/` (transport + compaction) derives a stable `prompt_cache_key` from that
 prefix and passes it to the `kxko-agent-v2` gateway, which marks the system
 prompt and tools as cacheable for providers that support prompt caching. The
 result is that Kxko pays for the pre-generated instructions once and reuses the

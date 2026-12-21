@@ -5,7 +5,10 @@ Kxko is a local autonomous agent with persistent memory, desktop/phone communica
 ## Runtime architecture
 
 - KXKO_RUNTIME_V2.md: the new architecture and staged migration plan.
-- kxko_runtime/: capability-first model routing, resource policy, durable task journal and bounded multi-step execution primitives.
+- ARCHITECTURE_V3.md: the v3 package layout (`kxko_core`, `kxko_domains`, `kxko_runtime` packages).
+- kxko_core/: dependency-free settings, clock, budget, redaction and SQLite storage helpers.
+- kxko_domains/: pure domain logic extracted from `kxko.py` (re-exported by the host).
+- kxko_runtime/: capability-first model routing, resource policy, durable task journal and bounded multi-step execution primitives; `agent/` and `agent_gateway/` are packages.
 - kxko.py: current compatibility entry point while runtime v2 is migrated and validated.
 - CONFIGURATION.md: configuration, execution limits, memory/privacy and phone bridge setup.
 - tests/: regression and runtime tests.
