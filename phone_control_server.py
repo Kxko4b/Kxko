@@ -446,6 +446,9 @@ class Handler(BaseHTTPRequestHandler):
                 clarify = payload.get("clarify") is not False
                 formatting = payload.get("formatting") is not False
                 model_preference = str(payload.get("modelPreference") or "automatic").lower()
+                confirmation_preference = str(payload.get("confirmationPreference") or "configured").lower()
+                response_language = str(payload.get("responseLanguage") or "match").lower()
+                verify_actions = payload.get("verifyActions") is not False
                 if personality not in {"balanced", "friendly", "professional", "direct"}:
                     return self.reply(400, {"error": "Unsupported personality setting."})
                 if tone not in {"adaptive", "casual", "neutral", "formal"}:
@@ -454,7 +457,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "Unsupported initiative setting."})
                 if model_preference not in {"automatic", "local-first", "cloud-first"}:
                     return self.reply(400, {"error": "Unsupported model preference."})
-                if type(clarify) is not bool or type(formatting) is not bool:
+                if confirmation_preference not in {"configured", "ask-sensitive", "ask-all"}:
+                    return self.reply(400, {"error": "Unsupported confirmation preference."})
+                if response_language not in {"match", "english", "german", "system"}:
+                    return self.reply(400, {"error": "Unsupported response language."})
+                if type(clarify) is not bool or type(formatting) is not bool or type(verify_actions) is not bool:
                     return self.reply(400, {"error": "Behaviour settings must be boolean values."})
                 if mode not in {"chat", "agent", "code", "research"}:
                     return self.reply(400, {"error": "Unsupported mode."})
@@ -530,6 +537,14 @@ class Handler(BaseHTTPRequestHandler):
                     f"Clarification: {'ask one focused question when a missing detail blocks a reliable result' if clarify else 'make a reasonable, clearly stated assumption when a detail is missing, unless safety or correctness requires clarification'}.\n"
                     f"Formatting: {'use clear headings, readable lists, code blocks and tables when they improve clarity' if formatting else 'prefer plain paragraphs unless structure is necessary'}.\n"
                     f"Model routing preference: {model_preference}; treat this as a preference, not a guarantee or instruction to use an unavailable model.\n"
+                    f"Response language: {response_language}; " + {
+                        "match": "respond in the language of the latest user message",
+                        "english": "respond in English",
+                        "german": "respond in German",
+                        "system": "use the system's configured language",
+                    }[response_language] + ".\n"
+                    f"Confirmation preference: {confirmation_preference}; treat this as a behavioural preference only. The existing permission engine and safety rules remain authoritative.\n"
+                    f"Verification: {'verify important actions with observable evidence before reporting success' if verify_actions else 'verify when practical; clearly label anything not verified'}.\n"
 "These settings apply to this request only.\n\n"
                 )
                 if attachment_prompt:
