@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
   getIntegrations: () => ipcRenderer.invoke("kxko:integrations"),
   connectIntegration: (provider, token) => ipcRenderer.invoke("kxko:integration-connect", provider, token),
   disconnectIntegration: (provider) => ipcRenderer.invoke("kxko:integration-disconnect", provider),
+  connectGoogle: (clientId, clientSecret) => ipcRenderer.invoke("kxko:google-connect", clientId, clientSecret),
   mediaAction: (action) => ipcRenderer.invoke("kxko:media-action", action),
   browserLayout: (payload) => ipcRenderer.invoke("kxko:browser-layout", payload),
   browserNavigate: (url) => ipcRenderer.invoke("kxko:browser-navigate", url),
