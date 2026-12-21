@@ -372,6 +372,7 @@ def _finish_google_callback(query: dict[str, list[str]], redirect_uri: str) -> d
     payload["access_token"] = access_token
     payload["refresh_token"] = refresh_token
     payload["expires_at"] = time.time() + int(tokens.get("expires_in") or 3600)
+    _save_google_payload(payload)
     try:
         profile = _google_api_get("https://openidconnect.googleapis.com/v1/userinfo")
         payload["email"] = str(profile.get("email") or "")[:160]
