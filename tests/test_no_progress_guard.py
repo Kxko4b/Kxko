@@ -60,6 +60,8 @@ class NoProgressGuardTests(unittest.TestCase):
         self.assertEqual(listed.get("error_type"), "new_blender_asset_requires_creation")
         self.assertEqual(inspected.get("error_type"), "new_blender_asset_requires_creation")
         self.assertEqual(executed, [])
+        self.assertEqual(agent._repeat_guard_streak, 0)
+        self.assertEqual(agent._failure_counts, {})
 
         created = agent._execute_one({
             "id": "create-1", "name": "create_blender_scene",
