@@ -23,7 +23,8 @@ const DEFAULT_CHAT_SETTINGS = {
   personality:"balanced", tone:"adaptive", initiative:"normal", clarify:true,
   formatting:true, modelPreference:"automatic", defaultEffort:"medium", defaultMode:"chat",
   theme:"dark", accent:"lime", animations:true, verifyActions:true, showProgress:true,
-  confirmations:"ask-sensitive", localHistory:true,
+  confirmations:"configured", responseLanguage:"match", startView:"chats",
+  launchAtLogin:false, sendOnEnter:true,
 };
 function getChatSettings(){
   try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||"{}")}}
@@ -45,16 +46,19 @@ function loadChatSettings(){
     "setting-personality":"personality","setting-tone":"tone","setting-initiative":"initiative",
     "setting-model-preference":"modelPreference","setting-default-effort":"defaultEffort",
     "setting-default-mode":"defaultMode","setting-confirmations":"confirmations",
+    "setting-response-language":"responseLanguage","setting-start-view":"startView",
     "setting-theme":"theme","setting-accent":"accent"
   }))setValue(id,s[key]);
   for(const [id,key] of Object.entries({
     "setting-examples":"examples","setting-accuracy":"accuracy","setting-clarify":"clarify",
     "setting-formatting":"formatting","setting-verify-actions":"verifyActions",
-    "setting-progress":"showProgress","setting-animations":"animations","setting-local-history":"localHistory"
+    "setting-progress":"showProgress","setting-animations":"animations",
+    "setting-launch-at-login":"launchAtLogin","setting-send-on-enter":"sendOnEnter"
   }))setChecked(id,s[key]);
   setValue("mode-select",s.defaultMode);
   setValue("effort-select",s.defaultEffort);
   applyAppearance(s);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin);
 }
 function saveChatSettings(){
   const s={
@@ -64,13 +68,15 @@ function saveChatSettings(){
     initiative:valueOf("setting-initiative"),clarify:checkedOf("setting-clarify"),
     formatting:checkedOf("setting-formatting"),modelPreference:valueOf("setting-model-preference"),
     defaultEffort:valueOf("setting-default-effort"),defaultMode:valueOf("setting-default-mode"),
-    confirmations:valueOf("setting-confirmations"),theme:valueOf("setting-theme"),
+    confirmations:valueOf("setting-confirmations"),responseLanguage:valueOf("setting-response-language"),
+    startView:valueOf("setting-start-view"),theme:valueOf("setting-theme"),
     accent:valueOf("setting-accent"),animations:checkedOf("setting-animations"),
     verifyActions:checkedOf("setting-verify-actions"),showProgress:checkedOf("setting-progress"),
-    localHistory:checkedOf("setting-local-history")
+    launchAtLogin:checkedOf("setting-launch-at-login"),sendOnEnter:checkedOf("setting-send-on-enter")
   };
   localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify(s));
   setValue("mode-select",s.defaultMode);setValue("effort-select",s.defaultEffort);applyAppearance(s);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin);
 }
 let lastMessageSignature = "";
 let lastRuntimeSignature = "";
@@ -190,6 +196,7 @@ async function attachImages() {
 }
 function renderInlineProgress(){
   const old=messageList.querySelector(".inline-progress");
+  if(!getChatSettings().showProgress){if(old)old.remove();return;}
   if(old) old.remove();
   const card=make("section","inline-progress");
   const head=make("div","inline-progress-heading");
@@ -497,13 +504,14 @@ document.querySelectorAll("[data-external]").forEach(link=>link.addEventListener
 document.getElementById("sidebar-toggle").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("collapsed"));
 composer.addEventListener("submit", event => { event.preventDefault(); sendCurrentMessage(); });
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendCurrentMessage(); }
+  if (event.key === "Enter" && !event.shiftKey && getChatSettings().sendOnEnter) { event.preventDefault(); sendCurrentMessage(); }
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 180) + "px"; });
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); createConversation(); }
 });
 loadChatSettings();
+switchView(getChatSettings().startView || "chats");
 setConnection("Connecting to Kxko…", "connecting");
 refreshAgentStatus();
 refreshRuntime();
