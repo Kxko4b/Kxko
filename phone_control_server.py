@@ -21,6 +21,7 @@ RUNTIME_EVENT_FILE = STATE_DIR / "agent_runtime.jsonl"
 RUNTIME_STATE_FILE = STATE_DIR / "agent_runtime.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
+BROWSER_COMMAND_FILE = STATE_DIR / "browser_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 12 * 1024 * 1024
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
@@ -257,6 +258,21 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
                 return self.reply(200, {"ok": True, "status": safe_status(), "runtime": runtime_state, "events": events, "configured_models": configured})
+            if path == "/api/chat/browser/command":
+                try:
+                    command = json.loads(BROWSER_COMMAND_FILE.read_text(encoding="utf-8"))
+                    if not isinstance(command, dict) or time.time() - float(command.get("created_epoch", 0)) > 180:
+                        command = None
+                except (OSError, ValueError, TypeError):
+                    command = None
+                return self.reply(200, {"ok": True, "command": command})
+            if path == "/api/chat/integrations":
+                try:
+                    import desktop_integrations
+                    return self.reply(200, {"ok": True, "integrations": desktop_integrations.integration_status()})
+                except Exception:
+                    logging.exception("Could not read desktop integration status.")
+                    return self.reply(500, {"error": "Integration status is temporarily unavailable."})
             if path == "/api/chat/projects":
                 items = []
                 try:
@@ -317,6 +333,67 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
         request_path = urlparse(self.path).path
+        if request_path == "/api/chat/browser/open":
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                    return self.reply(403, {"error": "Built-in browser commands must originate on this PC."})
+                payload = self.read_body()
+                raw_url = str(payload.get("url") or "").strip()
+                parsed = urlparse(raw_url)
+                if (len(raw_url) > 4000 or parsed.scheme not in {"http", "https"}
+                        or not parsed.hostname or parsed.username or parsed.password):
+                    return self.reply(400, {"error": "Provide a valid HTTP or HTTPS URL without embedded credentials."})
+                command = {
+                    "id": uuid.uuid4().hex,
+                    "url": parsed.geturl(),
+                    "created_epoch": time.time(),
+                }
+                BROWSER_COMMAND_FILE.parent.mkdir(parents=True, exist_ok=True)
+                temporary = BROWSER_COMMAND_FILE.with_suffix(".tmp")
+                temporary.write_text(json.dumps(command), encoding="utf-8")
+                os.replace(temporary, BROWSER_COMMAND_FILE)
+                return self.reply(202, {"ok": True, "queued": True, "command_id": command["id"]})
+            except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                return self.reply(400, {"error": str(error)[:200]})
+            except OSError:
+                logging.exception("Could not queue a built-in browser command.")
+                return self.reply(500, {"error": "Could not queue the built-in browser command."})
+        if request_path.startswith("/api/chat/integrations/"):
+            parts = request_path.strip("/").split("/")
+            if len(parts) == 5 and parts[0:3] == ["api", "chat", "integrations"]:
+                provider, operation = parts[3], parts[4]
+                try:
+                    import desktop_integrations
+                    if operation == "connect":
+                        payload = self.read_body()
+                        token = str(payload.get("token") or "")
+                        result = desktop_integrations.connect(provider, token)
+                        return self.reply(200, {"ok": True, "result": result})
+                    if operation == "start" and provider == "google":
+                        payload = self.read_body()
+                        result = desktop_integrations.begin_google_oauth(
+                            str(payload.get("client_id") or ""),
+                            str(payload.get("client_secret") or ""),
+                        )
+                        return self.reply(200, {"ok": True, "result": result})
+                    if operation == "action" and provider == "amazon_music":
+                        payload = self.read_body()
+                        from phone_control_media import control_amazon_music
+                        result = control_amazon_music(str(payload.get("action") or ""))
+                        return self.reply(200 if result.get("ok") else 409, result)
+                    if operation == "disconnect":
+                        desktop_integrations.disconnect(provider)
+                        return self.reply(200, {"ok": True, "message": "Integration disconnected."})
+                    return self.reply(404, {"error": "Unknown integration operation."})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)[:240]})
+                except RuntimeError as error:
+                    return self.reply(400, {"error": str(error)[:300]})
+                except Exception:
+                    logging.exception("Desktop integration operation failed for %s.", provider)
+                    return self.reply(500, {"error": "Integration operation failed. Check the local server log."})
+            return self.reply(404, {"error": "Not found."})
         if request_path == "/api/discord/notifications":
             if not __import__("ipaddress").ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
                 return self.reply(403, {"error": "The notification bridge must connect from this PC."})
@@ -368,6 +445,29 @@ class Handler(BaseHTTPRequestHandler):
                 context_depth = str(payload.get("contextDepth") or "normal").lower()
                 include_examples = payload.get("examples") is not False
                 strict_accuracy = payload.get("accuracy") is not False
+                personality = str(payload.get("personality") or "balanced").lower()
+                tone = str(payload.get("tone") or "adaptive").lower()
+                initiative = str(payload.get("initiative") or "normal").lower()
+                clarify = payload.get("clarify") is not False
+                formatting = payload.get("formatting") is not False
+                model_preference = str(payload.get("modelPreference") or "automatic").lower()
+                confirmation_preference = str(payload.get("confirmationPreference") or "configured").lower()
+                response_language = str(payload.get("responseLanguage") or "match").lower()
+                verify_actions = payload.get("verifyActions") is not False
+                if personality not in {"balanced", "friendly", "professional", "direct"}:
+                    return self.reply(400, {"error": "Unsupported personality setting."})
+                if tone not in {"adaptive", "casual", "neutral", "formal"}:
+                    return self.reply(400, {"error": "Unsupported tone setting."})
+                if initiative not in {"normal", "proactive", "minimal"}:
+                    return self.reply(400, {"error": "Unsupported initiative setting."})
+                if model_preference not in {"automatic", "local-first", "cloud-first"}:
+                    return self.reply(400, {"error": "Unsupported model preference."})
+                if confirmation_preference not in {"configured", "ask-sensitive", "ask-all"}:
+                    return self.reply(400, {"error": "Unsupported confirmation preference."})
+                if response_language not in {"match", "english", "german", "system"}:
+                    return self.reply(400, {"error": "Unsupported response language."})
+                if type(clarify) is not bool or type(formatting) is not bool or type(verify_actions) is not bool:
+                    return self.reply(400, {"error": "Behaviour settings must be boolean values."})
                 if mode not in {"chat", "agent", "code", "research"}:
                     return self.reply(400, {"error": "Unsupported mode."})
                 if effort not in {"low", "medium", "high"}:
@@ -432,7 +532,25 @@ class Handler(BaseHTTPRequestHandler):
                     ) + "\n"
                     f"Examples: {'include concrete examples when they improve understanding' if include_examples else 'only include examples when explicitly requested'}.\n"
                     f"Accuracy: {'never guess; separate verified facts from assumptions and state uncertainty' if strict_accuracy else 'be helpful while noting material uncertainty'}.\n"
-                    "These settings apply to this request only.\n\n"
+                    f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\n"
+                    f"Tone: {tone}. Adapt the level of formality accordingly.\n"
+                    f"Initiative: {initiative}. " + {
+                        "normal": "Answer the request and suggest a next step only when useful.",
+                        "proactive": "Notice obvious helpful follow-ups and mention them briefly without taking unrelated actions.",
+                        "minimal": "Stay tightly within the explicit request and avoid unsolicited extras.",
+                    }[initiative] + "\n"
+                    f"Clarification: {'ask one focused question when a missing detail blocks a reliable result' if clarify else 'make a reasonable, clearly stated assumption when a detail is missing, unless safety or correctness requires clarification'}.\n"
+                    f"Formatting: {'use clear headings, readable lists, code blocks and tables when they improve clarity' if formatting else 'prefer plain paragraphs unless structure is necessary'}.\n"
+                    f"Model routing preference: {model_preference}; treat this as a preference, not a guarantee or instruction to use an unavailable model.\n"
+                    f"Response language: {response_language}; " + {
+                        "match": "respond in the language of the latest user message",
+                        "english": "respond in English",
+                        "german": "respond in German",
+                        "system": "use the system's configured language",
+                    }[response_language] + ".\n"
+                    f"Confirmation preference: {confirmation_preference}; treat this as a behavioural preference only. The existing permission engine and safety rules remain authoritative.\n"
+                    f"Verification: {'verify important actions with observable evidence before reporting success' if verify_actions else 'verify when practical; clearly label anything not verified'}.\n"
+"These settings apply to this request only.\n\n"
                 )
                 if attachment_prompt:
                     settings_header += "[Attached images — inspect these files with available vision/image tools before responding]\n"

@@ -10,10 +10,12 @@ Safety rules enforced here, not by the model:
 """
 
 import ctypes
+from desktop_runtime import publish_runtime_event
 import json
 import os
 from ctypes import wintypes
 from pathlib import Path
+import time
 
 ROOT = Path(__file__).resolve().parent
 STOP_FLAG = ROOT / "memory" / "desktop_stop.flag"
@@ -258,6 +260,50 @@ def _screen_size():
     return user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
 
 
+def _kxko_desktop_process_id():
+    """Trust only live Electron PIDs whose executable matches our main-process marker."""
+    if os.name != "nt":
+        return None
+    state_path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck" / "desktop_app.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        raw_pids = state.get("pids", [state.get("pid", 0)])
+        if not isinstance(raw_pids, list):
+            raw_pids = [state.get("pid", 0)]
+        pids = {int(value) for value in raw_pids if str(value).isdigit() and int(value) > 0}
+        executable = str(state.get("executable", ""))
+        started_at = float(state.get("started_at", 0)) / 1000.0
+        if not pids or not executable or time.time() - started_at > 7 * 24 * 3600:
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    expected = os.path.normcase(os.path.abspath(executable))
+    for pid in pids:
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            continue
+        try:
+            buffer = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buffer))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                continue
+            actual = os.path.normcase(os.path.abspath(buffer.value))
+            if actual == expected:
+                return pid
+        finally:
+            kernel32.CloseHandle(handle)
+    return None
+
 def desktop_action(action, config, budget_state, approved_permission=False):
     """Run one guarded desktop action. budget_state is a dict with a 'used' counter."""
     settings = desktop_settings(config)
@@ -273,7 +319,11 @@ def desktop_action(action, config, budget_state, approved_permission=False):
             return "Refused: input action budget for this cycle is used up."
         title = _foreground_title()
         foreground_pid = _foreground_pid()
-        if foreground_pid is None or foreground_pid not in TRACKED_PROCESS_IDS:
+        allowed_pids = set(TRACKED_PROCESS_IDS)
+        desktop_app_pid = _kxko_desktop_process_id()
+        if desktop_app_pid:
+            allowed_pids.add(desktop_app_pid)
+        if foreground_pid is None or foreground_pid not in allowed_pids:
             return "Refused: the active application was not launched and tracked by Kxko."
         if any(word in title.casefold() for word in BLOCKED_WINDOW_WORDS):
             return "Refused: the active window looks like a sign-in or banking window."
@@ -287,12 +337,22 @@ def desktop_action(action, config, budget_state, approved_permission=False):
             _log("DRY RUN " + kind + " " + str(x) + "," + str(y))
             return "Dry run: " + kind + " at " + str(x) + "," + str(y) + " was logged, not performed."
         user32.SetCursorPos(x, y)
+        publish_runtime_event("pointer", {
+            "x": x, "y": y, "action": "move",
+            "summary": "Moving pointer",
+            "outcome": "started",
+        })
         if kind == "click":
             button = str(action.get("button", "left")).lower()
             down, up = ((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right"
                         else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
             _send([_mouse(down)])
             _send([_mouse(up)])
+            publish_runtime_event("pointer", {
+                "x": x, "y": y, "action": "click", "button": button,
+                "summary": "Clicked " + button,
+                "outcome": "succeeded",
+            })
             _log("CLICK " + button + " " + str(x) + "," + str(y) + " in " + repr(title[:80]))
             return "Clicked " + button + " at " + str(x) + "," + str(y) + "."
         _log("MOVE " + str(x) + "," + str(y))

@@ -17,11 +17,91 @@ let pollTimer = null;
 let busy = false;
 let requestPending = false;
 let liveProgressEvents = [];
-const CHAT_SETTINGS_KEY = 'kxko-chat-settings-v2';
-const DEFAULT_CHAT_SETTINGS = {answerStyle:'balanced',contextDepth:'normal',examples:true,accuracy:true};
-function getChatSettings(){try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||'{}')}}catch{return {...DEFAULT_CHAT_SETTINGS}}}
-function loadChatSettings(){const s=getChatSettings();document.getElementById('setting-answer-style').value=s.answerStyle;document.getElementById('setting-context-depth').value=s.contextDepth;document.getElementById('setting-examples').checked=s.examples;document.getElementById('setting-accuracy').checked=s.accuracy}
-function saveChatSettings(){localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify({answerStyle:document.getElementById('setting-answer-style').value,contextDepth:document.getElementById('setting-context-depth').value,examples:document.getElementById('setting-examples').checked,accuracy:document.getElementById('setting-accuracy').checked}))}
+let requestStartedAt = 0;
+const CHAT_SETTINGS_KEY = "kxko-desktop-settings-v3";
+const DEFAULT_CHAT_SETTINGS = {
+  answerStyle:"balanced", contextDepth:"normal", examples:true, accuracy:true,
+  personality:"balanced", tone:"adaptive", initiative:"normal", clarify:true,
+  formatting:true, modelPreference:"automatic", defaultEffort:"medium", defaultMode:"chat",
+  theme:"dark", accent:"lime", animations:true, verifyActions:true, showProgress:true,
+  confirmations:"configured", responseLanguage:"match", startView:"chats",
+  launchAtLogin:false, sendOnEnter:true,
+  browserSearch:"google", browserHome:"https://www.google.com", saveBrowserHistory:true,
+};
+function getChatSettings(){
+  try{return {...DEFAULT_CHAT_SETTINGS,...JSON.parse(localStorage.getItem(CHAT_SETTINGS_KEY)||"{}")}}
+  catch{return {...DEFAULT_CHAT_SETTINGS}}
+}
+function valueOf(id){return document.getElementById(id)?.value}
+function checkedOf(id){return Boolean(document.getElementById(id)?.checked)}
+function setValue(id,value){const el=document.getElementById(id);if(el)el.value=value}
+function setChecked(id,value){const el=document.getElementById(id);if(el)el.checked=Boolean(value)}
+function applyAppearance(settings=getChatSettings()){
+  const theme=settings.theme||"dark";
+  const resolved=theme==="system"
+    ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches?"dark":"light")
+    : theme;
+  document.documentElement.dataset.theme=resolved;
+  document.documentElement.dataset.accent=settings.accent||"lime";
+  document.documentElement.classList.toggle("reduced-motion",settings.animations===false);
+}
+function loadChatSettings(){
+  const s=getChatSettings();
+  for(const [id,key] of Object.entries({
+    "setting-answer-style":"answerStyle","setting-context-depth":"contextDepth",
+    "setting-personality":"personality","setting-tone":"tone","setting-initiative":"initiative",
+    "setting-model-preference":"modelPreference","setting-default-effort":"defaultEffort",
+    "setting-default-mode":"defaultMode","setting-confirmations":"confirmations",
+    "setting-response-language":"responseLanguage","setting-start-view":"startView",
+    "setting-theme":"theme","setting-accent":"accent",
+    "setting-browser-search":"browserSearch","setting-browser-home":"browserHome"
+  }))setValue(id,s[key]);
+  for(const [id,key] of Object.entries({
+    "setting-examples":"examples","setting-accuracy":"accuracy","setting-clarify":"clarify",
+    "setting-formatting":"formatting","setting-verify-actions":"verifyActions",
+    "setting-progress":"showProgress","setting-animations":"animations",
+    "setting-launch-at-login":"launchAtLogin","setting-send-on-enter":"sendOnEnter",
+    "setting-browser-history":"saveBrowserHistory"
+  }))setChecked(id,s[key]);
+  setValue("mode-select",s.defaultMode);
+  setValue("effort-select",s.defaultEffort);
+  applyAppearance(s);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin).then?.(result=>{
+    if(!result?.ok&&s.launchAtLogin)setConnection(result.error||"Could not enable Windows startup","idle");
+  });
+}
+function saveChatSettings(){
+  const s={
+    answerStyle:valueOf("setting-answer-style"),contextDepth:valueOf("setting-context-depth"),
+    examples:checkedOf("setting-examples"),accuracy:checkedOf("setting-accuracy"),
+    personality:valueOf("setting-personality"),tone:valueOf("setting-tone"),
+    initiative:valueOf("setting-initiative"),clarify:checkedOf("setting-clarify"),
+    formatting:checkedOf("setting-formatting"),modelPreference:valueOf("setting-model-preference"),
+    defaultEffort:valueOf("setting-default-effort"),defaultMode:valueOf("setting-default-mode"),
+    confirmations:valueOf("setting-confirmations"),responseLanguage:valueOf("setting-response-language"),
+    startView:valueOf("setting-start-view"),browserSearch:valueOf("setting-browser-search"),
+    browserHome:valueOf("setting-browser-home"),saveBrowserHistory:checkedOf("setting-browser-history"),
+    theme:valueOf("setting-theme"),
+    accent:valueOf("setting-accent"),animations:checkedOf("setting-animations"),
+    verifyActions:checkedOf("setting-verify-actions"),showProgress:checkedOf("setting-progress"),
+    launchAtLogin:checkedOf("setting-launch-at-login"),sendOnEnter:checkedOf("setting-send-on-enter")
+  };
+  try {
+    const homepage = new URL(s.browserHome);
+    if (!["http:","https:"].includes(homepage.protocol) || homepage.username || homepage.password) {
+      throw new Error("Use an HTTP or HTTPS homepage without embedded credentials.");
+    }
+    s.browserHome = homepage.toString();
+  } catch (error) {
+    setConnection(error.message || "Enter a valid browser homepage URL","idle");
+    return;
+  }
+  localStorage.setItem(CHAT_SETTINGS_KEY,JSON.stringify(s));
+  setValue("mode-select",s.defaultMode);setValue("effort-select",s.defaultEffort);applyAppearance(s);
+  window.kxkoDesktop.setLaunchAtLogin?.(s.launchAtLogin).then?.(result=>{
+    if(!result?.ok&&s.launchAtLogin)setConnection(result.error||"Could not enable Windows startup","idle");
+  });
+}
 let lastMessageSignature = "";
 let lastRuntimeSignature = "";
 
@@ -36,10 +116,204 @@ function make(tag, className, value) {
   if (value !== undefined) node.textContent = value;
   return node;
 }
+function renderInlineMarkdown(parent, source) {
+  const pattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))|(!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\))|(\*\*(.+?)\*\*)|(\*([^*]+)\*)|(~~(.+?)~~)|(\x60([^\x60]+)\x60)|(https?:\/\/[^\s<>]+)/g;
+  let cursor = 0, match;
+  while ((match = pattern.exec(source)) !== null) {
+    if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
+    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[15];
+    if (linkUrl || bareUrl) {
+      const href = linkUrl || bareUrl;
+      try {
+        const parsed = new URL(href);
+        if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("unsafe URL");
+        const link = document.createElement("a");
+        link.href = parsed.href;
+        link.textContent = match[2] || bareUrl;
+        link.rel = "noopener noreferrer";
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          switchView("browser");
+          setValue("browser-address", parsed.href);
+          window.kxkoDesktop.browserNavigate(parsed.href);
+        });
+        parent.append(link);
+      } catch { parent.append(document.createTextNode(match[0])); }
+    } else if (imageUrl) {
+      try {
+        const parsed = new URL(imageUrl);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new Error("unsafe image");
+        const img = document.createElement("img");
+        img.src = parsed.href;
+        img.alt = match[5] || "Attached image";
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        img.className = "markdown-image";
+        parent.append(img);
+      } catch { parent.append(document.createTextNode(match[0])); }
+    } else if (match[8]) {
+      const strong = document.createElement("strong");
+      strong.textContent = match[8];
+      parent.append(strong);
+    } else if (match[10]) {
+      const em = document.createElement("em");
+      em.textContent = match[10];
+      parent.append(em);
+    } else if (match[11]) {
+      const del = document.createElement("del");
+      del.textContent = match[12];
+      parent.append(del);
+    } else if (match[13]) {
+      const code = document.createElement("code");
+      code.className = "inline-code";
+      code.textContent = match[14];
+      parent.append(code);
+    }
+    cursor = pattern.lastIndex;
+  }
+  if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
+}
+function markdownTableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
+}
+function isMarkdownTableSeparator(line) {
+  const cells = markdownTableCells(line);
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+function renderMarkdown(container, source) {
+  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+  const fence = String.fromCharCode(96).repeat(3);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index++; continue; }
+    if (line.trimStart().startsWith(fence)) {
+      const language = line.trim().slice(fence.length).trim().slice(0, 40);
+      index++;
+      const codeLines = [];
+      while (index < lines.length && !lines[index].trimStart().startsWith(fence)) codeLines.push(lines[index++]);
+      if (index < lines.length) index++;
+      const block = make("section", "markdown-code-block");
+      const header = make("div", "markdown-code-header");
+      header.append(make("span", "", language || "Code"));
+      const copy = make("button", "", "Copy");
+      copy.type = "button";
+      const codeText = codeLines.join("\n");
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(codeText);
+          copy.textContent = "Copied";
+          setTimeout(() => { copy.textContent = "Copy"; }, 1200);
+        } catch { copy.textContent = "Unavailable"; }
+      });
+      header.append(copy);
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = codeText;
+      if (language) code.dataset.language = language;
+      pre.append(code);
+      block.append(header, pre);
+      container.append(block);
+      continue;
+    }
+    const heading = line.match(/^ {0,3}(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const el = document.createElement("h" + heading[1].length);
+      renderInlineMarkdown(el, heading[2].replace(/\s+#+\s*$/, ""));
+      container.append(el);
+      index++;
+      continue;
+    }
+    if (/^ {0,3}(---+|___+|\*\*\*+)\s*$/.test(line)) {
+      container.append(document.createElement("hr"));
+      index++;
+      continue;
+    }
+    if (/^ {0,3}>\s?/.test(line)) {
+      const quote = document.createElement("blockquote");
+      while (index < lines.length && /^ {0,3}>\s?/.test(lines[index])) {
+        const paragraph = document.createElement("p");
+        renderInlineMarkdown(paragraph, lines[index].replace(/^ {0,3}>\s?/, ""));
+        quote.append(paragraph);
+        index++;
+      }
+      container.append(quote);
+      continue;
+    }
+    if (index + 1 < lines.length && line.includes("|") && isMarkdownTableSeparator(lines[index + 1])) {
+      const headers = markdownTableCells(line);
+      const wrapper = make("div", "markdown-table-wrap");
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      headers.forEach(value => {
+        const th = document.createElement("th");
+        renderInlineMarkdown(th, value);
+        headerRow.append(th);
+      });
+      thead.append(headerRow);
+      table.append(thead);
+      index += 2;
+      const tbody = document.createElement("tbody");
+      while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+        const cells = markdownTableCells(lines[index]);
+        const row = document.createElement("tr");
+        headers.forEach((_header, column) => {
+          const td = document.createElement("td");
+          renderInlineMarkdown(td, cells[column] || "");
+          row.append(td);
+        });
+        tbody.append(row);
+        index++;
+      }
+      table.append(tbody);
+      wrapper.append(table);
+      container.append(wrapper);
+      continue;
+    }
+    const listMatch = line.match(/^ {0,3}([-*+]|\d+\.)\s+(.+)$/);
+    if (listMatch) {
+      const ordered = /^\d/.test(listMatch[1]);
+      const list = document.createElement(ordered ? "ol" : "ul");
+      const itemPattern = ordered ? /^ {0,3}\d+\.\s+(.+)$/ : /^ {0,3}[-*+]\s+(.+)$/;
+      while (index < lines.length) {
+        const item = lines[index].match(itemPattern);
+        if (!item) break;
+        const li = document.createElement("li");
+        renderInlineMarkdown(li, item[1]);
+        list.append(li);
+        index++;
+      }
+      container.append(list);
+      continue;
+    }
+    const paragraphLines = [line];
+    index++;
+    while (index < lines.length && lines[index].trim() &&
+      !/^ {0,3}(#{1,4}\s|[-*+]\s|\d+\.\s|>|---+$)/.test(lines[index]) &&
+      !lines[index].trimStart().startsWith(fence)) {
+      paragraphLines.push(lines[index++]);
+    }
+    const paragraph = document.createElement("p");
+    paragraphLines.forEach((value, lineIndex) => {
+      if (lineIndex) paragraph.append(document.createElement("br"));
+      renderInlineMarkdown(paragraph, value);
+    });
+    container.append(paragraph);
+  }
+}
+
 function addMessage(message) {
   const node = make("article", "chat-message " + (message.role === "user" ? "from-user" : "from-assistant"));
   node.append(make("div", "message-role", message.role === "user" ? "You" : "Kxko"));
-  node.append(make("div", "message-body", message.body || ""));
+  const body = make("div", "message-body");
+  if (message.role === "assistant") {
+    body.classList.add("markdown-body");
+    renderMarkdown(body, message.body || "");
+  } else {
+    body.textContent = message.body || "";
+  }
+  node.append(body);
   messageList.append(node);
 }
 function renderMessages(items) {
@@ -140,6 +414,7 @@ async function attachImages() {
 }
 function renderInlineProgress(){
   const old=messageList.querySelector(".inline-progress");
+  if(!getChatSettings().showProgress){if(old)old.remove();return;}
   if(old) old.remove();
   const card=make("section","inline-progress");
   const head=make("div","inline-progress-heading");
@@ -168,6 +443,8 @@ async function sendCurrentMessage() {
   }
   busy = true;
   requestPending = true;
+  requestStartedAt = Date.now();
+  liveProgressEvents = [];
   const attachments = pendingAttachments.splice(0, pendingAttachments.length);
   const names = attachments.map(item => item.name);
   input.value = "";
@@ -205,7 +482,8 @@ function renderRuntime(result) {
   if (!result.ok) return;
   const runtime = result.runtime || {};
   const events = result.events || [];
-  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind)).slice(-8);
+  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind) &&
+    (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-8);
   if (requestPending && activeConversationId && !busy) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
@@ -224,6 +502,13 @@ function renderRuntime(result) {
     "\nConfigured decision: " + (configured.decision || "unknown") +
     "\nLast model status: " + (runtime.outcome || "not reported") +
     "\nLast update: " + (runtime.updated_at || "not reported");
+  const advanced = document.getElementById("settings-advanced-status");
+  if (advanced) advanced.textContent =
+    "Agent API: " + (result.status?.agent_running ? "running" : "not running") +
+    "\nRuntime updated: " + (runtime.updated_at || "not reported") +
+    "\nCurrent plan: " + (runtime.plan || "none") +
+    "\nLast action: " + (runtime.current_step || "none") +
+    "\nConfigured models: " + [configured.local, configured.coding, configured.decision].filter(Boolean).join(" · ");
 }
 async function refreshRuntime() {
   const result = await window.kxkoDesktop.getRuntime();
@@ -259,16 +544,288 @@ async function loadActivity() {
     list.append(card);
   }
 }
+function updateBrowserLayout(){
+  const view=document.getElementById("browser-view"),host=document.getElementById("browser-host");
+  if(!view||view.hidden||!host){window.kxkoDesktop.browserLayout({visible:false});return;}
+  requestAnimationFrame(()=>{const r=host.getBoundingClientRect();window.kxkoDesktop.browserLayout({visible:true,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}});});
+}
+
+let currentBrowserState={tabs:[],activeId:null};
+let browserLastHistoryUrl="";
+let browserDownloads=[];
+const BROWSER_BOOKMARK_KEY="kxko-browser-bookmarks-v1";
+const BROWSER_HISTORY_KEY="kxko-browser-history-v1";
+function readBrowserItems(key){try{const value=JSON.parse(localStorage.getItem(key)||"[]");return Array.isArray(value)?value:[]}catch{return []}}
+function safeHistoryUrl(value){
+  try{
+    const url=new URL(value);
+    for(const key of [...url.searchParams.keys()]){
+      if(/token|secret|password|authorization|access[_-]?key|client[_-]?secret|code/i.test(key))url.searchParams.set(key,"[redacted]");
+    }
+    return url.toString();
+  }catch{return ""}
+}
+function recordBrowserHistory(tab){
+  if(!getChatSettings().saveBrowserHistory||!tab?.url||tab.url===browserLastHistoryUrl)return;
+  browserLastHistoryUrl=tab.url;
+  const url=safeHistoryUrl(tab.url);if(!url)return;
+  const history=readBrowserItems(BROWSER_HISTORY_KEY).filter(item=>item.url!==url);
+  history.unshift({url,title:String(tab.title||tab.url).slice(0,180),time:Date.now()});
+  localStorage.setItem(BROWSER_HISTORY_KEY,JSON.stringify(history.slice(0,150)));
+}
+function renderBrowserBookmarks(){
+  const bar=document.getElementById("browser-bookmarks");if(!bar)return;
+  bar.replaceChildren();
+  const items=readBrowserItems(BROWSER_BOOKMARK_KEY);
+  if(!items.length){bar.append(make("span","browser-bookmarks-empty","Bookmarks you add will appear here."));return;}
+  for(const item of items){
+    const chip=make("div","browser-bookmark");
+    const open=make("button","browser-bookmark-open",item.title||item.url);
+    open.title=item.url;open.addEventListener("click",()=>window.kxkoDesktop.browserNavigate(item.url));
+    const remove=make("button","browser-bookmark-remove","×");remove.title="Remove bookmark";
+    remove.addEventListener("click",()=>{localStorage.setItem(BROWSER_BOOKMARK_KEY,JSON.stringify(readBrowserItems(BROWSER_BOOKMARK_KEY).filter(entry=>entry.url!==item.url)));renderBrowserBookmarks();});
+    chip.append(open,remove);bar.append(chip);
+  }
+}
+function toggleBrowserBookmark(){
+  const active=(currentBrowserState.tabs||[]).find(tab=>tab.id===currentBrowserState.activeId);
+  if(!active?.url)return;
+  const items=readBrowserItems(BROWSER_BOOKMARK_KEY);
+  const existing=items.findIndex(item=>item.url===active.url);
+  if(existing>=0)items.splice(existing,1);
+  else items.unshift({url:safeHistoryUrl(active.url)||active.url,title:String(active.title||active.url).slice(0,180)});
+  localStorage.setItem(BROWSER_BOOKMARK_KEY,JSON.stringify(items.slice(0,100)));
+  renderBrowserBookmarks();
+  setConnection(existing>=0?"Bookmark removed":"Bookmark saved","online");
+}
+function renderBrowserPanel(kind){
+  const panel=document.getElementById("browser-panel");if(!panel)return;
+  panel.replaceChildren();
+  if(panel.dataset.kind===kind&&!panel.hidden){panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);return;}
+  panel.dataset.kind=kind;panel.hidden=false;
+  const header=make("div","browser-panel-heading");
+  header.append(make("strong","",kind==="history"?"History":"Downloads"));
+  const close=make("button","browser-panel-close","×");close.addEventListener("click",()=>{panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);});
+  header.append(close);panel.append(header);
+  if(kind==="history"){
+    const items=readBrowserItems(BROWSER_HISTORY_KEY);
+    if(!items.length)panel.append(make("p","browser-panel-empty","No browsing history yet."));
+    for(const item of items.slice(0,60)){
+      const row=make("button","browser-panel-row");
+      row.append(make("strong","",item.title||item.url),make("small","",new Date(item.time).toLocaleString()));
+      row.addEventListener("click",()=>{window.kxkoDesktop.browserNavigate(item.url);panel.hidden=true;panel.dataset.kind="";requestAnimationFrame(updateBrowserLayout);});
+      panel.append(row);
+    }
+    if(items.length){
+      const clear=make("button","browser-panel-clear","Clear browsing history");
+      clear.addEventListener("click",()=>{
+        localStorage.removeItem(BROWSER_HISTORY_KEY);
+        panel.dataset.kind="";
+        renderBrowserPanel("history");
+      });
+      panel.append(clear);
+    }
+  }else{
+    if(!browserDownloads.length)panel.append(make("p","browser-panel-empty","Downloads will appear here."));
+    for(const item of browserDownloads.slice(0,40)){
+      const row=make("div","browser-panel-row download-row");
+      const received=Number(item.receivedBytes||0),total=Number(item.totalBytes||0);
+      const detail=total>0?Math.round(received/total*100)+"% · "+Math.ceil(total/1024)+" KB":item.state||"Preparing";
+      row.append(make("strong","",item.filename||"Download"),make("small","",item.error||item.state+" · "+detail));
+      panel.append(row);
+    }
+  }
+  requestAnimationFrame(updateBrowserLayout);
+}
+function receiveBrowserDownload(item){
+  if(!item?.id)return;
+  const index=browserDownloads.findIndex(existing=>existing.id===item.id);
+  if(index>=0)browserDownloads[index]={...browserDownloads[index],...item};
+  else browserDownloads.unshift(item);
+  browserDownloads=browserDownloads.slice(0,60);
+  const panel=document.getElementById("browser-panel");
+  if(panel?.dataset.kind==="downloads"&&!panel.hidden)renderBrowserPanel("downloads");
+}
+
+function renderBrowserState(state){
+  if(!state)return;currentBrowserState=state;
+  const tabs=document.getElementById("browser-tabs");if(!tabs)return;
+  tabs.replaceChildren();
+  for(const tab of state.tabs||[]){
+    const item=make("div","browser-tab"+(tab.active?" active":""));
+    const select=make("button","browser-tab-select",(tab.title||tab.url||"New tab").slice(0,32));
+    select.addEventListener("click",()=>window.kxkoDesktop.browserSelectTab(tab.id));
+    const close=make("button","browser-tab-close","×");close.title="Close tab";
+    close.addEventListener("click",()=>window.kxkoDesktop.browserCloseTab(tab.id));
+    item.append(select,close);tabs.append(item);
+  }
+  const active=(state.tabs||[]).find(tab=>tab.id===state.activeId);
+  if(active)recordBrowserHistory(active);
+  renderBrowserBookmarks();
+  const address=document.getElementById("browser-address");
+  if(active&&document.activeElement!==address)address.value=active.url||"";
+  document.getElementById("browser-back").disabled=!active?.canGoBack;
+  document.getElementById("browser-forward").disabled=!active?.canGoForward;
+  document.getElementById("browser-reload").textContent=active?.loading?"…":"↻";
+}
+function browserInputToUrl(value){
+  const raw=String(value||"").trim();
+  if(!raw)return "";
+  try{
+    const parsed=new URL(raw);
+    if(["http:","https:"].includes(parsed.protocol)&&!parsed.username&&!parsed.password)return parsed.toString();
+  }catch{}
+  if(!raw.includes(" ")&&(/^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(raw))){
+    try{return new URL("https://"+raw).toString();}catch{}
+  }
+  const engine=getChatSettings().browserSearch||"google";
+  const base={
+    google:"https://www.google.com/search?q=",
+    bing:"https://www.bing.com/search?q=",
+    duckduckgo:"https://duckduckgo.com/?q="
+  }[engine]||"https://www.google.com/search?q=";
+  return base+encodeURIComponent(raw);
+}
+async function navigateBrowser(){
+  const address=document.getElementById("browser-address");
+  const url=browserInputToUrl(address.value);
+  if(!url)return;
+  address.value=url;
+  const result=await window.kxkoDesktop.browserNavigate(url);
+  if(!result.ok)setConnection(result.error||"Browser navigation failed","offline");
+}
+async function openBrowserTab(){
+  const result=await window.kxkoDesktop.browserNewTab(getChatSettings().browserHome||"https://www.google.com");
+  if(!result.ok)setConnection(result.error||"Could not open browser tab","offline");
+}
+function setIntegrationStatus(id,label,connected){
+  const node=document.getElementById(id);if(!node)return;
+  node.textContent=label;node.dataset.state=connected?"connected":"disconnected";
+}
+function renderSupabaseProjects(projects){
+  const node=document.getElementById("supabase-projects");if(!node)return;
+  node.replaceChildren();
+  if(!projects?.length){node.textContent="No project metadata returned. Check that the token has Projects — Read only access.";return;}
+  node.append(make("strong","","Accessible projects"));
+  for(const project of projects){
+    const row=make("div","integration-project");
+    row.append(make("span","",project.name||project.ref),make("small","",[project.region,project.status,project.ref].filter(Boolean).join(" · ")));
+    node.append(row);
+  }
+}
+async function refreshIntegrations(){
+  const response=await window.kxkoDesktop.getIntegrations();
+  if(!response.ok){setConnection(response.error||"Integrations unavailable","offline");return;}
+  const items=response.integrations||{};
+  setIntegrationStatus("github-status",items.github?.connected?"Connected · "+(items.github.account||"GitHub"):"Not connected",Boolean(items.github?.connected));
+  setIntegrationStatus("supabase-status",items.supabase?.connected?"Connected · Supabase":"Not connected",Boolean(items.supabase?.connected));
+  setIntegrationStatus("google-status",items.google?.connected?"Connected · "+(items.google.account||"Google account"):"OAuth setup required",Boolean(items.google?.connected));
+  const googleResult=document.getElementById("google-setup-result");
+  if(items.google?.connected)googleResult.textContent="Connected as "+(items.google.account||"Google account")+". Kxko can list recent Gmail messages, recent Drive file metadata and upcoming Calendar events. All enabled Google actions are read-only.";
+  else googleResult.textContent="Create a Google OAuth client with application type Desktop app. Enable Gmail API, Google Drive API and Google Calendar API. For testing, add your account as a test user. Kxko requests read-only access.";
+
+  setIntegrationStatus("amazon-status",items.amazon_music?.connected?"Available":"Not detected",Boolean(items.amazon_music?.connected));
+  const media=items.amazon_music?.now_playing;
+  const track=document.getElementById("amazon-now-playing");track.replaceChildren();
+  if(media?.title){
+    track.append(make("strong","",media.title),make("small","",[media.artist,media.album].filter(Boolean).join(" · ")));
+    track.append(make("small","muted-meta",media.is_playing?"Playing":"Paused"));
+  }else track.append(make("strong","","Amazon Music"),make("small","",items.amazon_music?.message||"Open the Amazon Music Windows app."));
+}
+async function connectIntegration(provider){
+  const input=document.getElementById(provider+"-token"),token=input.value.trim();
+  if(!token){setIntegrationStatus(provider+"-status","Enter a token",false);input.focus();return;}
+  setIntegrationStatus(provider+"-status","Testing connection…",false);
+  const response=await window.kxkoDesktop.connectIntegration(provider,token);
+  input.value="";
+  if(!response.ok){setIntegrationStatus(provider+"-status",response.error||"Connection failed",false);return;}
+  const result=response.data?.result||{};
+  setIntegrationStatus(provider+"-status","Connected · "+(result.account||provider),true);
+  if(provider==="supabase")renderSupabaseProjects(result.projects||[]);
+  await refreshIntegrations();
+}
+let googleOAuthPollTimer=null;
+async function connectGoogleWorkspace(){
+  const clientId=document.getElementById("google-client-id").value.trim();
+  const clientSecret=document.getElementById("google-client-secret").value.trim();
+  if(!clientId){setIntegrationStatus("google-status","Client ID required",false);document.getElementById("google-client-id").focus();return;}
+  setIntegrationStatus("google-status","Starting sign-in…",false);
+  const response=await window.kxkoDesktop.connectGoogle(clientId,clientSecret);
+  document.getElementById("google-client-secret").value="";
+  if(!response.ok){setIntegrationStatus("google-status",response.error||"Could not start Google sign-in",false);return;}
+  setIntegrationStatus("google-status","Waiting for consent…",false);
+  document.getElementById("google-setup-result").textContent="Complete Google consent in the browser window. Return here after the callback page confirms the connection.";
+  if(googleOAuthPollTimer)clearInterval(googleOAuthPollTimer);
+  let attempts=0;
+  googleOAuthPollTimer=setInterval(async()=>{
+    attempts++;
+    await refreshIntegrations();
+    const status=document.getElementById("google-status");
+    if(status?.dataset.state==="connected"||attempts>=80){
+      clearInterval(googleOAuthPollTimer);googleOAuthPollTimer=null;
+    }
+  },2500);
+}
+async function disconnectIntegration(provider){
+  const response=await window.kxkoDesktop.disconnectIntegration(provider);
+  if(!response.ok){setIntegrationStatus(provider+"-status",response.error||"Disconnect failed",false);return;}
+  setIntegrationStatus(provider+"-status","Not connected",false);
+  if(provider==="supabase")renderSupabaseProjects([]);
+  await refreshIntegrations();
+}
+async function amazonAction(action){
+  const response=await window.kxkoDesktop.amazonMusicAction(action);
+  const result=response.data || {};
+  if(!response.ok || result.ok===false)setIntegrationStatus("amazon-status",result.message||response.error||"Action failed",false);
+  await refreshIntegrations();
+}
+
 function switchView(view) {
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== (view === "chats" ? "chat-view" : view + "-view");
   document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === view));
   title.textContent = view === "chats" ? activeConversationTitle : view[0].toUpperCase() + view.slice(1);
+  if(view!=="browser")window.kxkoDesktop.browserLayout({visible:false});
+  if (view === "browser") updateBrowserLayout();
   if (view === "projects") loadProjects();
   if (view === "activity") loadActivity();
+  if (view === "integrations") refreshIntegrations();
+  if (view === "settings") refreshRuntime();
 }
 if (window.kxkoDesktop?.getAppInfo) {
   window.kxkoDesktop.getAppInfo().then(info => { appInfo.textContent = "Version " + info.version + " · " + info.platform; }).catch(() => { appInfo.textContent = "Desktop workspace"; });
 }
+
+window.kxkoDesktop.onBrowserState(renderBrowserState);
+window.kxkoDesktop.onBrowserDownload(receiveBrowserDownload);
+window.kxkoDesktop.onBrowserOpenRequest(command=>{
+  if(!command||typeof command.url!=="string")return;
+  switchView("browser");
+  setValue("browser-address",command.url);
+  window.kxkoDesktop.browserNavigate(command.url);
+  setConnection("Kxko opened a page in the built-in browser","online");
+});
+document.getElementById("browser-address-form").addEventListener("submit",event=>{event.preventDefault();navigateBrowser()});
+document.getElementById("browser-back").addEventListener("click",()=>window.kxkoDesktop.browserBack());
+document.getElementById("browser-forward").addEventListener("click",()=>window.kxkoDesktop.browserForward());
+document.getElementById("browser-reload").addEventListener("click",()=>window.kxkoDesktop.browserReload());
+document.getElementById("browser-new-tab").addEventListener("click",openBrowserTab);
+document.getElementById("browser-bookmark").addEventListener("click",toggleBrowserBookmark);
+document.getElementById("browser-history").addEventListener("click",()=>renderBrowserPanel("history"));
+document.getElementById("browser-downloads").addEventListener("click",()=>renderBrowserPanel("downloads"));
+renderBrowserBookmarks();
+window.addEventListener("resize",updateBrowserLayout);
+document.getElementById("refresh-integrations").addEventListener("click",refreshIntegrations);
+document.getElementById("github-connect").addEventListener("click",()=>connectIntegration("github"));
+document.getElementById("supabase-connect").addEventListener("click",()=>connectIntegration("supabase"));
+document.getElementById("github-disconnect").addEventListener("click",()=>disconnectIntegration("github"));
+document.getElementById("supabase-disconnect").addEventListener("click",()=>disconnectIntegration("supabase"));
+document.getElementById("google-connect").addEventListener("click",connectGoogleWorkspace);
+document.getElementById("google-disconnect").addEventListener("click",()=>disconnectIntegration("google"));
+document.getElementById("amazon-prev").addEventListener("click",()=>amazonAction("previous"));
+document.getElementById("amazon-play").addEventListener("click",()=>amazonAction("play_pause"));
+document.getElementById("amazon-next").addEventListener("click",()=>amazonAction("next"));
+document.getElementById("amazon-repeat").addEventListener("click",()=>amazonAction("media.repeat_five"));
+
 document.getElementById("new-chat").addEventListener("click", createConversation);
 document.getElementById("clear-history").addEventListener("click", async () => {
   activeConversationId = null;
@@ -291,19 +848,34 @@ document.getElementById("chat-search").addEventListener("input", event => {
 document.getElementById("attach-button").addEventListener("click", attachImages);
 document.getElementById("refresh-projects").addEventListener("click", loadProjects);
 document.getElementById("refresh-activity").addEventListener("click", loadActivity);
-document.getElementById("settings-button").addEventListener("click", () => document.getElementById("settings-dialog").showModal());
+document.getElementById("settings-button").addEventListener("click", () => switchView("settings"));
 document.getElementById("settings-refresh").addEventListener("click", refreshRuntime);
-document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();document.getElementById("settings-dialog").close();setConnection("Settings saved","online")});
+document.getElementById("settings-save").addEventListener("click",()=>{saveChatSettings();setConnection("Settings saved","online")});
+document.getElementById("settings-reset").addEventListener("click",()=>{localStorage.removeItem(CHAT_SETTINGS_KEY);loadChatSettings();setConnection("Preferences reset","online")});
+document.getElementById("settings-clear-browser-history").addEventListener("click",()=>{
+  localStorage.removeItem(BROWSER_HISTORY_KEY);
+  browserLastHistoryUrl="";
+  setConnection("Browser history cleared","online");
+});
+document.querySelectorAll("[data-settings-tab]").forEach(button=>button.addEventListener("click",()=>{
+  document.querySelectorAll("[data-settings-tab]").forEach(item=>item.classList.toggle("active",item===button));
+  document.querySelectorAll("[data-settings-section]").forEach(panel=>panel.hidden=panel.dataset.settingsSection!==button.dataset.settingsTab);
+}));
+document.querySelectorAll("[data-external]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();window.kxkoDesktop.openExternal(link.href)}));
 document.getElementById("sidebar-toggle").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("collapsed"));
 composer.addEventListener("submit", event => { event.preventDefault(); sendCurrentMessage(); });
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendCurrentMessage(); }
+  if (event.key === "Enter" && !event.shiftKey && getChatSettings().sendOnEnter) { event.preventDefault(); sendCurrentMessage(); }
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 180) + "px"; });
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); createConversation(); }
 });
 loadChatSettings();
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change",()=>{
+  if(getChatSettings().theme==="system")applyAppearance();
+});
+switchView(getChatSettings().startView || "chats");
 setConnection("Connecting to Kxko…", "connecting");
 refreshAgentStatus();
 refreshRuntime();

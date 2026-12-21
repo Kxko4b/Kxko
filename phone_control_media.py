@@ -108,6 +108,51 @@ async def _read_snapshot():
         "artwork_data_uri": artwork,
     }
 
+async def _control_amazon_session(action: str):
+    from winrt.windows.media.control import (
+        GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+    )
+    manager = await SessionManager.request_async()
+    session = select_amazon_session(manager)
+    if session is None:
+        return {"ok": False, "message": "No Amazon Music playback session detected."}
+    playback = session.get_playback_info()
+    status = playback.playback_status
+    if action == "play_pause":
+        if status == PlaybackStatus.PLAYING:
+            success = await session.try_pause_async()
+            verb = "Paused"
+        else:
+            success = await session.try_play_async()
+            verb = "Playing"
+    elif action == "next":
+        success = await session.try_skip_next_async()
+        verb = "Skipped to the next track"
+    elif action == "previous":
+        success = await session.try_skip_previous_async()
+        verb = "Skipped to the previous track"
+    else:
+        raise ValueError("Unsupported Amazon Music action.")
+    return {
+        "ok": bool(success),
+        "message": verb + "." if success else "Amazon Music did not accept the playback command.",
+    }
+
+
+def control_amazon_music(action: str):
+    """Control only the detected Amazon Music GSMTC session, never another media app."""
+    action = str(action or "").strip().lower()
+    if action not in {"play_pause", "next", "previous"}:
+        return {"ok": False, "message": "Unsupported Amazon Music action."}
+    try:
+        return asyncio.run(asyncio.wait_for(_control_amazon_session(action), timeout=6))
+    except ImportError:
+        return {"ok": False, "message": "Windows media integration is not installed."}
+    except Exception:
+        return {"ok": False, "message": "Amazon Music playback is temporarily unavailable."}
+
+
 def get_amazon_music_snapshot():
     """Return a safe, compact snapshot; gracefully degrade if WinRT is unavailable."""
     try:

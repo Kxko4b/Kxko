@@ -5,7 +5,11 @@ on:
     paths:
       - "desktop_app/**"
       - "desktop_runtime.py"
+      - "desktop_integrations.py"
+      - "desktop_tools.py"
+      - "kxko_extra_capabilities.py"
       - "kxko.py"
+      - "tests/test_desktop_integrations.py"
       - "phone_control_server.py"
       - "tests/test_desktop_runtime.py"
       - ".github/workflows/desktop-workspace-tests.yml"
@@ -22,13 +26,15 @@ jobs:
         with:
           node-version: "24"
       - name: Check Python syntax
-        run: python -m py_compile desktop_runtime.py phone_control_server.py kxko.py
+        run: python -m py_compile desktop_runtime.py desktop_integrations.py desktop_tools.py kxko_extra_capabilities.py phone_control_media.py phone_control_server.py kxko.py
       - name: Check Electron JavaScript syntax
         run: |
           node --check desktop_app/main.js
           node --check desktop_app/preload.js
           node --check desktop_app/renderer.js
+          node --check desktop_app/cursor.js
       - name: Run desktop telemetry and phone API tests
         run: |
           python -m unittest discover -s tests -p "test_desktop_runtime.py" -v
+          python -m unittest discover -s tests -p "test_desktop_integrations.py" -v
           python -m unittest discover -s tests -p "test_phone_control_server.py" -v
