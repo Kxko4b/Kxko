@@ -9,6 +9,7 @@ let pointerPollTimer;
 let browserCommandPollTimer;
 let browserCommandPollBusy = false;
 let lastBrowserCommandId = "";
+const desktopAppStartedAt = Date.now();
 let pointerFileOffset = 0;
 const browserTabs = new Map();
 let activeBrowserTabId = null;
@@ -328,7 +329,11 @@ async function pollDesktopBrowserCommand() {
     const response = await controlRequest("/api/chat/browser/command");
     const command = response.ok ? response.data.command : null;
     if (!command || !command.id || command.id === lastBrowserCommandId) return;
+    if (Number(command.created_epoch || 0) * 1000 < desktopAppStartedAt) return;
     lastBrowserCommandId = command.id;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
     mainWindow.webContents.send("kxko:browser-open-request", command);
   } finally {
     browserCommandPollBusy = false;
