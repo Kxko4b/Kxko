@@ -138,7 +138,26 @@ async function attachImages() {
   }
   renderAttachmentPreview();
 }
-function renderInlineProgress(){const old=messageList.querySelector('.inline-progress');if(old)old.remove();const card=make('section','inline-progress');const head=make('div','inline-progress-heading');head.append(make('span','progress-glow','✦'),make('strong','','Kxko is working'));card.append(head,make('p','inline-progress-note','Live progress · the final answer will appear here when ready.'));const list=make('div','inline-progress-items');const events=liveProgressEvents.slice(-5);for(const e of events){const row=make('div','inline-progress-item');row.append(make('span','progress-tick',e.outcome==='failed'?'!':'·'),make('span','',e.summary||e.action||e.model||'Working'));list.append(row)}if(!events.length)list.append(make('div','inline-progress-item','Reading the request and preparing the next step…'));card.append(list);messageList.append(card)}
+function renderInlineProgress(){
+  const old=messageList.querySelector(".inline-progress");
+  if(old) old.remove();
+  const card=make("section","inline-progress");
+  const head=make("div","inline-progress-heading");
+  head.append(make("span","progress-glow","✦"),make("strong","","Working"));
+  card.append(head);
+  const list=make("div","inline-progress-items");
+  const events=liveProgressEvents.slice(-4);
+  for(const event of events){
+    const row=make("div","inline-progress-item");
+    row.append(make("span","progress-tick",event.outcome==="failed"?"!":"·"),
+      make("span","",event.summary||event.action||event.model||"Working"));
+    list.append(row);
+  }
+  if(!events.length) list.append(make("div","inline-progress-item","Preparing a response…"));
+  card.append(list);
+  messageList.append(card);
+  messageList.scrollTop=messageList.scrollHeight;
+}
 async function sendCurrentMessage() {
   const body = input.value.trim();
   if ((!body && !pendingAttachments.length) || busy) return;
@@ -176,7 +195,6 @@ async function sendCurrentMessage() {
     await refreshMessages();
     setConnection("Request queued for Kxko", "online");
     messageList.hidden = false; welcome.hidden = true; renderInlineProgress();
-    if (names.length) document.getElementById("steps-details").open = true;
   } finally {
     busy = false;
     sendButton.disabled = false;
@@ -198,25 +216,6 @@ function renderRuntime(result) {
   if (signature === lastRuntimeSignature) return;
   lastRuntimeSignature = signature;
 
-  const planNode = document.getElementById("thinking-content");
-  const planEvent = [...events].reverse().find(item => item.kind === "plan" && item.summary);
-  const planText = runtime.plan || (planEvent && planEvent.summary) || "No plan summary has been published yet. When a task begins, concise progress notes appear here.";
-  planNode.textContent = planText;
-
-  const steps = events.filter(item => item.kind === "step").slice(-40).reverse();
-  const stepList = document.getElementById("step-list");
-  stepList.replaceChildren();
-  document.getElementById("step-count").textContent = steps.length ? steps.length + " recorded actions" : "No active steps";
-  if (!steps.length) stepList.append(make("li", "muted-step", "Tool actions and inspections will appear here."));
-  for (const item of steps) {
-    const li = document.createElement("li");
-    li.className = "step-item " + (item.outcome || "unknown");
-    const heading = make("strong", "", item.summary || item.action || "Agent step");
-    const meta = make("small", "", [item.action, item.target, item.outcome, item.time].filter(Boolean).join(" · "));
-    li.append(heading, meta);
-    if (item.detail) li.append(make("p", "", item.detail));
-    stepList.append(li);
-  }
   const configured = result.configured_models || {};
   document.getElementById("settings-runtime").textContent =
     "Last live provider/model: " + (runtime.provider || "not reported") + " / " + (runtime.model || "not reported") +
