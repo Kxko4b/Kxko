@@ -1,0 +1,27 @@
+name: Persistent Runtime Tests
+
+on:
+  pull_request:
+    paths:
+      - "kxko.py"
+      - "kxko_runtime/**"
+      - "tests/test_persistent_runtime.py"
+      - ".github/workflows/persistent-runtime-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  persistent-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile agent and runtime
+        run: python -m py_compile kxko.py kxko_runtime/persistent_runtime.py
+      - name: Run persistent runtime tests
+        run: python -m unittest discover -s tests -p "test_persistent_runtime.py" -v
