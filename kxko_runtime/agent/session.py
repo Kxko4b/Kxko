@@ -119,6 +119,8 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         self._repeat_guard_streak = 0
         self._unverified_final_streak = 0
         self._task_requires_concrete_action = False
+        self._task_is_new_blender_model = False
+        self._successful_blender_mutation_count = 0
         self._no_progress_completion_nudges = 0
         self._concrete_progress_nudges = 0
         self._requires_deliverable_change = False
@@ -177,6 +179,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         )
         explicit_single_file = self._task_requests_single_file_output(task)
         creative_deliverable = self._task_requests_single_creative_deliverable(task)
+        self._task_is_new_blender_model = self._task_requests_new_blender_model(task)
         single_file_output = explicit_single_file or named_deliverable is not None
         self._task_requires_concrete_action = (
             self._task_requests_concrete_work(task) or single_file_output
@@ -250,6 +253,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         }
         self._restore_recent_call_signatures(messages)
         self._restore_read_only_observation_streak(messages)
+        self._successful_blender_mutation_count = self._restore_successful_blender_mutation_count(messages)
         self._task_memory = [
             " ".join(str(item).split()).strip()[:360]
             for item in (resume_task_memory or [])
