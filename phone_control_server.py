@@ -398,6 +398,22 @@ class Handler(BaseHTTPRequestHandler):
                 context_depth = str(payload.get("contextDepth") or "normal").lower()
                 include_examples = payload.get("examples") is not False
                 strict_accuracy = payload.get("accuracy") is not False
+                personality = str(payload.get("personality") or "balanced").lower()
+                tone = str(payload.get("tone") or "adaptive").lower()
+                initiative = str(payload.get("initiative") or "normal").lower()
+                clarify = payload.get("clarify") is not False
+                formatting = payload.get("formatting") is not False
+                model_preference = str(payload.get("modelPreference") or "automatic").lower()
+                if personality not in {"balanced", "friendly", "professional", "direct"}:
+                    return self.reply(400, {"error": "Unsupported personality setting."})
+                if tone not in {"adaptive", "casual", "neutral", "formal"}:
+                    return self.reply(400, {"error": "Unsupported tone setting."})
+                if initiative not in {"normal", "proactive", "minimal"}:
+                    return self.reply(400, {"error": "Unsupported initiative setting."})
+                if model_preference not in {"automatic", "local-first", "cloud-first"}:
+                    return self.reply(400, {"error": "Unsupported model preference."})
+                if type(clarify) is not bool or type(formatting) is not bool:
+                    return self.reply(400, {"error": "Behaviour settings must be boolean values."})
                 if mode not in {"chat", "agent", "code", "research"}:
                     return self.reply(400, {"error": "Unsupported mode."})
                 if effort not in {"low", "medium", "high"}:
@@ -462,7 +478,17 @@ class Handler(BaseHTTPRequestHandler):
                     ) + "\n"
                     f"Examples: {'include concrete examples when they improve understanding' if include_examples else 'only include examples when explicitly requested'}.\n"
                     f"Accuracy: {'never guess; separate verified facts from assumptions and state uncertainty' if strict_accuracy else 'be helpful while noting material uncertainty'}.\n"
-                    "These settings apply to this request only.\n\n"
+                                        f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\\n"
+                    f"Tone: {tone}. Adapt the level of formality accordingly.\\n"
+                    f"Initiative: {initiative}. " + {
+                        "normal": "Answer the request and suggest a next step only when useful.",
+                        "proactive": "Notice obvious helpful follow-ups and mention them briefly without taking unrelated actions.",
+                        "minimal": "Stay tightly within the explicit request and avoid unsolicited extras.",
+                    }[initiative] + "\\n"
+                    f"Clarification: {'ask one focused question when a missing detail blocks a reliable result' if clarify else 'make a reasonable, clearly stated assumption when a detail is missing, unless safety or correctness requires clarification'}.\\n"
+                    f"Formatting: {'use clear headings, readable lists, code blocks and tables when they improve clarity' if formatting else 'prefer plain paragraphs unless structure is necessary'}.\\n"
+                    f"Model routing preference: {model_preference}; treat this as a preference, not a guarantee or instruction to use an unavailable model.\\n"
+"These settings apply to this request only.\n\n"
                 )
                 if attachment_prompt:
                     settings_header += "[Attached images — inspect these files with available vision/image tools before responding]\n"
