@@ -377,6 +377,11 @@ class Handler(BaseHTTPRequestHandler):
                             str(payload.get("client_secret") or ""),
                         )
                         return self.reply(200, {"ok": True, "result": result})
+                    if operation == "action" and provider == "amazon_music":
+                        payload = self.read_body()
+                        from phone_control_media import control_amazon_music
+                        result = control_amazon_music(str(payload.get("action") or ""))
+                        return self.reply(200 if result.get("ok") else 409, result)
                     if operation == "disconnect":
                         desktop_integrations.disconnect(provider)
                         return self.reply(200, {"ok": True, "message": "Integration disconnected."})
