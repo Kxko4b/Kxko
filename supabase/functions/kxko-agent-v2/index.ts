@@ -259,7 +259,7 @@ Deno.serve(async (request: Request) => {
     const remaining = totalDeadline - Date.now();
     if (remaining <= 0) break;
 
-    const attemptPayload = {
+    const attemptPayload: Record<string, unknown> = {
       ...payload,
       model,
       messages: structuredClone(body.messages),
