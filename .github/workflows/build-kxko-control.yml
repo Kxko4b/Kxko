@@ -73,8 +73,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_no_progress_guard.py' -v
       - name: Test desktop task correction routing
         run: python -m unittest discover -s tests -p 'test_desktop_messages.py' -v
-      - name: Test V2 owner-review retry scheduling
-        run: PYTHONPATH=tests python -m unittest test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_allows_the_pending_one_shot_clean_retry test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_parks_after_the_one_shot_retry_was_used test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_does_not_park_when_a_new_owner_message_exists test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_does_not_park_when_review_cooldown_has_expired -v
+      - name: Test V2 owner-review retry scheduling and desktop inbox wake-ups
+        run: PYTHONPATH=tests python -m unittest test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_allows_the_pending_one_shot_clean_retry test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_parks_after_the_one_shot_retry_was_used test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_does_not_park_when_a_new_owner_message_exists test_v2_host_integration.V2HostIntegrationTests.test_owner_review_hold_does_not_park_when_review_cooldown_has_expired test_v2_host_integration.V2HostIntegrationTests.test_local_desktop_inbox_insert_wakes_runtime_only_once test_v2_host_integration.V2HostIntegrationTests.test_local_desktop_inbox_watcher_stays_active_without_phone_polling -v
       - name: Test agent loop policy
         run: python -m unittest discover -s tests -p 'test_agent_loop_policy.py' -v
       - name: Test persistent owner commitments
