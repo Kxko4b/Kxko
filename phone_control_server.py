@@ -268,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                             stat = child.stat()
                             items.append({
                                 "name": child.name,
-                                "path": str(child.relative_to(ROOT)).replace("\\\\", "/"),
+                                "path": str(child.relative_to(ROOT)).replace("\\", "/"),
                                 "kind": "folder" if child.is_dir() else "file",
                                 "updated_at": datetime.datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
                             })
