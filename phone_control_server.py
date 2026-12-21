@@ -22,6 +22,7 @@ RUNTIME_STATE_FILE = STATE_DIR / "agent_runtime.json"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 BROWSER_COMMAND_FILE = STATE_DIR / "browser_command.json"
+BROWSER_RESULT_FILE = STATE_DIR / "browser_action_result.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
 MAX_BODY = 12 * 1024 * 1024
 ALLOWED_ACTIONS = {"kxko.start": {"action": "start"}, "kxko.pause": {"action": "stop"}, "kxko.restart": {"action": "restart"}}
@@ -258,6 +259,17 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
                 return self.reply(200, {"ok": True, "status": safe_status(), "runtime": runtime_state, "events": events, "configured_models": configured})
+            if path.startswith("/api/chat/browser/result/"):
+                command_id = path.rsplit("/", 1)[-1]
+                try:
+                    result_payload = json.loads(BROWSER_RESULT_FILE.read_text(encoding="utf-8"))
+                    if (not isinstance(result_payload, dict)
+                            or result_payload.get("id") != command_id
+                            or time.time() - float(result_payload.get("created_epoch", 0)) > 90):
+                        return self.reply(404, {"error": "Browser action result is not available."})
+                    return self.reply(200, {"ok": True, "result": result_payload.get("result")})
+                except (OSError, ValueError, TypeError):
+                    return self.reply(404, {"error": "Browser action result is not available."})
             if path == "/api/chat/browser/command":
                 try:
                     command = json.loads(BROWSER_COMMAND_FILE.read_text(encoding="utf-8"))
@@ -333,6 +345,65 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
         request_path = urlparse(self.path).path
+        if request_path == "/api/chat/browser/action":
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                    return self.reply(403, {"error": "Visible browser actions must originate on this PC."})
+                payload = self.read_body()
+                action = str(payload.get("action") or "").strip().lower()
+                target = str(payload.get("target") or "").strip()
+                if action not in {"inspect", "click"}:
+                    return self.reply(400, {"error": "Visible browser action must be inspect or click."})
+                if action == "click" and not target:
+                    return self.reply(400, {"error": "Specify a visible button or link label to click."})
+                if len(target) > 160 or any(ord(char) < 32 for char in target):
+                    return self.reply(400, {"error": "Browser target must be plain text up to 160 characters."})
+                command = {
+                    "id": uuid.uuid4().hex,
+                    "kind": "action",
+                    "action": action,
+                    "target": target,
+                    "created_epoch": time.time(),
+                }
+                BROWSER_COMMAND_FILE.parent.mkdir(parents=True, exist_ok=True)
+                temporary = BROWSER_COMMAND_FILE.with_suffix(".tmp")
+                temporary.write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
+                os.replace(temporary, BROWSER_COMMAND_FILE)
+                try:
+                    BROWSER_RESULT_FILE.unlink()
+                except FileNotFoundError:
+                    pass
+                return self.reply(202, {"ok": True, "queued": True, "command_id": command["id"]})
+            except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                return self.reply(400, {"error": str(error)[:200]})
+            except OSError:
+                logging.exception("Could not queue a visible browser action.")
+                return self.reply(500, {"error": "Could not queue the visible browser action."})
+        if request_path == "/api/chat/browser/result":
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                    return self.reply(403, {"error": "Browser action results must be posted from this PC."})
+                payload = self.read_body()
+                command_id = str(payload.get("id") or "")
+                result = payload.get("result")
+                if not re.fullmatch(r"[a-f0-9]{32}", command_id) or not isinstance(result, dict):
+                    return self.reply(400, {"error": "Invalid browser action result."})
+                result_json = json.dumps(result, ensure_ascii=False, default=str)
+                if len(result_json) > 90_000:
+                    return self.reply(413, {"error": "Browser action result is too large."})
+                record = {"id": command_id, "created_epoch": time.time(), "result": result}
+                BROWSER_RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+                temporary = BROWSER_RESULT_FILE.with_suffix(".tmp")
+                temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                os.replace(temporary, BROWSER_RESULT_FILE)
+                return self.reply(200, {"ok": True})
+            except (ValueError, UnicodeError, json.JSONDecodeError) as error:
+                return self.reply(400, {"error": str(error)[:200]})
+            except OSError:
+                logging.exception("Could not persist visible browser action result.")
+                return self.reply(500, {"error": "Could not persist the browser action result."})
         if request_path == "/api/chat/browser/open":
             import ipaddress
             try:
