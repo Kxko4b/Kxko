@@ -224,6 +224,10 @@ def register_extra_capabilities(registry, root: Path, workspace: Path) -> int:
         import desktop_integrations
         return desktop_integrations.supabase_project_details(args["project_ref"])
 
+    def supabase_read_only_query(args):
+        import desktop_integrations
+        return desktop_integrations.supabase_read_only_query(args["project_ref"], args["query"])
+
     def supabase_projects(_):
         import desktop_integrations
         return desktop_integrations.list_supabase_projects()
@@ -312,6 +316,7 @@ def register_extra_capabilities(registry, root: Path, workspace: Path) -> int:
         ("google.calendar.upcoming", "Google Calendar", "List upcoming primary-calendar event metadata (read-only).", {"max_results": {"type": "integer", "minimum": 1, "maximum": 50}}, [], google_calendar_upcoming),
         ("github.repositories.list", "GitHub", "List repositories accessible to the connected GitHub account, sorted by recent activity (read-only).", {"max_results": {"type": "integer", "minimum": 1, "maximum": 100}}, [], github_repositories),
         ("supabase.project.get", "Supabase", "Read metadata for one Supabase project accessible to the connected account (read-only).", {"project_ref": {"type": "string", "minLength": 1, "maxLength": 64}}, ["project_ref"], supabase_project_details),
+        ("supabase.database.query.read_only", "Supabase", "Run one schema-qualified, read-only SQL query using the Supabase read-only database endpoint. Requires a scoped PAT with Database — Read only for this project. Only SELECT/CTE/VALUES/TABLE/SHOW/EXPLAIN statements are accepted; never mutates the database.", {"project_ref": {"type": "string", "minLength": 1, "maxLength": 64}, "query": {"type": "string", "minLength": 1, "maxLength": 8000}}, ["project_ref", "query"], supabase_read_only_query),
     ]
     for name, category, description, properties, required, handler in registrations:
         register(name, category, description, properties, required, handler)
