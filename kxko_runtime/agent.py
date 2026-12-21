@@ -212,6 +212,14 @@ class ContinuousToolAgent:
                     if value:
                         return value
 
+        # The active goal is the durable instruction Kxko is still required to
+        # complete. It must not be overwritten by a later casual/status message
+        # included in the rolling conversation snapshot.
+        for key in ("current_goal", "owner_instruction", "instruction"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+
         context = payload.get("current_context")
         if isinstance(context, Mapping):
             history = context.get("recent_phone_conversation")
@@ -224,11 +232,6 @@ class ContinuousToolAgent:
                         value = str(item.get("text") or "").strip()
                         if value:
                             return value
-
-        for key in ("owner_instruction", "current_goal", "instruction"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
         return source
 
     @classmethod
