@@ -49,6 +49,7 @@ from urllib.parse import quote_plus, urlparse
 from kxko_runtime.router import provider_order_for, route_profile_for
 from kxko_runtime.desktop_messages import (
     split_desktop_request_body, desktop_message_requests_execution,
+    desktop_message_is_explicit_task_correction,
     classify_desktop_message_intent,
 )
 from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
@@ -1476,6 +1477,52 @@ def stop_persistent_owner_commitments(message, reason=None):
     return len(rows)
 
 
+def replace_persistent_owner_commitments(message, reason=None):
+    """Supersede sticky work only when the owner explicitly corrects it with a new task."""
+    if not desktop_message_is_explicit_task_correction(message):
+        return 0
+    timestamp = now()
+    replacement_reason = str(
+        reason or ("Owner explicitly corrected the active task: " + str(message))
+    )[:1000]
+    with database_connection() as con:
+        rows = con.execute(
+            "SELECT goal_id FROM persistent_owner_tasks WHERE status='active'"
+        ).fetchall()
+        for row in rows:
+            goal_id = int(row[0])
+            con.execute(
+                "UPDATE persistent_owner_tasks SET status='superseded', stopped_at=?, "
+                "stop_reason=? WHERE goal_id=? AND status='active'",
+                (timestamp, replacement_reason, goal_id),
+            )
+            con.execute(
+                "UPDATE goals SET status='superseded', updated=? WHERE id=? AND status='active'",
+                (timestamp, goal_id),
+            )
+    return len(rows)
+
+
+def persistent_commitment_for_active_goal(commitments, active_goal):
+    """Return only the sticky commitment belonging to this active goal.
+
+    An unrelated, older commitment must never override a newer active owner goal.
+    """
+    if isinstance(active_goal, (list, tuple)) and active_goal:
+        active_id = str(active_goal[0])
+        return next(
+            (
+                item for item in (commitments or [])
+                if isinstance(item, dict) and str(item.get("goal_id")) == active_id
+            ),
+            None,
+        )
+    return next(
+        (item for item in (commitments or []) if isinstance(item, dict)),
+        None,
+    )
+
+
 def owner_task_runtime_identity(owner_task_messages=None, active_goal=None, project_task_focus=None):
     """Use the active goal created from the owner brief as stable cross-cycle identity.
 
@@ -1542,9 +1589,15 @@ def activate_replacement_owner_task(messages):
     if not task_description:
         return False
 
-    # Sticky commitments survive unrelated follow-up requests. Those requests
-    # are handled in their own cycle, but cannot silently replace the commitment.
-    if not owner_explicitly_stops_persistent_work(task_description):
+    # Sticky commitments survive unrelated follow-ups. A clear corrective
+    # instruction such as "No, you should model the BR648 in Blender" is
+    # different: it explicitly replaces the task Kxko just misunderstood.
+    explicit_correction = desktop_message_is_explicit_task_correction(task_description)
+    if explicit_correction:
+        replaced_count = replace_persistent_owner_commitments(task_description)
+        if replaced_count:
+            print("PERSISTENT OWNER COMMITMENT SUPERSEDED BY OWNER CORRECTION:", replaced_count)
+    elif not owner_explicitly_stops_persistent_work(task_description):
         if get_persistent_owner_commitments():
             with database_connection() as con:
                 con.execute(
@@ -9420,13 +9473,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     # to this session instead of relying on an outer variable that is not in scope.
     goals = get_goals()
     persistent_commitments = get_persistent_owner_commitments()
-    persistent_commitment = next(
-        (
-            item for item in persistent_commitments
-            if isinstance(active_goal, (list, tuple)) and len(active_goal) > 0
-            and str(item.get("goal_id")) == str(active_goal[0])
-        ),
-        persistent_commitments[0] if persistent_commitments else None,
+    persistent_commitment = persistent_commitment_for_active_goal(
+        persistent_commitments, active_goal,
     )
     if not continuous_agent_enabled():
         return None
