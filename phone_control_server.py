@@ -513,16 +513,16 @@ class Handler(BaseHTTPRequestHandler):
                     ) + "\n"
                     f"Examples: {'include concrete examples when they improve understanding' if include_examples else 'only include examples when explicitly requested'}.\n"
                     f"Accuracy: {'never guess; separate verified facts from assumptions and state uncertainty' if strict_accuracy else 'be helpful while noting material uncertainty'}.\n"
-                    f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\\n"
-                    f"Tone: {tone}. Adapt the level of formality accordingly.\\n"
+                    f"Personality: {personality}. Use {'a friendly, natural conversational style' if personality == 'friendly' else 'a professional, composed style' if personality == 'professional' else 'a direct, practical style' if personality == 'direct' else 'a balanced and natural style'}.\n"
+                    f"Tone: {tone}. Adapt the level of formality accordingly.\n"
                     f"Initiative: {initiative}. " + {
                         "normal": "Answer the request and suggest a next step only when useful.",
                         "proactive": "Notice obvious helpful follow-ups and mention them briefly without taking unrelated actions.",
                         "minimal": "Stay tightly within the explicit request and avoid unsolicited extras.",
-                    }[initiative] + "\\n"
-                    f"Clarification: {'ask one focused question when a missing detail blocks a reliable result' if clarify else 'make a reasonable, clearly stated assumption when a detail is missing, unless safety or correctness requires clarification'}.\\n"
-                    f"Formatting: {'use clear headings, readable lists, code blocks and tables when they improve clarity' if formatting else 'prefer plain paragraphs unless structure is necessary'}.\\n"
-                    f"Model routing preference: {model_preference}; treat this as a preference, not a guarantee or instruction to use an unavailable model.\\n"
+                    }[initiative] + "\n"
+                    f"Clarification: {'ask one focused question when a missing detail blocks a reliable result' if clarify else 'make a reasonable, clearly stated assumption when a detail is missing, unless safety or correctness requires clarification'}.\n"
+                    f"Formatting: {'use clear headings, readable lists, code blocks and tables when they improve clarity' if formatting else 'prefer plain paragraphs unless structure is necessary'}.\n"
+                    f"Model routing preference: {model_preference}; treat this as a preference, not a guarantee or instruction to use an unavailable model.\n"
 "These settings apply to this request only.\n\n"
                 )
                 if attachment_prompt:
