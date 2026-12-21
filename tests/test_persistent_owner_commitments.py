@@ -1,4 +1,8 @@
+import sqlite3
+import tempfile
 import unittest
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 import kxko
@@ -44,6 +48,103 @@ class PersistentOwnerCommitmentDetectionTests(unittest.TestCase):
         self.assertTrue(kxko.owner_explicitly_stops_persistent_work(
             "Stop working on the Roblox plugin project."
         ))
+
+    def test_explicit_correction_is_a_persistent_task_replacement(self):
+        message = "Nono. you should model the BR648 in blender"
+        self.assertTrue(kxko.desktop_message_is_explicit_task_correction(message))
+        self.assertTrue(kxko.owner_task_replaces_active_work([
+            ("m3", "c1", "desktop_task", message),
+        ]))
+
+    def test_corrective_desktop_task_supersedes_sticky_goal_and_activates_new_goal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with patch.object(kxko, "DB", database_path):
+                kxko.database()
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    cursor = con.execute(
+                        "INSERT INTO goals(created, updated, description, status) "
+                        "VALUES (?, ?, ?, 'active')",
+                        ("2026-12-20", "2026-12-20", "Keep building the Roblox railway until told to stop."),
+                    )
+                    old_goal_id = cursor.lastrowid
+                    con.execute(
+                        "INSERT INTO persistent_owner_tasks(goal_id, instruction, status, created) "
+                        "VALUES (?, ?, 'active', ?)",
+                        (old_goal_id, "Keep building the Roblox railway until told to stop.", "2026-12-20"),
+                    )
+
+                activated = kxko.activate_replacement_owner_task([(
+                    "desktop-correction-1",
+                    "desktop-conversation-1",
+                    "desktop_task",
+                    "Nono. you should model the BR648 in blender",
+                )])
+
+                goals = kxko.get_goals()
+                commitments = kxko.get_persistent_owner_commitments()
+                with closing(sqlite3.connect(database_path)) as con:
+                    old_status = con.execute(
+                        "SELECT status FROM goals WHERE id=?", (old_goal_id,)
+                    ).fetchone()[0]
+                    persistent_status = con.execute(
+                        "SELECT status FROM persistent_owner_tasks WHERE goal_id=?",
+                        (old_goal_id,),
+                    ).fetchone()[0]
+
+        self.assertTrue(activated)
+        self.assertEqual(old_status, "superseded")
+        self.assertEqual(persistent_status, "superseded")
+        self.assertEqual(commitments, [])
+        active_goals = [goal for goal in goals if goal[2] == "active"]
+        self.assertEqual(len(active_goals), 1)
+        self.assertEqual(active_goals[0][1], "Nono. you should model the BR648 in blender")
+
+    def test_unrelated_task_followup_does_not_replace_sticky_commitment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "runtime.sqlite3"
+            with patch.object(kxko, "DB", database_path):
+                kxko.database()
+                with closing(sqlite3.connect(database_path)) as con, con:
+                    cursor = con.execute(
+                        "INSERT INTO goals(created, updated, description, status) "
+                        "VALUES (?, ?, ?, 'active')",
+                        ("2026-12-20", "2026-12-20", "Keep building the Roblox railway until told to stop."),
+                    )
+                    old_goal_id = cursor.lastrowid
+                    con.execute(
+                        "INSERT INTO persistent_owner_tasks(goal_id, instruction, status, created) "
+                        "VALUES (?, ?, 'active', ?)",
+                        (old_goal_id, "Keep building the Roblox railway until told to stop.", "2026-12-20"),
+                    )
+
+                activated = kxko.activate_replacement_owner_task([(
+                    "desktop-followup-1",
+                    "desktop-conversation-1",
+                    "desktop_task",
+                    "Please inspect the Roblox project status.",
+                )])
+                goals = kxko.get_goals()
+                commitments = kxko.get_persistent_owner_commitments()
+
+        self.assertFalse(activated)
+        self.assertEqual([goal for goal in goals if goal[2] == "active"][0][0], old_goal_id)
+        self.assertEqual(len(commitments), 1)
+        self.assertEqual(commitments[0]["goal_id"], old_goal_id)
+
+    def test_sticky_commitment_lookup_never_falls_back_to_unrelated_active_goal(self):
+        commitments = [
+            {"goal_id": 11, "instruction": "Keep working on the Roblox task."},
+        ]
+        self.assertIsNone(kxko.persistent_commitment_for_active_goal(
+            commitments, (12, "Model the BR648 in Blender", "active")
+        ))
+        self.assertEqual(
+            kxko.persistent_commitment_for_active_goal(
+                commitments, (11, "Keep working on the Roblox task.", "active")
+            ),
+            commitments[0],
+        )
 
     def test_stop_control_is_actionable_while_a_commitment_exists(self):
         message = [("m1", "c1", "message", "Stop working on this task.")]
