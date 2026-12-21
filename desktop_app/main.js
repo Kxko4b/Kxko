@@ -1,8 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog, WebContentsView, session, screen } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
 let mainWindow;
+let pointerOverlay;
+let pointerPollTimer;
+let pointerFileOffset = 0;
+const browserTabs = new Map();
+let activeBrowserTabId = null;
+let nextBrowserTabId = 1;
+let browserVisible = false;
 const CONTROL_BASE = "http://127.0.0.1:8765";
 
 function readPairingToken() {
@@ -61,6 +68,158 @@ async function controlRequest(endpoint, method = "GET", body = undefined) {
   }
 }
 
+
+function normaliseBrowserUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) throw new Error("Enter a web address or search query.");
+  const candidate = /^https?:\\/\\//i.test(raw)
+    ? raw
+    : (/\\s/.test(raw) || !/^[a-z0-9.-]+(?::\\d+)?(?:\\/.*)?$/i.test(raw)
+      ? "https://www.google.com/search?q=" + encodeURIComponent(raw)
+      : "https://" + raw);
+  const parsed = new URL(candidate);
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error("Only ordinary HTTP and HTTPS web addresses are supported.");
+  }
+  return parsed.toString();
+}
+function browserTabState(tab) {
+  const contents = tab.view.webContents;
+  return {
+    id: tab.id, title: tab.title || contents.getTitle() || "New tab",
+    url: tab.url || contents.getURL() || "", loading: Boolean(tab.loading),
+    canGoBack: contents.canGoBack(), canGoForward: contents.canGoForward(),
+    active: tab.id === activeBrowserTabId,
+  };
+}
+function sendBrowserState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("kxko:browser-state", {
+    activeId: activeBrowserTabId,
+    visible: browserVisible,
+    tabs: [...browserTabs.values()].map(browserTabState),
+  });
+}
+function setBrowserViewBounds(rect) {
+  if (!browserVisible || !mainWindow || !rect || !Number.isFinite(rect.x)) {
+    for (const tab of browserTabs.values()) tab.view.setBounds({x:0,y:0,width:0,height:0});
+    return;
+  }
+  const bounds = {
+    x: Math.max(0, Math.round(rect.x)), y: Math.max(0, Math.round(rect.y)),
+    width: Math.max(0, Math.round(rect.width)), height: Math.max(0, Math.round(rect.height)),
+  };
+  for (const tab of browserTabs.values()) {
+    tab.view.setBounds(tab.id === activeBrowserTabId ? bounds : {x:0,y:0,width:0,height:0});
+  }
+}
+function createBrowserTab(initialUrl = "https://www.google.com") {
+  if (!mainWindow) throw new Error("The Kxko window is not ready.");
+  const id = "browser-" + nextBrowserTabId++;
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: "persist:kxko-browser",
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      javascript: true, webSecurity: true,
+    },
+  });
+  const tab = {id, view, title: "New tab", url: "", loading: true};
+  browserTabs.set(id, tab);
+  mainWindow.contentView.addChildView(view);
+  view.setBounds({x:0,y:0,width:0,height:0});
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(({url}) => {
+    try { createBrowserTab(normaliseBrowserUrl(url)); } catch {}
+    return {action:"deny"};
+  });
+  contents.on("will-navigate", (event, url) => {
+    try { normaliseBrowserUrl(url); } catch { event.preventDefault(); }
+  });
+  contents.on("did-start-loading", () => { tab.loading = true; sendBrowserState(); });
+  contents.on("did-stop-loading", () => { tab.loading = false; tab.url = contents.getURL(); tab.title = contents.getTitle() || tab.title; sendBrowserState(); });
+  contents.on("did-navigate", (_event, url) => { tab.url = url; sendBrowserState(); });
+  contents.on("did-navigate-in-page", (_event, url) => { tab.url = url; sendBrowserState(); });
+  contents.on("page-title-updated", (_event, pageTitle) => { tab.title = String(pageTitle || "Web page").slice(0,180); sendBrowserState(); });
+  contents.on("did-fail-load", (_event, code, description, validatedURL, isMainFrame) => {
+    if (isMainFrame && code !== -3) { tab.loading = false; tab.title = "Page unavailable"; tab.url = validatedURL || tab.url; sendBrowserState(); }
+  });
+  const browserSession = session.fromPartition("persist:kxko-browser");
+  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  browserSession.setPermissionCheckHandler(() => false);
+  activeBrowserTabId = id;
+  const url = normaliseBrowserUrl(initialUrl);
+  tab.url = url;
+  contents.loadURL(url).catch(() => { tab.loading = false; tab.title = "Page unavailable"; sendBrowserState(); });
+  sendBrowserState();
+  return tab;
+}
+function activeBrowserTab() {
+  return browserTabs.get(activeBrowserTabId) || null;
+}
+function closeBrowserTab(id) {
+  const tab = browserTabs.get(String(id));
+  if (!tab) return;
+  browserTabs.delete(String(id));
+  try { mainWindow?.contentView.removeChildView(tab.view); } catch {}
+  try { tab.view.webContents.close(); } catch {}
+  if (activeBrowserTabId === id) activeBrowserTabId = browserTabs.keys().next().value || null;
+  if (!browserTabs.size) createBrowserTab();
+  sendBrowserState();
+}
+function createPointerOverlay() {
+  if (pointerOverlay || !mainWindow) return;
+  const display = screen.getPrimaryDisplay();
+  pointerOverlay = new BrowserWindow({
+    x: display.bounds.x, y: display.bounds.y,
+    width: display.bounds.width, height: display.bounds.height,
+    frame: false, transparent: true, backgroundColor: "#00000000",
+    resizable: false, movable: false, minimizable: false, maximizable: false,
+    focusable: false, skipTaskbar: true, hasShadow: false,
+    alwaysOnTop: true, show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  pointerOverlay.setIgnoreMouseEvents(true, {forward:true});
+  pointerOverlay.setAlwaysOnTop(true, "screen-saver");
+  pointerOverlay.setVisibleOnAllWorkspaces(true, {visibleOnFullScreen:true});
+  pointerOverlay.loadFile(path.join(__dirname, "cursor.html")).then(() => pointerOverlay?.showInactive()).catch(() => {});
+  pointerFileOffset = 0;
+  try { pointerFileOffset = fs.statSync(path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck", "agent_runtime.jsonl")).size; } catch {}
+  pointerPollTimer = setInterval(readPointerEvents, 90);
+  pointerOverlay.on("closed", () => { pointerOverlay = null; });
+}
+function readPointerEvents() {
+  if (!pointerOverlay || pointerOverlay.isDestroyed()) return;
+  const file = path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "KxkoControlDeck", "agent_runtime.jsonl");
+  let fd;
+  try {
+    const stat = fs.statSync(file);
+    if (stat.size < pointerFileOffset) pointerFileOffset = 0;
+    const length = Math.min(256 * 1024, Math.max(0, stat.size - pointerFileOffset));
+    if (!length) return;
+    fd = fs.openSync(file, "r");
+    const buffer = Buffer.alloc(length);
+    const count = fs.readSync(fd, buffer, 0, length, pointerFileOffset);
+    pointerFileOffset += count;
+    const display = screen.getPrimaryDisplay();
+    const scale = display.scaleFactor || 1;
+    for (const line of buffer.subarray(0,count).toString("utf8").split("\\n")) {
+      if (!line) continue;
+      try {
+        const event = JSON.parse(line);
+        if (event.kind !== "pointer") continue;
+        pointerOverlay.webContents.send("kxko:pointer-event", {
+          x: Number(event.x) / scale - display.bounds.x,
+          y: Number(event.y) / scale - display.bounds.y,
+          action: event.action, button: event.button, summary: event.summary,
+        });
+      } catch {}
+    }
+  } catch {} finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -82,6 +241,42 @@ function createWindow() {
   mainWindow.on("closed", () => { mainWindow = null; });
 }
 
+
+ipcMain.handle("kxko:browser-layout", (_event, payload = {}) => {
+  browserVisible = payload.visible === true;
+  if (browserVisible && !activeBrowserTab()) createBrowserTab();
+  if (browserVisible) setBrowserViewBounds(payload.bounds);
+  else setBrowserViewBounds(null);
+  sendBrowserState();
+  return {ok:true};
+});
+ipcMain.handle("kxko:browser-navigate", async (_event, value) => {
+  try {
+    const tab = activeBrowserTab() || createBrowserTab();
+    const url = normaliseBrowserUrl(value);
+    tab.url = url; tab.loading = true; tab.view.webContents.loadURL(url).catch(() => {});
+    sendBrowserState();
+    return {ok:true,url};
+  } catch (error) { return {ok:false,error:String(error.message || error)}; }
+});
+ipcMain.handle("kxko:browser-new-tab", (_event, value) => {
+  try { return {ok:true,tab:browserTabState(createBrowserTab(value || "https://www.google.com"))}; }
+  catch (error) { return {ok:false,error:String(error.message || error)}; }
+});
+ipcMain.handle("kxko:browser-select-tab", (_event, id) => {
+  if (!browserTabs.has(String(id))) return {ok:false,error:"Browser tab not found."};
+  activeBrowserTabId = String(id);
+  const tab = activeBrowserTab();
+  setBrowserViewBounds(browserVisible ? lastBrowserBounds : null);
+  sendBrowserState();
+  return {ok:true};
+});
+ipcMain.handle("kxko:browser-close-tab", (_event, id) => { closeBrowserTab(String(id)); return {ok:true}; });
+ipcMain.handle("kxko:browser-back", () => { const tab=activeBrowserTab(); if(tab?.view.webContents.canGoBack()) tab.view.webContents.goBack(); return {ok:true}; });
+ipcMain.handle("kxko:browser-forward", () => { const tab=activeBrowserTab(); if(tab?.view.webContents.canGoForward()) tab.view.webContents.goForward(); return {ok:true}; });
+ipcMain.handle("kxko:browser-reload", () => { activeBrowserTab()?.view.webContents.reload(); return {ok:true}; });
+let lastBrowserBounds = null;
+
 ipcMain.handle("kxko:app-info", () => ({
   name: app.getName(),
   version: app.getVersion(),
@@ -100,6 +295,19 @@ ipcMain.handle("kxko:agent-activity", async () => {
   return { ok: true, connected: true, items: Array.isArray(result.data.items) ? result.data.items : [] };
 });
 
+ipcMain.handle("kxko:integrations", async () => {
+  const result = await controlRequest("/api/chat/integrations");
+  return result.ok ? {ok:true,integrations:result.data.integrations || {}} : result;
+});
+ipcMain.handle("kxko:integration-connect", async (_event, provider, token) => {
+  return controlRequest("/api/chat/integrations/" + encodeURIComponent(provider) + "/connect", "POST", {token});
+});
+ipcMain.handle("kxko:integration-disconnect", async (_event, provider) => {
+  return controlRequest("/api/chat/integrations/" + encodeURIComponent(provider) + "/disconnect", "POST", {});
+});
+ipcMain.handle("kxko:media-action", async (_event, action) => {
+  return controlRequest("/api/action", "POST", {action});
+});
 ipcMain.handle("kxko:runtime", async () => {
   const result = await controlRequest("/api/chat/runtime");
   return result.ok ? { ok: true, ...result.data } : result;
@@ -175,11 +383,17 @@ ipcMain.handle("kxko:open-external", async (_event, target) => {
 
 app.whenReady().then(() => {
   createWindow();
+  createPointerOverlay();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
 app.on("window-all-closed", () => {
+  if (pointerPollTimer) clearInterval(pointerPollTimer);
+  if (pointerOverlay && !pointerOverlay.isDestroyed()) pointerOverlay.close();
+  pointerOverlay = null;
+  for (const tab of browserTabs.values()) { try { tab.view.webContents.close(); } catch {} }
+  browserTabs.clear();
   if (process.platform !== "darwin") app.quit();
 });
