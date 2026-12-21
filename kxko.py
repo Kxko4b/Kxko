@@ -677,6 +677,25 @@ def database():
             )
         """)
         con.execute("CREATE INDEX IF NOT EXISTS phone_inbox_pending ON phone_inbox(processed_at, created_at)")
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS desktop_conversations (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT 'New chat',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS desktop_messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(conversation_id) REFERENCES desktop_conversations(id) ON DELETE CASCADE
+            )
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS desktop_messages_order ON desktop_messages(conversation_id, created_at)")
         con.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied) VALUES (?, ?)",
             (3, now())
@@ -840,10 +859,30 @@ def normalise_phone_message_payload(event_id, payload):
 
 
 def queue_phone_command(command, payload, event_id=None, sensitive=False):
-    """Persist an idempotent phone sync item before trying the network."""
+    """Persist an idempotent phone or desktop message before delivery."""
+    event_id = str(event_id or uuid.uuid4())
+    if command == "message" and isinstance(payload, dict):
+        conversation_id = str(payload.get("conversation_id") or "")
+        with database_connection() as con:
+            is_desktop = con.execute(
+                "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
+            ).fetchone() is not None
+            if is_desktop:
+                body = str(payload.get("body") or "").strip()
+                if not body:
+                    return None
+                con.execute(
+                    "INSERT OR IGNORE INTO desktop_messages(id, conversation_id, role, body, created_at) "
+                    "VALUES (?, ?, 'assistant', ?, ?)",
+                    (event_id, conversation_id, redact_sensitive(body)[:4000], now())
+                )
+                con.execute(
+                    "UPDATE desktop_conversations SET updated_at=? WHERE id=?",
+                    (now(), conversation_id)
+                )
+                return event_id
     if not phone_enabled():
         return None
-    event_id = str(event_id or uuid.uuid4())
     if command == "message":
         payload, repaired = normalise_phone_message_payload(event_id, payload)
         if repaired:
@@ -1676,7 +1715,11 @@ def answer_owner_messages(messages):
         # the inbox row processed after the bridge confirms successful delivery.
         # This prevents messages from disappearing when communication is
         # disabled, the phone bridge is offline, or a send temporarily fails.
-        if not phone_enabled():
+        with database_connection() as con:
+            is_desktop = con.execute(
+                "SELECT 1 FROM desktop_conversations WHERE id=?", (conversation_id,)
+            ).fetchone() is not None
+        if not is_desktop and not phone_enabled():
             print(
                 "OWNER MESSAGE REPLY HELD: phone communication is disabled; "
                 "the inbox message remains pending."
@@ -1698,13 +1741,22 @@ def answer_owner_messages(messages):
             print("OWNER MESSAGE REPLY HELD: could not persist the outbound message.")
             continue
 
-        flush_phone_outbox(limit=10)
-        with database_connection() as con:
-            sent_row = con.execute(
-                "SELECT sent_at FROM phone_outbox WHERE id=?",
-                (event_id,),
-            ).fetchone()
-        if not sent_row or not sent_row[0]:
+        if is_desktop:
+            with database_connection() as con:
+                sent_row = con.execute(
+                    "SELECT id FROM desktop_messages WHERE id=? AND conversation_id=?",
+                    (event_id, conversation_id),
+                ).fetchone()
+            delivered = bool(sent_row)
+        else:
+            flush_phone_outbox(limit=10)
+            with database_connection() as con:
+                sent_row = con.execute(
+                    "SELECT sent_at FROM phone_outbox WHERE id=?",
+                    (event_id,),
+                ).fetchone()
+            delivered = bool(sent_row and sent_row[0])
+        if not delivered:
             print(
                 "OWNER MESSAGE REPLY QUEUED: delivery is not confirmed; "
                 "the inbox message remains pending for retry."
