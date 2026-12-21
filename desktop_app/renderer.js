@@ -94,11 +94,11 @@ function make(tag, className, value) {
   return node;
 }
 function renderInlineMarkdown(parent, source) {
-  const pattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))|(!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\))|(\*\*(.+?)\*\*)|(\*([^*]+)\*)|(~~(.+?)~~)|(https?:\/\/[^\s<>]+)/g;
+  const pattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))|(!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\))|(\*\*(.+?)\*\*)|(\*([^*]+)\*)|(~~(.+?)~~)|(\x60([^\x60]+)\x60)|(https?:\/\/[^\s<>]+)/g;
   let cursor = 0, match;
   while ((match = pattern.exec(source)) !== null) {
     if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
-    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[13];
+    const linkUrl = match[3], imageUrl = match[6], bareUrl = match[15];
     if (linkUrl || bareUrl) {
       const href = linkUrl || bareUrl;
       try {
@@ -138,8 +138,13 @@ function renderInlineMarkdown(parent, source) {
       parent.append(em);
     } else if (match[11]) {
       const del = document.createElement("del");
-      del.textContent = match[11];
+      del.textContent = match[12];
       parent.append(del);
+    } else if (match[13]) {
+      const code = document.createElement("code");
+      code.className = "inline-code";
+      code.textContent = match[14];
+      parent.append(code);
     }
     cursor = pattern.lastIndex;
   }
