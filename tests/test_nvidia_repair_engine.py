@@ -99,7 +99,11 @@ class NvidiaRepairEngineTests(unittest.TestCase):
                 _changed_paths(diff)
 
     def test_requires_json_unified_diff_from_nvidia(self):
-        payload = {"text": '{"unified_diff":"diff --git a/kxko.py b/kxko.py\n"}'}
+        payload = {
+            "text": json.dumps({
+                "unified_diff": "diff --git a/kxko.py b/kxko.py\n",
+            })
+        }
         self.assertTrue(_extract_diff(payload).startswith("diff --git "))
         with self.assertRaises(RepairRejected):
             _extract_diff({"text": "I recommend changing kxko.py"})

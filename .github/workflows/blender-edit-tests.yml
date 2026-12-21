@@ -12,6 +12,7 @@ on:
       - "tests/test_roblox_scenery_batch_capacity.py"
       - "kxko_runtime/agent/**"
       - "tests/test_agent_loop_policy.py"
+      - "tests/test_no_progress_guard.py"
       - "roblox_studio/RobloxStudioBridge.plugin.lua"
       - ".github/workflows/blender-edit-tests.yml"
   push:
@@ -29,3 +30,5 @@ jobs:
           python-version: "3.12"
       - name: Run Blender edit toolkit tests
         run: python -m unittest -v tests.test_blender_edit_tools tests.test_blender_tools tests.test_roblox_scenery_batch_capacity tests.test_agent_loop_policy
+      - name: Test agent progress and Blender task routing
+        run: python -m unittest discover -s tests -p "test_no_progress_guard.py" -v

@@ -372,9 +372,15 @@ class ExistingFeatureTests(unittest.TestCase):
 
     def test_browser_actions_still_delegate_and_invalid_urls_do_not(self):
         with patch.object(kxko, "browser_action", return_value={"content": "page"}) as browser:
-            self.assertEqual(kxko.execute_action({"type": "browser_search", "query": "topic"}), {"content": "page"})
+            self.assertEqual(
+            kxko.execute_action({"type": "browser_search", "query": "topic"}),
+            {"content": "page", "desktop_browser_opened": False},
+        )
             browser.assert_called_once_with({"type": "browser_search", "query": "topic"})
-            self.assertEqual(kxko.execute_action({"type": "browser_open", "url": "https://example.com"}), {"content": "page"})
+            self.assertEqual(
+                kxko.execute_action({"type": "browser_open", "url": "https://example.com"}),
+                {"content": "page", "desktop_browser_opened": False},
+            )
             browser.assert_called_with({"type": "browser_open", "url": "https://example.com"})
             with self.assertRaises(ValueError):
                 kxko.execute_action({"type": "browser_open", "url": "http://"})

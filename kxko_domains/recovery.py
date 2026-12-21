@@ -43,6 +43,37 @@ def _v2_owner_review_retry_due(runtime_task, active_goal, current_time=None):
     return retry_after <= now_value
 
 
+
+def _v2_should_park_owner_review_hold(
+    runtime_task, active_goal, owner_task_messages=None, current_time=None,
+):
+    """Park an owner task only after its one clean retry was used or is unavailable.
+
+    A reported review hold intentionally allows one fresh-session retry of an
+    active owner goal. The scheduler must not hide that retry behind its own
+    hold guard; doing so strands the task in a no-work loop.
+    """
+    if not isinstance(runtime_task, dict) or runtime_task.get("status") != "paused":
+        return False
+    checkpoint = runtime_task.get("checkpoint", {})
+    if not isinstance(checkpoint, dict) or not checkpoint.get("owner_review_hold_reported"):
+        return False
+    if owner_task_messages:
+        return False
+    if _v2_owner_review_retry_due(runtime_task, active_goal, current_time=current_time):
+        return False
+
+    goal_is_active = (
+        isinstance(active_goal, (list, tuple))
+        and len(active_goal) >= 3
+        and str(active_goal[2]).casefold() == "active"
+    )
+    clean_retry_available = (
+        goal_is_active and not bool(checkpoint.get("owner_goal_resume_attempted"))
+    )
+    return not clean_retry_available
+
+
 def continuous_agent_enabled():
     """Use the continuous owner-task executor by default when its gateway is configured.
 

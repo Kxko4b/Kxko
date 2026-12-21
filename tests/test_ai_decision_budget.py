@@ -16,7 +16,7 @@ class AIDecisionBudgetTests(unittest.TestCase):
         }
         self.provider = kxko.AIProvider(self.config)
 
-    @patch.object(kxko.AIProvider, "_request_json")
+    @patch.object(kxko.AIProvider, "_request_ollama_json_with_deadline")
     def test_structured_local_decision_uses_one_bounded_inference(self, request_json):
         request_json.return_value = {
             "message": {
@@ -47,7 +47,11 @@ class AIDecisionBudgetTests(unittest.TestCase):
         self.assertEqual(payload["options"]["num_predict"], 1024)
         self.assertEqual(payload["options"]["num_ctx"], 8192)
         self.assertFalse(payload["think"])
-        self.assertLessEqual(timeout, 60)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(
+            timeout,
+            self.config["ai_fallback"]["local_timeout_seconds"],
+        )
 
 
 if __name__ == "__main__":

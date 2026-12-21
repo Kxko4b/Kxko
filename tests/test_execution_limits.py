@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import browser_tools
 import kxko
+from kxko_runtime.persistent_runtime import PersistentRuntime as BasePersistentRuntime
 
 
 class FakeClock:
@@ -24,6 +25,29 @@ def limits(**overrides):
     values = dict(kxko.DEFAULT_EXECUTION_LIMITS)
     values.update(overrides)
     return values
+
+
+def fast_runtime_factory(*args, **kwargs):
+    """Run supervisor waits instantly in host-loop unit tests."""
+    kwargs.setdefault("wait", lambda _event, _timeout: False)
+    return BasePersistentRuntime(*args, **kwargs)
+
+
+@contextlib.contextmanager
+def patch_main_host():
+    """Prevent host-loop unit tests from starting real PC services."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(kxko, "install_plugin", return_value={
+            "success": True, "status": "ok", "message": "",
+        }))
+        stack.enter_context(patch.object(kxko.ROBLOX_BRIDGE, "start"))
+        stack.enter_context(patch.object(kxko, "acquire_agent_instance", return_value=True))
+        stack.enter_context(patch.object(kxko, "watch_phone_stop_commands"))
+        stack.enter_context(patch.object(kxko, "watch_owner_inbox"))
+        stack.enter_context(patch.object(kxko, "watch_windows_input"))
+        stack.enter_context(patch.object(kxko, "watch_progress_screenshots"))
+        yield
+
 
 
 class DatabaseLifecycleTests(unittest.TestCase):
@@ -97,7 +121,7 @@ class ExecutionBudgetTests(unittest.TestCase):
         with self.assertRaises(kxko.BudgetExceeded):
             budget.begin_action_attempt()
 
-        selected_budget = kxko.ExecutionBudget(limits())
+        selected_budget = kxko.ExecutionBudget(limits(), max_selected_actions=1)
         selected_budget.begin_selected_action()
         with self.assertRaises(kxko.BudgetExceeded):
             selected_budget.begin_selected_action()
@@ -119,10 +143,15 @@ class ExecutionBudgetTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         with patch.object(kxko, "remember"), \
+             patch.object(kxko, "record_ai_api_activity"), \
              patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
-             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+             patch.object(
+                 kxko.AIProvider,
+                 "_request_ollama_json_with_deadline",
+                 return_value={"message": {"content": json.dumps({"ok": True})}},
+             ) as request:
             self.assertEqual(provider.generate_json("system", {}, budget=budget), {"ok": True})
-        self.assertAlmostEqual(urlopen.call_args.kwargs["timeout"], 4.25)
+        self.assertAlmostEqual(request.call_args.args[3], 4.25)
 
     def test_internal_model_retries_consume_the_shared_call_budget(self):
         class Response:
@@ -139,11 +168,17 @@ class ExecutionBudgetTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         budget = kxko.ExecutionBudget(limits(max_model_calls_per_cycle=1))
-        with patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
-             patch("kxko.urllib.request.urlopen", return_value=Response()) as urlopen:
+        with patch.object(kxko, "remember"), \
+             patch.object(kxko, "record_ai_api_activity"), \
+             patch.object(kxko.AIProvider, "_unload_competing_ollama_models"), \
+             patch.object(
+                 kxko.AIProvider,
+                 "_request_ollama_json_with_deadline",
+                 return_value={"message": {"content": "not json"}},
+             ) as request:
             with self.assertRaises(kxko.BudgetExceeded):
                 provider.generate_json("system", {}, budget=budget)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(request.call_count, 1)
         self.assertEqual(budget.model_calls, 1)
 
     def test_browser_timeout_is_bounded_by_cycle_time(self):
@@ -213,24 +248,25 @@ class ExecutionBudgetTests(unittest.TestCase):
 
 
 class FailureHandlingTests(unittest.TestCase):
-    def test_failed_action_is_persisted_and_not_executed_again(self):
+    def test_existing_write_target_is_inspected_once_and_never_overwritten(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             workspace = root / "workspace"
             workspace.mkdir()
-            (workspace / "existing.txt").write_text("keep", encoding="utf-8")
+            existing = workspace / "existing.txt"
+            existing.write_text("keep", encoding="utf-8")
             db_path = root / "memory.db"
             config = {"execution_limits": limits(max_action_attempts_per_cycle=2)}
             action = {"type": "write_file", "path": "existing.txt", "content": "replace"}
             decision = {"goal": "test", "summary": "test", "action": action}
             evaluation = {"assessment": "done", "usefulness": "low", "next_direction": "stop"}
             responses = [decision, evaluation, decision, decision]
-            attempted_writes = []
+            executed_actions = []
             original_execute = kxko.execute_action
 
             def track_execute(candidate, budget=None, **kwargs):
-                if candidate.get("type") == "write_file":
-                    attempted_writes.append(candidate)
+                if candidate.get("type") in {"write_file", "read_file"}:
+                    executed_actions.append(dict(candidate))
                 return original_execute(candidate, budget=budget, **kwargs)
 
             with patch.object(kxko, "WORKSPACE", workspace), \
@@ -241,13 +277,21 @@ class FailureHandlingTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.database()
                 ai.generate_json.side_effect = responses
-                self.assertFalse(kxko.autonomous_cycle())
+                # A write_file targeting an existing local file is safely
+                # redirected to a read first, so the first dispatch succeeds
+                # without overwriting the owner's existing contents.
+                self.assertTrue(kxko.autonomous_cycle())
                 failed_actions = kxko.get_recent_failed_actions()
+                # The same model suggestion becomes the same read_file action
+                # and is rejected as a repeat rather than being read again.
                 self.assertFalse(kxko.autonomous_cycle())
 
-            self.assertEqual(len(attempted_writes), 1)
-            self.assertEqual((workspace / "existing.txt").read_text(encoding="utf-8"), "keep")
-            self.assertIn(kxko.action_failure_signature(action), failed_actions)
+            self.assertEqual(
+                executed_actions,
+                [{"type": "read_file", "path": "existing.txt"}],
+            )
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+            self.assertNotIn(kxko.action_failure_signature(action), failed_actions)
 
     def test_main_recovers_after_configured_consecutive_failures(self):
         config = {
@@ -259,8 +303,12 @@ class FailureHandlingTests(unittest.TestCase):
         output = io.StringIO()
         clock = {"now": 0.0}
 
-        def fake_sleep(seconds):
-            clock["now"] += seconds
+        fake_clock = lambda: clock["now"]
+
+        def runtime_factory(*args, **kwargs):
+            kwargs["clock"] = fake_clock
+            kwargs["wait"] = lambda _event, _timeout: False
+            return BasePersistentRuntime(*args, **kwargs)
 
         with patch.object(kxko, "CONFIG", config), \
              patch.object(kxko.argparse.ArgumentParser, "parse_args",
@@ -271,15 +319,15 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko, "autonomous_cycle",
                           side_effect=[False, False, True]) as cycle, \
              patch.object(kxko, "remember"), \
-             patch.object(kxko.time, "monotonic",
-                          side_effect=lambda: clock["now"]), \
-             patch.object(kxko.time, "sleep", side_effect=fake_sleep), \
+             patch.object(kxko.time, "monotonic", side_effect=fake_clock), \
+             patch.object(kxko, "PersistentRuntime", side_effect=runtime_factory), \
+             patch_main_host(), \
              contextlib.redirect_stdout(output):
             kxko.main()
 
         self.assertEqual(cycle.call_count, 3)
         self.assertIn("RECOVERY MODE", output.getvalue())
-        self.assertIn("RECOVERY COMPLETE", output.getvalue())
+        self.assertIn("PERSISTENT RUNTIME:", output.getvalue())
 
     def test_main_respects_configured_cycle_count(self):
         config = {
@@ -291,23 +339,37 @@ class FailureHandlingTests(unittest.TestCase):
              patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
+             patch.object(kxko, "PersistentRuntime", side_effect=fast_runtime_factory), \
+             patch_main_host(), \
              contextlib.redirect_stdout(io.StringIO()):
             kxko.main()
         self.assertEqual(cycle.call_count, 2)
 
     def test_main_stops_starting_cycles_after_run_deadline(self):
         config = {
-            "provider": "ollama", "model": "local", "cycle_interval": 0,
+            "provider": "ollama", "model": "local", "cycle_interval": 30,
             "execution_limits": limits(max_runtime_seconds=1, max_cycles_per_run=5),
         }
-        clock_values = iter((100.0, 100.5, 100.6, 102.0))
+        clock = FakeClock(100.0)
+
+        def fake_wait(_event, timeout):
+            clock.value += timeout
+            return False
+
+        def runtime_factory(*args, **kwargs):
+            kwargs["clock"] = clock
+            kwargs["wait"] = fake_wait
+            return BasePersistentRuntime(*args, **kwargs)
+
         with patch.object(kxko, "CONFIG", config), \
              patch.object(kxko.argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(loop=False, cycles=5)), \
              patch.object(kxko, "database"), patch.object(kxko, "get_goals", return_value=[]), \
              patch.object(kxko, "get_projects", return_value=[]), \
              patch.object(kxko, "autonomous_cycle", return_value=True) as cycle, \
-             patch.object(kxko.time, "monotonic", side_effect=lambda: next(clock_values)), \
-             patch.object(kxko.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+             patch.object(kxko.time, "monotonic", side_effect=clock), \
+             patch.object(kxko, "PersistentRuntime", side_effect=runtime_factory), \
+             patch_main_host(), \
+             contextlib.redirect_stdout(io.StringIO()):
             kxko.main()
         self.assertEqual(cycle.call_count, 1)
 
@@ -341,17 +403,11 @@ class FailureHandlingTests(unittest.TestCase):
                  patch.object(kxko, "database"), \
                  patch.object(kxko, "get_goals", return_value=[]), \
                  patch.object(kxko, "get_projects", return_value=[]), \
-                 patch.object(kxko, "install_plugin", return_value={
-                     "success": True, "status": "ok", "message": "",
-                 }), \
-                 patch.object(kxko.ROBLOX_BRIDGE, "start"), \
-                 patch.object(kxko, "watch_phone_stop_commands"), \
-                 patch.object(kxko, "watch_windows_input"), \
-                 patch.object(kxko, "watch_progress_screenshots"), \
+                 patch.object(kxko, "PersistentRuntime", side_effect=fast_runtime_factory), \
+                 patch_main_host(), \
                  patch.object(kxko, "autonomous_cycle", side_effect=controlled_cycle) as cycle, \
                  patch.object(kxko, "remember"), \
                  patch.object(kxko.time, "monotonic", side_effect=fake_monotonic), \
-                 patch.object(kxko.time, "sleep"), \
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.main()
             self.assertEqual(cycle.call_count, 3)

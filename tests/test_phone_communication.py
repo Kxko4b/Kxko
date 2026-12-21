@@ -304,7 +304,9 @@ class PhoneCommunicationTests(unittest.TestCase):
             stored = json.loads(con.execute(
                 "SELECT payload FROM phone_outbox WHERE id='legacy-invalid-message'"
             ).fetchone()[0])
-        self.assertEqual(stored["conversation_id"], payload["conversation_id"])
+        # Successfully sent outbox payloads are cleared after delivery; verify
+        # the repaired identifiers in the bridge request and privacy cleanup.
+        self.assertEqual(stored, {})
 
     def test_inbound_phone_messages_are_persisted_before_ack_and_deduplicated(self):
         self.phone.messages = [{
@@ -377,10 +379,14 @@ class PhoneCommunicationTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNotNone(row)
         self.assertEqual(row[1], "message")
-        payload = json.loads(row[2])
-        self.assertEqual(payload["conversation_id"], conversation_id)
-        self.assertEqual(payload["body"], "Yes, I can help with that.")
-        self.assertEqual(payload["message_type"], "message")
+        # Delivered payloads are removed from the local outbox after the
+        # bridge accepts them. The exact wire request remains visible in FakePhone.
+        self.assertEqual(json.loads(row[2]), {})
+        sent_command, sent_payload = self.phone.sent[-1]
+        self.assertEqual(sent_command, "message")
+        self.assertEqual(sent_payload["conversation_id"], conversation_id)
+        self.assertEqual(sent_payload["body"], "Yes, I can help with that.")
+        self.assertEqual(sent_payload["message_type"], "message")
 
     def test_owner_message_retries_then_sends_honest_failure_reply(self):
         message_id = "58f7708d-7390-4f13-a2b8-82d0fa10adac"
@@ -415,7 +421,11 @@ class PhoneCommunicationTests(unittest.TestCase):
                 ("msg_attempts:" + message_id,)
             ).fetchone()
         self.assertEqual(int(attempts[0]), 3)
-        self.assertIn("could not form an answer", json.loads(row[0])["body"].lower())
+        self.assertEqual(json.loads(row[0]), {})
+        sent_command, sent_payload = self.phone.sent[-1]
+        self.assertEqual(sent_command, "message")
+        self.assertEqual(sent_payload["conversation_id"], conversation_id)
+        self.assertIn("could not form an answer", sent_payload["body"].lower())
 
     def test_outside_workspace_access_needs_no_approval(self):
         workspace = Path(self.temp.name) / "workspace"
@@ -457,7 +467,7 @@ class PhoneCommunicationTests(unittest.TestCase):
         target.write_text("keep", encoding="utf-8")
         action = {"type": "write_file", "path": str(target), "content": "replace"}
         with patch.object(kxko, "WORKSPACE", workspace):
-            with self.assertRaisesRegex(FileExistsError, "cannot be overwritten"):
+            with self.assertRaisesRegex(FileExistsError, "use edit_file"):
                 kxko.external_path_target(action)
         self.assertEqual(target.read_text(encoding="utf-8"), "keep")
 

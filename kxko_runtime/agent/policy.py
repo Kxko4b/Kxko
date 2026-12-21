@@ -32,6 +32,67 @@ class AgentPolicyMixin:
         )
         return any(re.search(r"\b" + re.escape(verb.strip()) + r"\b", text) for verb in action_verbs)
 
+    @classmethod
+    def _latest_owner_instruction(cls, task: str) -> str:
+        """Return the newest owner-authored instruction from a task payload."""
+        source = str(task or "")
+        try:
+            payload = json.loads(source)
+        except (TypeError, ValueError):
+            return source
+        if not isinstance(payload, Mapping):
+            return source
+
+        owner_messages = payload.get("owner_messages")
+        if isinstance(owner_messages, list):
+            for item in reversed(owner_messages):
+                if isinstance(item, Mapping):
+                    value = str(item.get("text") or "").strip()
+                    if value:
+                        return value
+
+        # The active goal is the durable instruction Kxko is still required to
+        # complete. It must not be overwritten by a later casual/status message
+        # included in the rolling conversation snapshot.
+        for key in ("current_goal", "owner_instruction", "instruction"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+
+        context = payload.get("current_context")
+        if isinstance(context, Mapping):
+            history = context.get("recent_phone_conversation")
+            if isinstance(history, list):
+                for item in reversed(history):
+                    if (
+                        isinstance(item, Mapping)
+                        and str(item.get("speaker") or "").casefold() in {"owner", "user"}
+                    ):
+                        value = str(item.get("text") or "").strip()
+                        if value:
+                            return value
+        return source
+
+    @classmethod
+    def _task_requests_new_blender_model(cls, task: str) -> bool:
+        """Identify a request to create a new Blender asset, not edit a named file."""
+        text = cls._latest_owner_instruction(task).casefold()
+        if re.match(r"^\s*(?:how\s+(?:do|can|should)\s+i|what\s+is|why\s+(?:does|is))\b", text):
+            return False
+        if "blender" not in text:
+            return False
+        if re.search(r"\.blend\b|\bexisting\s+(?:blender\s+)?(?:file|project|model|scene)\b", text):
+            return False
+        if re.search(
+            r"\b(?:edit|improve|modify|update|continue|refine|repair|inspect|open)\b",
+            text,
+        ):
+            return False
+        return bool(re.search(
+            r"\b(?:model|modeling|modelling|build|create|generate|construct|design)\b",
+            text,
+        ))
+
     @staticmethod
     def _task_owner_texts(task: str) -> list[str]:
         """Extract only the owner's actual instruction, not the whole task payload."""
@@ -206,11 +267,43 @@ class AgentPolicyMixin:
         ).strip()
 
     @classmethod
+    def _is_blender_observation_action(cls, name: str, arguments: Any = None) -> bool:
+        """Recognize read-only Blender project discovery and inspection tools."""
+        if name in {"list_blender_projects", "inspect_blender_file"}:
+            return True
+        if name != "invoke_capability":
+            return False
+        capability = cls._capability_name(arguments).casefold()
+        return capability in {
+            "blender.list_projects", "blender.list_blender_projects",
+            "blender.inspect_file", "blender.inspect_blender_file",
+        }
+
+    @classmethod
+    def _is_blender_mutating_action(cls, name: str, arguments: Any = None) -> bool:
+        """Recognize Blender geometry writes, including wrapped capabilities."""
+        if name in {
+            "create_blender_scene", "add_blender_objects",
+            "add_blender_objects_to_file", "blender_edit",
+        }:
+            return True
+        if name != "invoke_capability":
+            return False
+        capability = cls._capability_name(arguments).casefold()
+        return capability in {
+            "blender.create_scene", "blender.add_objects",
+            "blender.add_objects_to_file", "blender.edit",
+            "blender.blender_edit",
+        }
+
+    @classmethod
     def _is_read_only_action(
         cls, name: str, arguments: Any = None, operation: str | None = None
     ) -> bool:
         """Classify wrapped capability calls by the action they actually execute."""
         if name == "discover_capabilities":
+            return True
+        if cls._is_blender_observation_action(name, arguments):
             return True
         if name == "roblox_studio":
             return str(operation or "").casefold() in {"status", "explorer", "read_script"}
@@ -254,7 +347,7 @@ class AgentPolicyMixin:
                 nested_operation = nested.get("operation") if isinstance(nested, Mapping) else None
                 return ContinuousToolAgent._is_mutating_call("roblox_studio", nested_operation)
             name = leaf or capability
-        if name in {"run_shell", "write_file", "patch_file", "self_edit_source"}:
+        if name in {"run_shell", "write_file", "patch_file", "self_edit_source", "blender_edit", "edit"}:
             return True
         prefixes = (
             "write_", "create_", "delete_", "remove_", "move_", "rename_",
@@ -391,6 +484,16 @@ class AgentPolicyMixin:
         elif isinstance(result, str):
             detail = result[:1200]
 
+        if isinstance(result, Mapping) and result.get("error_type") == "new_blender_asset_requires_creation":
+            return (
+                "The owner asked for a NEW Blender model and did not name an existing .blend file. "
+                "Do not list or inspect unrelated saved projects. Create the asset now with "
+                "create_blender_scene. Build a substantive first train assembly with a coherent "
+                "body, cab ends, windows, doors, bogies, wheels, and roof details; use named "
+                "collections and sensible dimensions. Then extend it with add_blender_objects or "
+                "blender_edit, and inspect the actual render after the geometry changes. Do not "
+                "treat another inventory or inspection call as progress."
+            )
         if isinstance(result, Mapping) and result.get("error_type") == "repeated_tool_call_no_progress":
             return (
                 "This request was blocked by the duplicate-call guard; the underlying Blender "
@@ -532,6 +635,59 @@ class AgentPolicyMixin:
                 if len(restored) > self.no_progress_window:
                     del restored[:-self.no_progress_window]
         self._recent_call_signatures = restored
+
+    def _restore_successful_blender_mutation_count(self, messages: list[dict[str, Any]]) -> int:
+        """Restore successful Blender geometry writes from a resumed transcript."""
+        results = {
+            str(message.get("tool_call_id")): message
+            for message in messages
+            if isinstance(message, Mapping)
+            and message.get("role") == "tool"
+            and message.get("tool_call_id")
+        }
+        count = 0
+        for message in messages:
+            if not isinstance(message, Mapping) or message.get("role") != "assistant":
+                continue
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                name = str(function.get("name") or "")
+                raw_arguments = function.get("arguments", {})
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError):
+                        arguments = {}
+                else:
+                    arguments = raw_arguments
+                if not self._is_blender_mutating_action(name, arguments):
+                    continue
+                result_message = results.get(str(call.get("id") or ""))
+                if result_message is None:
+                    continue
+                raw_result = result_message.get("content")
+                try:
+                    result = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
+                    for _ in range(3):
+                        if isinstance(result, str):
+                            result = json.loads(result)
+                        elif isinstance(result, Mapping) and isinstance(result.get("result"), str):
+                            result = json.loads(result["result"])
+                        else:
+                            break
+                except (TypeError, ValueError):
+                    result = raw_result
+                try:
+                    failed = bool(self.is_tool_failure(result))
+                except Exception:
+                    failed = self._is_failure(result)
+                if not failed:
+                    count += 1
+        return count
 
     def _restore_read_only_observation_streak(self, messages: list[dict[str, Any]]) -> None:
         """Restore consecutive successful observations after a task resume."""
