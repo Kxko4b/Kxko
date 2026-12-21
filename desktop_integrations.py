@@ -580,9 +580,10 @@ def validate_read_only_sql(query: str) -> str:
         raise ValueError("SQL must contain 1–8,000 characters.")
     if "--" in sql or "/*" in sql or "*/" in sql:
         raise ValueError("SQL comments are not accepted in this read-only query tool.")
-    if ";" in sql.rstrip(";"):
+    if sql.endswith(";"):
+        sql = sql[:-1].rstrip()
+    if ";" in sql:
         raise ValueError("Only one SQL statement is allowed.")
-    sql = sql.rstrip(";").strip()
     first = sql.split(None, 1)[0].upper() if sql else ""
     if first not in {"SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN"}:
         raise ValueError("Only read-only SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN queries are allowed.")
