@@ -14,7 +14,8 @@ BASE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoSync"
 STATUS_FILE = BASE / "desktop_status.json"
 ACTIVITY_FILE = STATE_DIR / "activity.json"
 TOOL_ACTIVITY_FILE = BASE / "activity_events.jsonl"
-SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"\nAGENT_DB = ROOT / "memory" / "kxko.db"
+SUPERVISOR_DB = BASE / "recovery_incidents.sqlite3"
+AGENT_DB = ROOT / "memory" / "kxko.db"
 MAX_ACTIVITY = 60
 COMMAND_FILE = BASE / "desktop_command.json"
 PORT = int(os.environ.get("KXKO_CONTROL_PORT", "8765"))
