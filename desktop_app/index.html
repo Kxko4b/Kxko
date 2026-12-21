@@ -17,7 +17,10 @@
       <label class="search-box"><span>⌕</span><input id="chat-search" placeholder="Search conversations" autocomplete="off"></label>
       <div class="sidebar-label">WORKSPACE</div>
       <button class="nav-item active" data-view="chats"><span>▤</span> Chats</button>
+      <button class="nav-item" data-view="browser"><span>⌘</span> Browser</button>
       <button class="nav-item" data-view="projects"><span>▦</span> Projects</button>
+      <button class="nav-item" data-view="integrations"><span>⧉</span> Integrations</button>
+      <button class="nav-item" data-view="settings"><span>⚙</span> Settings</button>
       <button class="nav-item" data-view="activity"><span>◷</span> Activity</button>
       <div class="history-heading"><span>RECENT CHATS</span><button class="text-btn" id="clear-history">Clear view</button></div>
       <div id="conversation-list" class="conversation-list"><div class="empty-history">Your conversations will appear here.</div></div>
@@ -74,9 +77,48 @@
         </div>
       </section>
 
+      <section class="view browser-view" id="browser-view" hidden>
+        <div class="browser-toolbar">
+          <div class="browser-controls"><button class="browser-icon" id="browser-back" title="Back">‹</button><button class="browser-icon" id="browser-forward" title="Forward">›</button><button class="browser-icon" id="browser-reload" title="Reload">↻</button></div>
+          <form id="browser-address-form" class="browser-address-form"><span>⌕</span><input id="browser-address" autocomplete="off" spellcheck="false" placeholder="Search or enter an address"><button type="submit">Go</button></form>
+          <button class="browser-icon" id="browser-new-tab" title="New tab">＋</button>
+        </div>
+        <div class="browser-tabs" id="browser-tabs"></div>
+        <div class="browser-host" id="browser-host"><div class="browser-empty">Your built-in browser is ready.</div></div>
+      </section>
+
       <section class="view data-view" id="projects-view" hidden>
         <div class="data-heading"><div class="eyebrow">WORKSPACE</div><h1>Projects</h1><p>Folders and files in Kxko's local workspace.</p><button class="secondary-button" id="refresh-projects">Refresh projects</button></div>
         <div class="data-grid" id="project-list"><div class="empty-card">Loading workspace…</div></div>
+      </section>
+
+      <section class="view data-view integrations-view" id="integrations-view" hidden>
+        <div class="data-heading"><div class="eyebrow">CONNECTED SERVICES</div><h1>Integrations</h1><p>Connect services that Kxko can use as tools. Credentials stay on this PC.</p><button class="secondary-button" id="refresh-integrations">Refresh connections</button></div>
+        <div class="integration-grid">
+          <article class="integration-card amazon-card">
+            <div class="integration-card-head"><div class="integration-icon amazon-icon">♫</div><div><h2>Amazon Music</h2><p>Windows media session · playback and now playing</p></div><span class="integration-status" id="amazon-status">Checking…</span></div>
+            <div class="now-playing" id="amazon-now-playing"><strong>Amazon Music</strong><small>Open the Windows app to show the current track.</small></div>
+            <div class="integration-actions"><button class="secondary-button" id="amazon-prev">Previous</button><button class="secondary-button" id="amazon-play">Play / Pause</button><button class="secondary-button" id="amazon-next">Next</button><button class="secondary-button" id="amazon-repeat">Repeat 5×</button></div>
+          </article>
+          <article class="integration-card">
+            <div class="integration-card-head"><div class="integration-icon github-icon">GH</div><div><h2>GitHub</h2><p>Repositories and account metadata</p></div><span class="integration-status" id="github-status">Not connected</span></div>
+            <label class="integration-field">Fine-grained personal access token<input type="password" id="github-token" autocomplete="off" placeholder="github_pat_…"></label>
+            <div class="integration-actions"><button class="primary-button" id="github-connect">Connect GitHub</button><button class="secondary-button" id="github-disconnect">Disconnect</button><a href="https://github.com/settings/personal-access-tokens" data-external>Token settings ↗</a></div>
+            <small class="integration-footnote">Use the minimum repository permissions Kxko needs. The token is encrypted using Windows DPAPI and is never shown again.</small>
+          </article>
+          <article class="integration-card">
+            <div class="integration-card-head"><div class="integration-icon supabase-icon">S</div><div><h2>Supabase</h2><p>Project discovery through the Management API</p></div><span class="integration-status" id="supabase-status">Not connected</span></div>
+            <label class="integration-field">Scoped personal access token<input type="password" id="supabase-token" autocomplete="off" placeholder="sbp_…"></label>
+            <div class="integration-actions"><button class="primary-button" id="supabase-connect">Connect Supabase</button><button class="secondary-button" id="supabase-disconnect">Disconnect</button><a href="https://supabase.com/dashboard/account/tokens" data-external>Token settings ↗</a></div>
+            <div class="integration-result" id="supabase-projects">Use a scoped token with Projects — Read only. Kxko starts with read-only project discovery.</div>
+            <small class="integration-footnote">The token is encrypted with Windows DPAPI. Do not use a full-access legacy token. Database changes and deployments are not enabled by this connection.</small>
+          </article>
+          <article class="integration-card">
+            <div class="integration-card-head"><div class="integration-icon google-icon">G</div><div><h2>Google Workspace</h2><p>Gmail · Drive · Calendar</p></div><span class="integration-status" id="google-status">Setup required</span></div>
+            <p class="integration-description">Google OAuth client registration is the next connector step. This card won't claim an account is connected until the OAuth flow is configured and verified.</p>
+            <div class="integration-actions"><a href="https://console.cloud.google.com/apis/credentials" data-external>Google Cloud credentials ↗</a></div>
+          </article>
+        </div>
       </section>
 
       <section class="view data-view" id="activity-view" hidden>
@@ -86,11 +128,60 @@
     </main>
   </div>
 
-  <dialog id="settings-dialog" class="settings-dialog">
-    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
-    <div class="eyebrow">KXKO DESKTOP</div><h2>Runtime & model information</h2>
-    <p id="settings-runtime">Waiting for Kxko runtime information…</p>
-    <div class="settings-grid"><label>Default response style<select id="setting-answer-style"><option value="balanced">Balanced</option><option value="concise">Concise</option><option value="detailed">Detailed</option></select></label><label>Context depth<select id="setting-context-depth"><option value="normal">Normal</option><option value="deep">Deep</option></select></label><label class="setting-check"><input id="setting-examples" type="checkbox" checked> Include examples when useful</label><label class="setting-check"><input id="setting-accuracy" type="checkbox" checked> Prioritise accuracy; state uncertainty</label></div><div class="settings-note">Settings are saved on this PC and sent with each request. Progress notes show actions and concise status—not private chain-of-thought.</div><button class="secondary-button" id="settings-save">Save settings</button><button class="secondary-button" id="settings-refresh">Refresh status</button>
-  </dialog>
+  <section class="view data-view settings-view" id="settings-view" hidden>
+    <div class="data-heading"><div class="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Control how Kxko responds, works and uses connected services.</p></div>
+    <div class="settings-workspace">
+      <nav class="settings-nav" id="settings-nav">
+        <button class="settings-nav-item active" data-settings-tab="behaviour">Behaviour</button>
+        <button class="settings-nav-item" data-settings-tab="responses">Responses</button>
+        <button class="settings-nav-item" data-settings-tab="models">Models & intelligence</button>
+        <button class="settings-nav-item" data-settings-tab="agent">Agent & permissions</button>
+        <button class="settings-nav-item" data-settings-tab="appearance">Appearance</button>
+        <button class="settings-nav-item" data-settings-tab="privacy">Privacy</button>
+        <button class="settings-nav-item" data-settings-tab="advanced">Advanced</button>
+      </nav>
+      <div class="settings-content">
+        <section class="settings-section" data-settings-section="behaviour"><h2>Behaviour</h2><p>Set the communication style Kxko should use by default.</p>
+          <label>Personality<select id="setting-personality"><option value="balanced">Balanced and natural</option><option value="friendly">Friendly and conversational</option><option value="professional">Professional</option><option value="direct">Direct and practical</option></select></label>
+          <label>Tone<select id="setting-tone"><option value="adaptive">Adapt to the conversation</option><option value="casual">Casual</option><option value="neutral">Neutral</option><option value="formal">Formal</option></select></label>
+          <label>Initiative<select id="setting-initiative"><option value="normal">Normal — wait for requests</option><option value="proactive">Proactive — suggest useful next steps</option><option value="minimal">Minimal — only do what I ask</option></select></label>
+          <label class="setting-check"><input id="setting-clarify" type="checkbox" checked> Ask a clarifying question when a missing detail blocks the task</label>
+        </section>
+        <section class="settings-section" data-settings-section="responses" hidden><h2>Responses</h2><p>Choose how answers are structured.</p>
+          <label>Default response style<select id="setting-answer-style"><option value="balanced">Balanced</option><option value="concise">Concise</option><option value="detailed">Detailed</option></select></label>
+          <label>Context depth<select id="setting-context-depth"><option value="normal">Normal</option><option value="deep">Deep</option></select></label>
+          <label class="setting-check"><input id="setting-examples" type="checkbox" checked> Include examples when useful</label>
+          <label class="setting-check"><input id="setting-accuracy" type="checkbox" checked> Prioritise accuracy and state uncertainty</label>
+          <label class="setting-check"><input id="setting-formatting" type="checkbox" checked> Use headings and structured formatting for longer answers</label>
+        </section>
+        <section class="settings-section" data-settings-section="models" hidden><h2>Models & intelligence</h2><p>These preferences guide Kxko's model router; the router may still fall back when a provider is unavailable.</p>
+          <label>Effort<select id="setting-default-effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label>
+          <label>Model preference<select id="setting-model-preference"><option value="automatic">Automatic — recommended</option><option value="local-first">Local first</option><option value="cloud-first">Cloud first</option></select></label>
+          <div class="settings-note" id="settings-runtime">Model and provider telemetry will appear here when the agent is running.</div>
+        </section>
+        <section class="settings-section" data-settings-section="agent" hidden><h2>Agent & permissions</h2><p>Define how Kxko handles computer work and actions.</p>
+          <label>Default mode<select id="setting-default-mode"><option value="chat">Chat</option><option value="agent">Agent</option><option value="code">Code</option><option value="research">Research</option></select></label>
+          <label>Tool confirmation<select id="setting-confirmations"><option value="ask-sensitive">Ask before sensitive actions</option><option value="ask-all">Ask before every external action</option><option value="preapproved">Use configured permissions</option></select></label>
+          <label class="setting-check"><input id="setting-verify-actions" type="checkbox" checked> Verify important actions before reporting success</label>
+          <label class="setting-check"><input id="setting-progress" type="checkbox" checked> Show compact action updates in the conversation</label>
+          <div class="settings-note">This page does not override the existing Kxko permission engine or operating-system security boundaries.</div>
+        </section>
+        <section class="settings-section" data-settings-section="appearance" hidden><h2>Appearance</h2><p>Adjust the desktop workspace.</p>
+          <label>Theme<select id="setting-theme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System default</option></select></label>
+          <label>Accent colour<select id="setting-accent"><option value="lime">Lime</option><option value="blue">Blue</option><option value="violet">Violet</option></select></label>
+          <label class="setting-check"><input id="setting-animations" type="checkbox" checked> Enable subtle animations</label>
+        </section>
+        <section class="settings-section" data-settings-section="privacy" hidden><h2>Privacy</h2><p>Local chat data and integration credentials remain on this PC unless a connected service is used.</p>
+          <label class="setting-check"><input id="setting-local-history" type="checkbox" checked> Keep local conversation history</label>
+          <div class="settings-note">Connected-service credentials are stored outside the repository and protected with Windows DPAPI. Browser cookies stay in the isolated Kxko browser profile. Disconnect a service to remove its saved token.</div>
+        </section>
+        <section class="settings-section" data-settings-section="advanced" hidden><h2>Advanced</h2><p>Runtime status and configuration.</p>
+          <button class="secondary-button" id="settings-refresh">Refresh runtime status</button>
+          <div class="settings-note" id="settings-advanced-status">Waiting for local API information.</div>
+        </section>
+        <div class="settings-footer"><button class="secondary-button" id="settings-reset">Reset preferences</button><button class="primary-button" id="settings-save">Save settings</button></div>
+      </div>
+    </div>
+  </section>
 </body>
 </html>
