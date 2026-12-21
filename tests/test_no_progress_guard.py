@@ -30,6 +30,18 @@ class NoProgressGuardTests(unittest.TestCase):
             "Improve my existing Blender model at train.blend"
         ))
 
+    def test_durable_blender_goal_is_not_overridden_by_later_status_chat(self):
+        task = json.dumps({
+            "current_goal": "Model the BR648 in Blender",
+            "owner_messages": [],
+            "current_context": {
+                "recent_phone_conversation": [
+                    {"speaker": "owner", "text": "What are you currently doing?"},
+                ],
+            },
+        })
+        self.assertTrue(ContinuousToolAgent._task_requests_new_blender_model(task))
+
     def test_direct_blender_listing_and_inspection_are_read_only_observations(self):
         self.assertTrue(ContinuousToolAgent._is_read_only_action("list_blender_projects", {}))
         self.assertTrue(ContinuousToolAgent._is_read_only_action(
