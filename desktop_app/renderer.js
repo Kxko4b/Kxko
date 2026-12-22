@@ -608,7 +608,7 @@ function renderRuntime(result) {
   const events = result.events || [];
   liveProgressEvents = events.filter(item => ["step","plan"].includes(item.kind) &&
     (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-80);
-  if (requestStartedAt && activeConversationId && !busy && liveProgressEvents.length) renderInlineProgress();
+  if (requestPending && activeConversationId && !busy && liveProgressEvents.length) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
     : runtime.model || (result.configured_models?.local ? "Live model not reported · local fallback " + result.configured_models.local : "waiting for telemetry");
