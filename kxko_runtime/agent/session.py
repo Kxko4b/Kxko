@@ -16,6 +16,11 @@ from ..cycle_workspace import CycleWorkspace
 from ..activity import record_tool_activity
 from ..work_budget import WorkBudget
 
+try:
+    from desktop_runtime import publish_runtime_event
+except Exception:  # Runtime telemetry must never prevent agent execution.
+    publish_runtime_event = None
+
 from .types import AgentResult, ToolSpec
 from .policy import AgentPolicyMixin
 from .memory import AgentMemoryMixin
@@ -158,6 +163,20 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         self._task_memory: list[str] = []
         self._base_system_prompt = ""
 
+
+    @staticmethod
+    def _publish_progress(summary: str, *, action: str, outcome: str, task_id: str | None = None) -> None:
+        """Emit bounded, user-safe operational progress (never chain-of-thought)."""
+        if publish_runtime_event is None:
+            return
+        try:
+            publish_runtime_event("step", {
+                "summary": summary, "action": action, "outcome": outcome,
+                "task_id": task_id or "",
+            })
+        except Exception:
+            pass
+
     def run(
         self,
         *,
@@ -202,6 +221,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             {"role": "user", "content": task},
         ])
         cycle_task_id = str(task_id or ("task-" + str(time.time_ns())))
+        self._publish_progress("V2 agent task started", action="agent_task", outcome="started", task_id=cycle_task_id)
         self._cycle_workspace = CycleWorkspace(
             cycle_task_id,
             workspace_root=workspace_root,
@@ -463,12 +483,28 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
 
             turns += 1
             last_content = str(assistant.get("content") or "")
+            # Publish observable work status only; never expose model reasoning text.
+            self._publish_progress(
+                f"Model turn {turns} completed; checking the response and available actions.",
+                action="agent_turn", outcome="working", task_id=cycle_task_id,
+            )
             try:
                 calls = self._tool_calls(assistant)
                 if finish_reason == "tool_calls" and not calls:
                     raise ValueError("The provider declared tool_calls but returned no native tool calls.")
                 if finish_reason == "function_call" and not calls:
                     raise ValueError("The provider returned a legacy function_call instead of the native tools schema.")
+                if calls:
+                    names = ", ".join(dict.fromkeys(str(call.get("name") or "tool") for call in calls))[:240]
+                    self._publish_progress(
+                        f"Using {len(calls)} tool action(s): {names}",
+                        action="tool_batch", outcome="started", task_id=cycle_task_id,
+                    )
+                else:
+                    self._publish_progress(
+                        "No further tool action was requested; preparing the response.",
+                        action="agent_response", outcome="working", task_id=cycle_task_id,
+                    )
             except Exception as error:
                 # A malformed native function call is a model-output failure,
                 # not a reason to crash the Windows host. Preserve the assistant
