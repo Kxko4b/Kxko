@@ -8919,6 +8919,13 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         return v2_transport(messages, tools, model)
 
     live_owner_replacement_event = threading.Event()
+    # Messages that created this session are already being handled by it.
+    # Re-detecting one of them as a live replacement makes the session cancel
+    # itself on every poll before it can take its first model turn.
+    initial_owner_message_ids = {
+        str(row[0]) for row in (owner_task_messages or [])
+        if isinstance(row, (list, tuple)) and row
+    }
 
     def poll_live_owner_messages():
         # Poll between model turns so owner corrections are not stuck waiting
@@ -8928,7 +8935,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             row for row in pending_phone_messages(limit=40)
             if isinstance(row, (list, tuple)) and len(row) > 3
         ]
-        if activate_live_owner_task_replacement(inbox_rows):
+        replacement_rows = [
+            row for row in inbox_rows
+            if str(row[0]) not in initial_owner_message_ids
+        ]
+        if activate_live_owner_task_replacement(replacement_rows):
             live_owner_replacement_event.set()
 
         rows = []
