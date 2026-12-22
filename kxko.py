@@ -4716,9 +4716,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             timeout_seconds=min(blender_edit_tools.MAX_SECONDS, remaining),
         )
         if result.get("preview_file"):
-            result["visual_inspection"] = vision_tools.inspect_render(
-                result["preview_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            result["visual_inspection"] = vision_tools.inspect_blender_render(
+                result["preview_file"], WORKSPACE, CONFIG["endpoint"],
+                scene_report=result.get("geometry_quality") or result,
+                budget=budget,
             )
+            try:
+                LEARNING.record_quality_assessment("blender_edit", result["visual_inspection"])
+            except Exception as error:
+                print("KXKO LEARNING QUALITY RECORD ERROR:", redact_sensitive(str(error))[:240])
             result["artifact_upload"] = upload_kxko_artifact(
                 result["preview_file"],
                 title="Blender modeling competition progress",
@@ -4731,9 +4737,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             action["path"], WORKSPACE, timeout_seconds=budget.check_time() if budget else None
         )
         if result.get("render_file"):
-            result["visual_inspection"] = vision_tools.inspect_render(
-                result["render_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            result["visual_inspection"] = vision_tools.inspect_blender_render(
+                result["render_file"], WORKSPACE, CONFIG["endpoint"],
+                scene_report=result.get("geometry_quality") or result,
+                budget=budget,
             )
+            try:
+                LEARNING.record_quality_assessment("inspect_blender_file", result["visual_inspection"])
+            except Exception as error:
+                print("KXKO LEARNING QUALITY RECORD ERROR:", redact_sensitive(str(error))[:240])
             result["artifact_upload"] = upload_kxko_artifact(
                 result["render_file"],
                 title="Existing Blender model inspection",
@@ -4748,9 +4760,15 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             progress_callback=progress_callback,
         )
         if result.get("render_file"):
-            result["visual_inspection"] = vision_tools.inspect_render(
-                result["render_file"], WORKSPACE, CONFIG["endpoint"], budget=budget
+            result["visual_inspection"] = vision_tools.inspect_blender_render(
+                result["render_file"], WORKSPACE, CONFIG["endpoint"],
+                scene_report=result.get("geometry_quality") or result,
+                budget=budget,
             )
+            try:
+                LEARNING.record_quality_assessment("add_blender_objects_to_file", result["visual_inspection"])
+            except Exception as error:
+                print("KXKO LEARNING QUALITY RECORD ERROR:", redact_sensitive(str(error))[:240])
             result["artifact_upload"] = upload_kxko_artifact(
                 result["render_file"],
                 title="Koploper Blender model progress",
