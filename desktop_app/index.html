@@ -76,20 +76,20 @@
                           <div class="composer-tools">
                             <button type="button" class="tool-btn" id="attach-button">＋ <span>Attach images</span></button>
                             <label class="control-label">Mode
-                              <select id="mode-select" aria-label="Mode">
-                                <option value="agent">Agent</option><option value="chat" selected>Chat</option><option value="code">Code</option><option value="research">Research</option>
+                              <select id="mode-select" aria-label="Mode" aria-describedby="mode-effort-hint">
+                                <option value="chat" selected>Chat · answer</option><option value="agent">Agent · do the work</option><option value="code">Code · build & fix</option><option value="research">Research · investigate</option>
                               </select>
                             </label>
                             <label class="control-label">Effort
-                              <select id="effort-select" aria-label="Effort">
-                                <option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option>
+                              <select id="effort-select" aria-label="Effort" aria-describedby="mode-effort-hint">
+                                <option value="low">Quick</option><option value="medium" selected>Balanced</option><option value="high">Deep</option>
                               </select>
                             </label>
                           </div>
                           <div class="send-side"><button class="send-btn" type="submit" disabled aria-label="Send message">↑</button></div>
                         </div>
                       </form>
-                      <p class="composer-footnote">High effort asks Kxko to inspect, test and verify more thoroughly. Actual model/provider may change during fallback.</p>
+                      <p class="composer-footnote" id="mode-effort-hint" aria-live="polite">Chat answers directly. Balanced effort adds useful detail without unnecessary work. Choose Agent, Code or Research when you want Kxko to carry out a task.</p>
                     </div>
           </div>
         </div>
