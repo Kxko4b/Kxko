@@ -1047,28 +1047,35 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                     tool_calls_total, messages, "owner_approval_required"
                 )
 
-            # A real tool failure is only a strategy-change signal and never
-            # pauses the owner's work cycle. Consecutive calls rejected by the
-            # exact-duplicate guard are different: the model is spending turns
-            # retrying the same blocked request with no new action at all.
+            # Repeated duplicate requests are a model-recovery problem, not a
+            # reason to abandon the owner's task. The execution guard has already
+            # prevented the repeated side effect and returned the prior/block result.
+            # Tell the model explicitly to change strategy, checkpoint the live task,
+            # and let the next model turn continue. Emergency turn/time limits remain
+            # the outer runaway protection; ordinary duplicate loops do not pause work.
             if self._repeat_guard_streak >= self.repeat_failure_limit:
-                reason = "repeated_identical_tool_failure"
+                blocked_count = self._repeat_guard_streak
                 self._repeat_guard_streak = 0
                 messages.append({
                     "role": "system",
                     "content": (
-                        "REPEATED DUPLICATE-CALL GUARD: the model requested the same already-blocked "
-                        "tool call " + str(self.repeat_failure_limit) + " more times without doing "
-                        "new work. Pausing this task so it does not spin on an unproductive call."
+                        "MANDATORY DUPLICATE-CALL RECOVERY: you have repeatedly requested "
+                        + str(blocked_count)
+                        + " tool call(s) that the execution guard blocked as duplicates. "
+                        "The blocked operation was NOT executed again. Do not call that same "
+                        "tool with the same effective arguments, and do not claim the task is "
+                        "complete. Continue the owner's original task now: use the existing "
+                        "tool result and inspected evidence, choose a genuinely different "
+                        "diagnostic or implementation action, or correct the underlying "
+                        "arguments/method. If the tool itself is unavailable, try another "
+                        "relevant capability. Only ask the owner if a real decision or missing "
+                        "input prevents progress. This is a recovery notice, NOT a task stop."
                     ),
                 })
                 self._checkpoint(
                     task_id=task_id, messages=messages, model=model, turns=turns,
-                    tool_calls=tool_calls_total, status="paused", reason=reason,
-                )
-                return AgentResult(
-                    "paused", last_content, model, turns,
-                    tool_calls_total, messages, reason,
+                    tool_calls=tool_calls_total, status="active",
+                    reason="duplicate_call_recovery",
                 )
 
             # Stop a model that keeps issuing the exact same failed tool call,
