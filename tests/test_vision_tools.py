@@ -122,7 +122,7 @@ class VisionToolsTests(unittest.TestCase):
         prompt = sent["messages"][0]["content"]
         self.assertIn("independent, strict 3D asset quality reviewer", prompt)
         self.assertIn("primitive_like_ratio", prompt)
-        self.assertIn("do not praise", prompt)
+        self.assertIn("Do not praise", prompt)
 
     def test_blender_critic_rejects_invalid_score(self):
         report = {
