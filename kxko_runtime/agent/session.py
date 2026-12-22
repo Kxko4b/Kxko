@@ -177,6 +177,13 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         except Exception:
             pass
 
+    @staticmethod
+    def _progress_tool_label(name: str) -> str:
+        """Turn an internal tool identifier into a readable activity label."""
+        value = re.sub(r"[_\\-]+", " ", str(name or "tool")).strip()
+        value = re.sub(r"\\s+", " ", value)
+        return value[:1].upper() + value[1:] if value else "Tool action"
+
     def run(
         self,
         *,
@@ -891,6 +898,11 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                     tool_calls=tool_calls_total, status="executing_tools",
                 )
                 results: dict[str, Any] = {}
+                for call in calls:
+                    self._publish_progress(
+                        self._progress_tool_label(call["name"]),
+                        action="tool", outcome="started", task_id=cycle_task_id,
+                    )
                 with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
                     futures = {pool.submit(self._execute_one, call): call for call in calls}
                     pending_futures = set(futures)
@@ -927,6 +939,15 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                                             type(escalation_error).__name__ + ": " + str(escalation_error)
                                         )
                             results[executed_call["id"]] = result
+                            try:
+                                failed = bool(self.is_tool_failure(result))
+                            except Exception:
+                                failed = isinstance(result, Mapping) and result.get("success") is False
+                            self._publish_progress(
+                                self._progress_tool_label(executed_call["name"]) + (" failed" if failed else " completed"),
+                                action="tool", outcome="failed" if failed else "completed",
+                                task_id=cycle_task_id,
+                            )
                         # Parallel operations are restricted to safe read-only tools;
                         # capture corrections without interrupting those observations.
                         self._poll_owner_inbox()
@@ -1039,7 +1060,20 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         task_id=task_id, messages=messages, model=model, turns=turns,
                         tool_calls=tool_calls_total, status="executing_tool",
                     )
+                    self._publish_progress(
+                        self._progress_tool_label(call["name"]),
+                        action="tool", outcome="started", task_id=cycle_task_id,
+                    )
                     executed_call, result = self._execute_one_with_owner_poll(call)
+                    try:
+                        failed = bool(self.is_tool_failure(result))
+                    except Exception:
+                        failed = isinstance(result, Mapping) and result.get("success") is False
+                    self._publish_progress(
+                        self._progress_tool_label(executed_call["name"]) + (" failed" if failed else " completed"),
+                        action="tool", outcome="failed" if failed else "completed",
+                        task_id=cycle_task_id,
+                    )
                     messages.append({
                         "role": "tool",
                         "tool_call_id": executed_call["id"],
