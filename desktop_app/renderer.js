@@ -443,18 +443,23 @@ function renderInlineProgress(){
   if(old) old.remove();
   const card=make("section","inline-progress");
   const head=make("div","inline-progress-heading");
-  head.append(make("span","progress-glow","✦"),make("strong","","Working"));
+  head.append(make("span","progress-glow","✦"),make("strong","","Kxko is working"));
   card.append(head);
+  const runtimeEvents=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind)).slice(-8);
+  const runtimeResult=window.__kxkoLastRuntime||{};
+  const runtime=runtimeResult.runtime||{};
+  if(runtime.plan) card.append(make("div","inline-progress-context","Plan · "+String(runtime.plan).slice(0,240)));
+  if(runtime.current_step) card.append(make("div","inline-progress-context","Current step · "+String(runtime.current_step).slice(0,240)));
   const list=make("div","inline-progress-items");
-  const events=liveProgressEvents.slice(-4);
-  for(const event of events){
+  for(const event of runtimeEvents){
+    const label=event.summary||event.action||event.step||event.plan||event.message||"Progress update";
     const row=make("div","inline-progress-item");
-    row.append(make("span","progress-tick",event.outcome==="failed"?"!":"·"),
-      make("span","",event.summary||event.action||event.model||"Working"));
+    row.append(make("span","progress-tick",event.outcome==="failed"?"!":"·"),make("span","",String(label).slice(0,320)));
     list.append(row);
   }
-  if(!events.length) list.append(make("div","inline-progress-item","Preparing a response…"));
+  if(!runtimeEvents.length&&!runtime.plan&&!runtime.current_step) list.append(make("div","inline-progress-item","Waiting for Kxko's next progress update…"));
   card.append(list);
+  card.append(make("div","inline-progress-footnote","Live status and execution events · not private model reasoning"));
   messageList.append(card);
   scrollChatToBottom();
 }
@@ -545,6 +550,7 @@ async function sendCurrentMessage() {
 function renderRuntime(result) {
   if (!result.ok) return;
   const runtime = result.runtime || {};
+  window.__kxkoLastRuntime = result;
   const events = result.events || [];
   liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind) &&
     (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-8);
@@ -596,15 +602,41 @@ async function loadProjects() {
 async function loadActivity() {
   const result = await window.kxkoDesktop.getAgentActivity();
   const list = document.getElementById("activity-list");
+  if (!list) return;
+  if (!result.ok) { list.replaceChildren(make("div","empty-card",result.error||"Activity unavailable.")); return; }
+  const items=result.items||[];
+  const signature=items.map(item=>item.id||item.time).join("|");
+  if(list.dataset.signature===signature) return;
+  list.dataset.signature=signature;
   list.replaceChildren();
-  if (!result.ok) { list.append(make("div", "empty-card", result.error || "Activity unavailable.")); return; }
-  const items = result.items || [];
-  if (!items.length) { list.append(make("div", "empty-card", "No tool activity has been recorded yet. Start a task and its tool calls will appear here.")); return; }
-  for (const item of items) {
-    const card = make("article", "activity-card");
-    card.append(make("div", "activity-title", item.summary || item.tool_name || "Tool action"));
-    card.append(make("small", "", [item.tool_name, item.time].filter(Boolean).join(" · ")));
-    if (item.detail || item.output) card.append(make("p", "", item.detail || item.output));
+  if(!items.length){list.append(make("div","empty-card","No tool activity has been recorded yet. Start a task and its real tool calls will appear here."));return;}
+  for(const item of items){
+    const card=make("article","activity-card");
+    const header=make("div","activity-card-head");
+    header.append(make("div","activity-title",item.summary||item.tool_name||"Tool action"));
+    header.append(make("span","activity-outcome "+(item.outcome==="failed"?"failed":"completed"),item.outcome==="failed"?"Failed":"Completed"));
+    card.append(header);
+    card.append(make("small","activity-meta",[item.tool_name,item.time?new Date(item.time).toLocaleString():null].filter(Boolean).join(" · ")));
+    const details=item.details&&typeof item.details==="object"?item.details:null;
+    if(details){
+      const disclosure=document.createElement("details");
+      disclosure.className="activity-details";
+      const summary=document.createElement("summary");
+      summary.textContent="Show exact arguments and result";
+      disclosure.append(summary);
+      for(const [label,value] of [["Arguments",details.arguments],["Result",details.result]]){
+        if(value===undefined)continue;
+        const section=make("section","activity-detail-section");
+        section.append(make("strong","",label));
+        const pre=document.createElement("pre");
+        let rendered="";
+        try{rendered=JSON.stringify(value,null,2)}catch{rendered=String(value)}
+        pre.textContent=rendered.slice(0,12000)+(rendered.length>12000?"\n… truncated":"");
+        section.append(pre);
+        disclosure.append(section);
+      }
+      card.append(disclosure);
+    }else if(item.detail||item.output)card.append(make("p","",item.detail||item.output));
     list.append(card);
   }
 }
@@ -987,4 +1019,5 @@ refreshAgentStatus();
 refreshRuntime();
 loadConversations();
 setInterval(refreshAgentStatus, 5000);
-setInterval(refreshRuntime, 2200);
+setInterval(refreshRuntime, 1400);
+setInterval(() => { if (activeWorkspaceView === "activity") loadActivity(); }, 1800);
