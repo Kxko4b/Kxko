@@ -6136,6 +6136,15 @@ BLENDER GEOMETRY QUALITY IS MANDATORY:
   parts, wrong proportions or missing major forms, do not add more detail yet:
   correct the geometry first. Use the render as a quality gate, not merely proof
   that Blender saved a file.
+- When a Blender result includes visual_inspection.report, treat it as an
+  independent critic's feedback, not as praise or a completion signal. If verdict
+  is fail or revise, or a medium/high-confidence score is 6/10 or lower, address
+  the listed critical_issues and next_actions before adding cosmetic details or
+  declaring completion. Re-inspect after the correction. If verdict is uncertain
+  or confidence is low, gather a clearer view or more structural evidence rather
+  than assuming success. A critic pass is necessary evidence, not sufficient
+  proof: also check the owner's acceptance criteria and the geometry report.
+  Never optimise for the numeric score at the expense of the owner's brief.
 
 For Blender, use smooth shading on curved surfaces, controlled bevels to soften
 hard edges and subdivision only where it genuinely improves a surface; use
