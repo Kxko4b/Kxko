@@ -30,7 +30,7 @@ def publish_runtime_event(kind, payload=None):
     payload = payload if isinstance(payload, dict) else {}
     now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     event = {"id": uuid.uuid4().hex, "time": now, "kind": _safe(kind, 32)}
-    for key in ("summary", "provider", "model", "stage", "outcome", "action", "target", "detail", "x", "y", "button"):
+    for key in ("summary", "provider", "model", "stage", "outcome", "action", "target", "detail", "x", "y", "button", "task_id"):
         if key in payload and payload[key] is not None:
             event[key] = _safe(payload[key], 900 if key in ("summary", "detail") else 180)
     with _LOCK:
@@ -50,7 +50,11 @@ def publish_runtime_event(kind, payload=None):
             except (OSError, ValueError):
                 state = {}
             state["updated_at"] = now
-            if event["kind"] == "model":
+            if event["kind"] == "step" and event.get("outcome") == "started" and event.get("action") == "agent_task":
+                state["task_id"] = event.get("task_id", "")
+                state["plan"] = ""
+                state["current_step"] = event.get("summary", "")
+            elif event["kind"] == "model":
                 state.update({key: event[key] for key in ("provider", "model", "stage", "outcome") if key in event})
                 state["model_updated_at"] = now
             elif event["kind"] == "plan":
