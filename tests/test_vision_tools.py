@@ -96,6 +96,47 @@ class VisionToolsTests(unittest.TestCase):
         )
         self.assertEqual(request.call_args.kwargs["timeout"], 45)
 
+    def test_blender_critic_asks_for_strict_quality_and_returns_structured_verdict(self):
+        report = {
+            "overall_score": 3,
+            "verdict": "revise",
+            "confidence": "high",
+            "summary": "The cab and body are not coherent.",
+            "strengths": ["The wheel layout is visible."],
+            "critical_issues": ["Main body is primitive-like."],
+            "next_actions": ["Rebuild the cab as a continuous mesh."],
+            "evidence_limitations": ["Only one camera angle was supplied."],
+        }
+        budget = FakeBudget()
+        scene_report = {"mesh_object_count": 40, "primitive_like_ratio": 0.8}
+        with patch("vision_tools.urllib.request.urlopen", return_value=FakeResponse(report)) as request:
+            result = vision_tools.inspect_blender_render(
+                self.render, self.workspace, "http://localhost:11434",
+                scene_report=scene_report, budget=budget,
+            )
+        self.assertEqual(result["status"], "analysed")
+        self.assertEqual(result["report"]["verdict"], "revise")
+        self.assertEqual(result["report"]["overall_score"], 3)
+        self.assertEqual(budget.calls, 1)
+        sent = json.loads(request.call_args.args[0].data)
+        prompt = sent["messages"][0]["content"]
+        self.assertIn("independent, strict 3D asset quality reviewer", prompt)
+        self.assertIn("primitive_like_ratio", prompt)
+        self.assertIn("do not praise", prompt)
+
+    def test_blender_critic_rejects_invalid_score(self):
+        report = {
+            "overall_score": 99, "verdict": "pass", "confidence": "high",
+            "summary": "Looks good.", "strengths": [], "critical_issues": [],
+            "next_actions": [], "evidence_limitations": [],
+        }
+        with patch("vision_tools.urllib.request.urlopen", return_value=FakeResponse(report)):
+            result = vision_tools.inspect_blender_render(
+                self.render, self.workspace, "http://localhost:11434"
+            )
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("overall_score", result["reason"])
+
     def test_owner_image_validation_is_limited_to_the_private_chat_directory(self):
         chat_root = self.workspace / "chat_uploads"
         chat_root.mkdir()
