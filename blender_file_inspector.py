@@ -134,13 +134,21 @@ def _render_preview(scene, render_path):
 
 
 def _world_bounds(obj):
+    """Return world-space AABB bounds using explicit coordinate iteration."""
     points = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
-    return (
-        [min(float(p[i]) for p in points) for i in range(3)],
-        [max(float(p[i]) for i in points) for i in range(3)],
-    )
+    if not points:
+        return ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
 
-
+    low = [float(points[0][axis]) for axis in range(3)]
+    high = list(low)
+    for point in points[1:]:
+        for axis in range(3):
+            coordinate = float(point[axis])
+            if coordinate < low[axis]:
+                low[axis] = coordinate
+            if coordinate > high[axis]:
+                high[axis] = coordinate
+    return low, high
 def _mesh_components(mesh):
     """Count connected vertex components using mesh edges (not object count)."""
     count = len(mesh.vertices)
