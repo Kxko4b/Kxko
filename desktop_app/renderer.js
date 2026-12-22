@@ -446,10 +446,8 @@ function renderInlineProgress(){
   head.append(make("span","progress-glow","✦"),make("strong","","Kxko is working"));
   card.append(head);
   const runtimeEvents=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind)).slice(-8);
-  const runtimeResult=window.__kxkoLastRuntime||{};
-  const runtime=runtimeResult.runtime||{};
-  if(runtime.plan) card.append(make("div","inline-progress-context","Plan · "+String(runtime.plan).slice(0,240)));
-  if(runtime.current_step) card.append(make("div","inline-progress-context","Current step · "+String(runtime.current_step).slice(0,240)));
+  // Only render events from this request window. Persistent runtime snapshots
+  // may describe a completed task and must not masquerade as live progress.
   const list=make("div","inline-progress-items");
   for(const event of runtimeEvents){
     const label=event.summary||event.action||event.step||event.plan||event.message||"Progress update";
@@ -457,7 +455,7 @@ function renderInlineProgress(){
     row.append(make("span","progress-tick",event.outcome==="failed"?"!":"·"),make("span","",String(label).slice(0,320)));
     list.append(row);
   }
-  if(!runtimeEvents.length&&!runtime.plan&&!runtime.current_step) list.append(make("div","inline-progress-item","Waiting for Kxko's next progress update…"));
+  if(!runtimeEvents.length) list.append(make("div","inline-progress-item","Waiting for Kxko's next progress update…"));
   card.append(list);
   card.append(make("div","inline-progress-footnote","Live status and execution events · not private model reasoning"));
   messageList.append(card);
