@@ -133,6 +133,148 @@ def _render_preview(scene, render_path):
     bpy.ops.render.render(write_still=True)
 
 
+def _world_bounds(obj):
+    points = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+    return (
+        [min(float(p[i]) for p in points) for i in range(3)],
+        [max(float(p[i]) for i in points) for i in range(3)],
+    )
+
+
+def _mesh_components(mesh):
+    """Count connected vertex components using mesh edges (not object count)."""
+    count = len(mesh.vertices)
+    if count == 0:
+        return 0
+    parent = list(range(count))
+    rank = [0] * count
+
+    def find(value):
+        while parent[value] != value:
+            parent[value] = parent[parent[value]]
+            value = parent[value]
+        return value
+
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            continue
+        if rank[ra] < rank[rb]:
+            ra, rb = rb, ra
+        parent[rb] = ra
+        if rank[ra] == rank[rb]:
+            rank[ra] += 1
+    return len({find(index) for index in range(count)})
+
+
+def _geometry_quality(scene):
+    """Deterministic structural heuristics; deliberately not a visual verdict."""
+    objects = [
+        obj for obj in scene.objects
+        if obj.type == "MESH" and not obj.hide_render
+    ]
+    mesh_stats = []
+    primitive_like = 0
+    total_vertices = total_faces = 0
+    disconnected_meshes = []
+    for obj in objects:
+        mesh = obj.data
+        vertices, faces = len(mesh.vertices), len(mesh.polygons)
+        total_vertices += vertices
+        total_faces += faces
+        # Low polygon counts are only a weak primitive-like hint, never a hard rule.
+        if vertices <= 32 and faces <= 32:
+            primitive_like += 1
+        components = _mesh_components(mesh) if vertices <= 250000 else None
+        if components is not None and components > 1:
+            disconnected_meshes.append({
+                "object": obj.name[:100],
+                "components": components,
+            })
+        mesh_stats.append({
+            "name": obj.name[:100],
+            "vertices": vertices,
+            "faces": faces,
+            "components": components,
+            "dimensions": [round(float(v), 4) for v in obj.dimensions],
+        })
+
+    # Axis-aligned world-space bounds give a conservative overlap warning.
+    # This intentionally reports candidates, not proven collisions: real
+    # mechanical assemblies often contain intersecting or nested parts.
+    bounded = []
+    for obj in objects[:1500]:
+        low, high = _world_bounds(obj)
+        dims = [max(0.0, high[i] - low[i]) for i in range(3)]
+        volume = dims[0] * dims[1] * dims[2]
+        if volume > 1e-8:
+            bounded.append((obj, low, high, volume))
+    overlaps = []
+    comparisons = 0
+    for i, (a, alo, ahi, avol) in enumerate(bounded):
+        for b, blo, bhi, bvol in bounded[i + 1:]:
+            if b.parent == a or a.parent == b:
+                continue
+            if blo[0] >= ahi[0] or alo[0] >= bhi[0]:
+                continue
+            comparisons += 1
+            if comparisons > 150000:
+                break
+            extents = [
+                max(0.0, min(ahi[k], bhi[k]) - max(alo[k], blo[k]))
+                for k in range(3)
+            ]
+            intersection = extents[0] * extents[1] * extents[2]
+            smaller = min(avol, bvol)
+            ratio = intersection / smaller if smaller > 1e-8 else 0.0
+            if ratio >= 0.65:
+                overlaps.append({
+                    "objects": [a.name[:80], b.name[:80]],
+                    "smaller_volume_overlap_ratio": round(ratio, 3),
+                })
+                if len(overlaps) >= 40:
+                    break
+        if comparisons > 150000 or len(overlaps) >= 40:
+            break
+
+    warnings = []
+    if len(objects) >= 12 and primitive_like / max(1, len(objects)) >= 0.75:
+        warnings.append(
+            "Most mesh objects have very low polygon counts; inspect whether the model relies on primitives."
+        )
+    if disconnected_meshes:
+        warnings.append(
+            "Some individual mesh objects contain multiple disconnected vertex components."
+        )
+    if overlaps:
+        warnings.append(
+            "Several object bounding boxes overlap substantially; this is a candidate list, not proof of bad intersections."
+        )
+    if not objects:
+        warnings.append("The scene contains no visible mesh objects.")
+
+    return {
+        "scope": "visible mesh objects; heuristic structural checks",
+        "mesh_object_count": len(objects),
+        "primitive_like_object_count": primitive_like,
+        "primitive_like_ratio": round(primitive_like / max(1, len(objects)), 3),
+        "total_vertices": total_vertices,
+        "total_faces": total_faces,
+        "disconnected_meshes": disconnected_meshes[:30],
+        "substantial_bbox_overlap_candidates": overlaps[:40],
+        "overlap_scan_truncated": comparisons > 150000 or len(overlaps) >= 40,
+        "mesh_inventory": mesh_stats[:300],
+        "mesh_inventory_truncated": len(mesh_stats) > 300,
+        "warnings": warnings,
+        "limitations": [
+            "Low polygon count does not prove an object is a primitive.",
+            "Bounding-box overlap does not prove mesh intersection or a modeling defect.",
+            "Visual proportions and resemblance require independent image review.",
+        ],
+    }
+
+
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
     if len(args) != 2:
@@ -201,6 +343,7 @@ def main():
             "If a list is truncated, use a near+radius vertex selection instead of indices."
         ),
         "camera": scene.camera.name if scene.camera else None,
+        "geometry_quality": _geometry_quality(scene),
         "render_file": None,
         "render_error": None,
     }
