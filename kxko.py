@@ -5851,21 +5851,33 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         return "Project task updated: " + status
 
     if kind == "save_blender_project":
+        timestamp = now()
         with database_connection() as con:
-            cursor = con.execute(
-                "UPDATE project_plans SET blender_project_id=?, updated=? "
-                "WHERE project_id=?",
+            project = con.execute(
+                "SELECT id FROM projects WHERE id=?",
+                (action["project_db_id"],)
+            ).fetchone()
+            if project is None:
+                return "Project not found."
+
+            # Older project records may predate project_plans. Preserve the
+            # project and create its missing plan row rather than failing to
+            # attach the Blender file. Existing completion criteria stay intact.
+            con.execute(
+                "INSERT INTO project_plans("
+                "project_id, completion_criteria, blender_project_id, updated"
+                ") VALUES (?, '', ?, ?) "
+                "ON CONFLICT(project_id) DO UPDATE SET "
+                "blender_project_id=excluded.blender_project_id, "
+                "updated=excluded.updated",
                 (
-                    action["blender_project_id"],
-                    now(),
                     action["project_db_id"],
+                    action["blender_project_id"],
+                    timestamp,
                 )
             )
 
-        return (
-            "Blender project ID saved."
-            if cursor.rowcount else "Project plan not found."
-        )
+        return "Blender project ID saved."
 
     if kind == "register_project":
         with database_connection() as con:
