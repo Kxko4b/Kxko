@@ -346,7 +346,7 @@ function renderMessages(items) {
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
   const last = items[items.length - 1];
-  if (requestPending && last?.role === 'user') renderInlineProgress();
+  if ((requestPending || requestStartedAt) && liveProgressEvents.length) renderInlineProgress();
   if (last?.role === 'assistant') requestPending = false;
   welcome.hidden = items.length > 0;
   messageList.hidden = items.length === 0;
@@ -442,44 +442,62 @@ function renderInlineProgress(){
   if(!getChatSettings().showProgress){if(old)old.remove();return;}
   if(old) old.remove();
 
-  // A quiet, chat-native activity transcript: no card, tinted surface or border.
-  const block=make("section","inline-progress");
-  const heading=make("div","inline-progress-heading");
-  heading.append(make("span","progress-brain","🧠"),make("strong","","Kxko is planning..."));
-  block.append(heading);
+  const events=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind));
+  const visibleEvents=events.filter(event=>{
+    const action=String(event.action||"");
+    return event.kind==="plan" || !["agent_task","agent_turn"].includes(action);
+  });
+  const planEvents=visibleEvents.filter(event=>event.kind==="plan");
+  const toolEvents=visibleEvents.filter(event=>event.kind==="step" && event.action==="tool");
+  const completed=toolEvents.filter(event=>["completed","success"].includes(event.outcome)).length;
+  const failed=toolEvents.filter(event=>["failed","error"].includes(event.outcome)).length;
+  const started=toolEvents.filter(event=>event.outcome==="started").length;
+  const activeCount=Math.max(0,started-completed-failed);
+  const summaryParts=[];
+  if(completed)summaryParts.push(completed+" action"+(completed===1?"":"s")+" completed");
+  if(activeCount)summaryParts.push(activeCount+" in progress");
+  if(failed)summaryParts.push(failed+" failed");
+  const summaryText=summaryParts.join(", ")||"Kxko is working";
 
-  const events=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind)).slice(-12);
+  const block=make("section","inline-progress");
+  const disclosure=document.createElement("details");
+  disclosure.className="inline-progress-disclosure";
+  disclosure.open=true;
+  const summary=document.createElement("summary");
+  summary.className="inline-progress-summary";
+  summary.append(make("span","progress-summary-count",summaryText),make("span","progress-summary-chevron","›"));
+  disclosure.append(summary);
+
+  const content=make("div","inline-progress-content");
   const notes=make("div","inline-progress-notes");
   const steps=make("div","inline-progress-items");
-
-  for(const event of events){
+  for(const event of visibleEvents){
     const label=String(event.summary||event.action||event.step||event.plan||event.message||"").trim();
-    if(!label) continue;
+    if(!label)continue;
     if(event.kind==="plan"){
-      const paragraph=make("p","inline-progress-thought",label.slice(0,700));
-      notes.append(paragraph);
+      notes.append(make("p","inline-progress-thought",label.slice(0,700)));
       continue;
     }
-
     const action=String(event.action||"");
-    // The task-start and model-turn events are lifecycle telemetry, not useful
-    // user-facing steps. Tool batches and concrete actions are shown below.
-    if(action==="agent_task"||action==="agent_turn") continue;
+    if(action==="tool_batch")continue; // Individual tool rows below are clearer.
     const row=make("div","inline-progress-item");
     const failed=event.outcome==="failed"||event.outcome==="error";
     const done=event.outcome==="completed"||event.outcome==="success";
     const icon=failed?"⚠️":done?"✓":"◉";
-    const text=action==="tool_batch" ? "Using tools · "+label.replace(/^Using \d+ tool action\(s\):\s*/,"") : label;
-    row.append(make("span","progress-tick",icon),make("span","",text.slice(0,320)));
+    row.append(make("span","progress-tick",icon),make("span","",label.slice(0,320)));
     steps.append(row);
   }
+  if(notes.childElementCount)content.append(notes);
+  if(steps.childElementCount)content.append(steps);
+  if(!content.childElementCount)content.append(make("p","inline-progress-thought","Kxko is preparing the first action…"));
+  disclosure.append(content);
+  block.append(disclosure);
 
-  if(notes.childElementCount) block.append(notes);
-  if(steps.childElementCount) block.append(steps);
-  if(!notes.childElementCount&&!steps.childElementCount){
-    block.append(make("p","inline-progress-thought","I’m getting the task ready and deciding what to inspect first."));
-  }
-  messageList.append(block);
+  // Keep the work log between the user's prompt and Kxko's final response.
+  const assistantMessages=[...messageList.querySelectorAll(".chat-message.from-assistant")];
+  const finalAnswer=assistantMessages[assistantMessages.length-1];
+  if(finalAnswer)messageList.insertBefore(block,finalAnswer);
+  else messageList.append(block);
   scrollChatToBottom();
 }
 function updateModeEffortHint(){
@@ -588,9 +606,9 @@ function renderRuntime(result) {
   const runtime = result.runtime || {};
   window.__kxkoLastRuntime = result;
   const events = result.events || [];
-  liveProgressEvents = events.filter(item => ["step","plan","model"].includes(item.kind) &&
-    (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-8);
-  if (requestPending && activeConversationId && !busy) renderInlineProgress();
+  liveProgressEvents = events.filter(item => ["step","plan"].includes(item.kind) &&
+    (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-80);
+  if (requestStartedAt && activeConversationId && !busy && liveProgressEvents.length) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
     : runtime.model || (result.configured_models?.local ? "Live model not reported · local fallback " + result.configured_models.local : "waiting for telemetry");
