@@ -164,6 +164,6 @@ class LearningStore:
             ).fetchall()
         return [
             {"task_id": r[0], "tool_name": r[1], "action_fingerprint": r[2],
-             "reward": r[3], "summary": r[4]}
+             "reward": r[3], "summary": r[4], "reward_source": "explicit_feedback"}
             for r in rows
         ]
