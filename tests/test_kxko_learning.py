@@ -41,6 +41,35 @@ class LearningStoreTests(unittest.TestCase):
         self.assertEqual(candidates[0]["reward"], -10.0)
         self.assertEqual(candidates[0]["reward_source"], "explicit_feedback") if "reward_source" in candidates[0] else None
 
+    def test_quality_assessment_is_separate_and_confidence_gated(self):
+        weak = self.store.record_quality_assessment("blender", {
+            "status": "analysed",
+            "report": {"overall_score": 2, "verdict": "fail", "confidence": "low",
+                       "summary": "Insufficient view."},
+        })
+        strong = self.store.record_quality_assessment("blender", {
+            "status": "analysed",
+            "report": {"overall_score": 2, "verdict": "fail", "confidence": "high",
+                       "summary": "Cab geometry is incorrect.",
+                       "critical_issues": ["Cab is missing."],
+                       "next_actions": ["Rebuild cab."]},
+        })
+        self.assertIsNotNone(weak)
+        self.assertIsNotNone(strong)
+        rows = self.store.recent()
+        self.assertEqual(rows[0]["reward_source"], "vision_critic")
+        self.assertEqual(rows[0]["reward"], -6.0)
+        self.assertEqual(rows[1]["reward"], 0.0)
+
+    def test_quality_assessment_ignores_unavailable_or_invalid_scores(self):
+        self.assertIsNone(self.store.record_quality_assessment("blender", {
+            "status": "unavailable", "reason": "Ollama offline"
+        }))
+        self.assertIsNone(self.store.record_quality_assessment("blender", {
+            "status": "analysed",
+            "report": {"overall_score": "bad", "confidence": "high"},
+        }))
+
     def test_feedback_requires_existing_id_and_valid_rating(self):
         with self.assertRaises(ValueError):
             self.store.record_feedback(999, 1)
