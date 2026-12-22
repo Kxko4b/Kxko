@@ -4715,6 +4715,19 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             action["path"], action["operations"], WORKSPACE,
             timeout_seconds=min(blender_edit_tools.MAX_SECONDS, remaining),
         )
+        # Re-open the saved file in Blender's read-only inspector so the critic
+        # receives fresh topology and bounds, not only the edit runner's render.
+        try:
+            qa = blender_tools.inspect_existing_file(
+                action["path"], WORKSPACE,
+                timeout_seconds=budget.check_time() if budget else None,
+            )
+            result["geometry_quality"] = qa.get("geometry_quality", {})
+            if qa.get("render_file"):
+                result["preview_file"] = qa["render_file"]
+            result["inspection_file"] = qa.get("inspection_file")
+        except Exception as error:
+            result["geometry_inspection_error"] = redact_sensitive(str(error))[:500]
         if result.get("preview_file"):
             result["visual_inspection"] = vision_tools.inspect_blender_render(
                 result["preview_file"], WORKSPACE, CONFIG["endpoint"],
@@ -4759,6 +4772,17 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
             timeout_seconds=budget.check_time() if budget else None,
             progress_callback=progress_callback,
         )
+        try:
+            qa = blender_tools.inspect_existing_file(
+                action["path"], WORKSPACE,
+                timeout_seconds=budget.check_time() if budget else None,
+            )
+            result["geometry_quality"] = qa.get("geometry_quality", {})
+            if qa.get("render_file"):
+                result["render_file"] = qa["render_file"]
+            result["inspection_file"] = qa.get("inspection_file")
+        except Exception as error:
+            result["geometry_inspection_error"] = redact_sensitive(str(error))[:500]
         if result.get("render_file"):
             result["visual_inspection"] = vision_tools.inspect_blender_render(
                 result["render_file"], WORKSPACE, CONFIG["endpoint"],
