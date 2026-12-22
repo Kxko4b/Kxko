@@ -115,32 +115,32 @@
 .setting-check input{accent-color:var(--accent)}
 
 
-/* Chat-native progress transcript: plain muted text, stacked beneath the user's message. */
+/* Claude-style activity disclosure: neutral, compact, and inside the chat flow. */
 .inline-progress{
-  display:block;width:auto;max-width:760px;margin:10px 0 18px 0;padding:0;
+  display:block;width:auto;max-width:760px;margin:8px 0 18px 0;padding:0;
   border:0;border-radius:0;background:transparent;box-shadow:none;
+}
+.inline-progress-disclosure{display:block;width:100%;border:1px solid #303030;border-radius:9px;overflow:hidden;background:transparent}
+.inline-progress-summary{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  min-height:34px;padding:8px 12px;color:#aaa;font-size:11px;cursor:pointer;list-style:none;
+}
+.inline-progress-summary::-webkit-details-marker{display:none}
+.progress-summary-chevron{font-size:18px;line-height:10px;color:#777;transition:transform .15s ease}
+.inline-progress-disclosure[open] .progress-summary-chevron{transform:rotate(90deg)}
+.inline-progress-content{display:grid;gap:0}
+.inline-progress-notes{display:grid;gap:0}
+.inline-progress-thought{
+  margin:0;padding:10px 12px;color:#999;font-size:11px;line-height:1.5;
+  white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #292929;
+}
+.inline-progress-items{display:grid;gap:0}
+.inline-progress-item{
+  display:flex;gap:9px;align-items:baseline;padding:9px 12px;
+  color:#aaa;font-size:11px;line-height:1.4;border-top:1px solid #292929;
   animation:progress-in .2s ease-out;
 }
-.inline-progress-heading{
-  display:flex;align-items:center;gap:8px;margin:0 0 7px 0;
-  color:#b8b8b8;font-size:12px;font-weight:600;
-}
-.progress-brain{font-size:14px;line-height:1}
-.inline-progress-notes{
-  display:grid;gap:7px;margin:0 0 10px 24px;max-width:650px;
-}
-.inline-progress-thought{
-  margin:0;color:#929292;font-size:11px;line-height:1.55;
-  white-space:pre-wrap;overflow-wrap:anywhere;
-}
-.inline-progress-items{
-  display:grid;gap:6px;margin:0 0 0 24px;
-}
-.inline-progress-item{
-  display:flex;gap:8px;align-items:baseline;color:#929292;
-  font-size:11px;line-height:1.45;animation:progress-in .25s ease-out;
-}
-.progress-tick{flex:0 0 13px;color:#8f969c;font-size:11px;line-height:1.3}
+.progress-tick{flex:0 0 13px;color:#92999f;font-size:11px;line-height:1.3}
 
 
 /* Browser, integrations and full-page settings workspace */
