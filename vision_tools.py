@@ -129,6 +129,107 @@ def inspect_render(render_file, workspace, endpoint, budget=None, model=VISION_M
             "reason": (str(error) or error.__class__.__name__)[:500],
         }
 
+
+def inspect_blender_render(render_file, workspace, endpoint, scene_report=None,
+                           budget=None, model=VISION_MODEL):
+    """Ask the vision model to act as an independent, critical Blender reviewer.
+
+    The model receives both a render and bounded structural evidence. Its score
+    is advisory; it cannot itself mark an owner task complete.
+    """
+    try:
+        image_path = _validate_render_path(render_file, workspace)
+        parsed = urlparse(str(endpoint))
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in ("localhost", "127.0.0.1", "::1")
+            or parsed.username or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment
+        ):
+            raise ValueError("Vision model endpoint must be local Ollama.")
+
+        image_data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        structural = json.dumps(scene_report or {}, ensure_ascii=False, default=str)
+        structural = structural[:14000]
+        prompt = (
+            "You are an independent, strict 3D asset quality reviewer. The image is a "
+            "Blender render and the JSON is structural scene evidence. Do not praise the "
+            "work merely because another AI created it. Judge only evidence provided; "
+            "separate visible facts from uncertainty. For a train, inspect whether the "
+            "main car body, cab ends, roof and underframe read as coherent designed forms, "
+            "whether proportions are plausible, and whether the result looks assembled "
+            "from a pile of generic primitives. Use structural counts as clues, not proof: "
+            "low polygon count does not automatically mean primitive, and bounding-box "
+            "overlap is not proof of a collision. Identify the most important defects and "
+            "give concrete next corrections. Never claim details that cannot be seen. "
+            "Return JSON with: overall_score (integer 0-10), verdict (pass, revise, fail, "
+            "uncertain), confidence (low, medium, high), summary (string), strengths "
+            "(array of strings), critical_issues (array of strings), next_actions "
+            "(array of strings), evidence_limitations (array of strings). A pass means "
+            "the visible result appears coherent and the provided structural evidence "
+            "does not reveal a major contradiction; use uncertain when the view is "
+            "insufficient.\n\nSTRUCTURAL REPORT:\n" + structural
+        )
+        payload = {
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": prompt,
+                "images": [image_data],
+            }],
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.1, "num_predict": 850},
+            "keep_alive": "5m",
+        }
+        timeout = 120 if budget is None else budget.begin_model_call()
+        request = urllib.request.Request(
+            str(endpoint).rstrip("/") + "/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            response_data = json.loads(response.read())
+        report = json.loads(response_data.get("message", {}).get("content", ""))
+        if not isinstance(report, dict):
+            raise ValueError("Vision critic response was not a JSON object.")
+        score = report.get("overall_score")
+        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 10:
+            raise ValueError("Vision critic returned an invalid overall_score.")
+        verdict = report.get("verdict")
+        if verdict not in {"pass", "revise", "fail", "uncertain"}:
+            verdict = "uncertain"
+        confidence = report.get("confidence")
+        if confidence not in {"low", "medium", "high"}:
+            confidence = "low"
+
+        def strings(key, limit=8):
+            value = report.get(key)
+            return [str(item)[:350] for item in value[:limit]] if isinstance(value, list) else []
+
+        return {
+            "status": "analysed",
+            "model": model,
+            "report": {
+                "overall_score": score,
+                "verdict": verdict,
+                "confidence": confidence,
+                "summary": str(report.get("summary") or "")[:1600],
+                "strengths": strings("strengths"),
+                "critical_issues": strings("critical_issues"),
+                "next_actions": strings("next_actions"),
+                "evidence_limitations": strings("evidence_limitations"),
+            },
+        }
+    except Exception as error:
+        return {
+            "status": "unavailable",
+            "reason": (str(error) or error.__class__.__name__)[:500],
+        }
+
+
 def _validate_owner_image_path(image_file, allowed_root):
     """Validate an owner-uploaded image without allowing arbitrary local file reads."""
     root = Path(allowed_root).resolve(strict=True)
