@@ -61,6 +61,8 @@ class LearningStore:
         self.database_path = str(database_path)
 
     def _connect(self):
+        from pathlib import Path
+        Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(self.database_path, timeout=10)
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
