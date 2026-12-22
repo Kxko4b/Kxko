@@ -4815,12 +4815,25 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         )
         if progress_callback:
             progress_callback("Blender render saved; inspecting the result.")
-        result["visual_inspection"] = vision_tools.inspect_render(
-            result["render_file"],
-            WORKSPACE,
-            CONFIG["endpoint"],
+        try:
+            qa = blender_tools.inspect_existing_file(
+                result["blend_file"], WORKSPACE,
+                timeout_seconds=budget.check_time() if budget else None,
+            )
+            result["geometry_quality"] = qa.get("geometry_quality", {})
+            result["render_file"] = qa.get("render_file") or result["render_file"]
+            result["inspection_file"] = qa.get("inspection_file")
+        except Exception as error:
+            result["geometry_inspection_error"] = redact_sensitive(str(error))[:500]
+        result["visual_inspection"] = vision_tools.inspect_blender_render(
+            result["render_file"], WORKSPACE, CONFIG["endpoint"],
+            scene_report=result.get("geometry_quality") or result,
             budget=budget,
         )
+        try:
+            LEARNING.record_quality_assessment("add_blender_objects", result["visual_inspection"])
+        except Exception as error:
+            print("KXKO LEARNING QUALITY RECORD ERROR:", redact_sensitive(str(error))[:240])
         result["artifact_upload"] = upload_kxko_artifact(
             result["render_file"],
             title="Blender project render",
@@ -4840,12 +4853,25 @@ def execute_action(action, budget=None, approved_path=None, progress_callback=No
         if progress_callback:
             progress_callback("Blender scene saved; checking the render.")
         if result.get("render_file"):
-            result["visual_inspection"] = vision_tools.inspect_render(
-                result["render_file"],
-                WORKSPACE,
-                CONFIG["endpoint"],
+            try:
+                qa = blender_tools.inspect_existing_file(
+                    result["blend_file"], WORKSPACE,
+                    timeout_seconds=budget.check_time() if budget else None,
+                )
+                result["geometry_quality"] = qa.get("geometry_quality", {})
+                result["render_file"] = qa.get("render_file") or result["render_file"]
+                result["inspection_file"] = qa.get("inspection_file")
+            except Exception as error:
+                result["geometry_inspection_error"] = redact_sensitive(str(error))[:500]
+            result["visual_inspection"] = vision_tools.inspect_blender_render(
+                result["render_file"], WORKSPACE, CONFIG["endpoint"],
+                scene_report=result.get("geometry_quality") or result,
                 budget=budget,
             )
+            try:
+                LEARNING.record_quality_assessment("create_blender_scene", result["visual_inspection"])
+            except Exception as error:
+                print("KXKO LEARNING QUALITY RECORD ERROR:", redact_sensitive(str(error))[:240])
         else:
             result["visual_inspection"] = {
                 "status": "unavailable",
