@@ -178,6 +178,8 @@ def _geometry_quality(scene):
     primitive_like = 0
     total_vertices = total_faces = 0
     disconnected_meshes = []
+    component_vertex_budget = 1_000_000
+    component_vertices_checked = 0
     for obj in objects:
         mesh = obj.data
         vertices, faces = len(mesh.vertices), len(mesh.polygons)
@@ -186,7 +188,10 @@ def _geometry_quality(scene):
         # Low polygon counts are only a weak primitive-like hint, never a hard rule.
         if vertices <= 32 and faces <= 32:
             primitive_like += 1
-        components = _mesh_components(mesh) if vertices <= 250000 else None
+        can_check_components = component_vertices_checked + vertices <= component_vertex_budget
+        components = _mesh_components(mesh) if can_check_components else None
+        if can_check_components:
+            component_vertices_checked += vertices
         if components is not None and components > 1:
             disconnected_meshes.append({
                 "object": obj.name[:100],
@@ -212,8 +217,11 @@ def _geometry_quality(scene):
             bounded.append((obj, low, high, volume))
     overlaps = []
     comparisons = 0
+    bounded.sort(key=lambda item: item[1][0])
     for i, (a, alo, ahi, avol) in enumerate(bounded):
         for b, blo, bhi, bvol in bounded[i + 1:]:
+            if blo[0] >= ahi[0]:
+                break
             if b.parent == a or a.parent == b:
                 continue
             if blo[0] >= ahi[0] or alo[0] >= bhi[0]:
@@ -266,6 +274,7 @@ def _geometry_quality(scene):
         "overlap_scan_truncated": comparisons > 150000 or len(overlaps) >= 40,
         "mesh_inventory": mesh_stats[:300],
         "mesh_inventory_truncated": len(mesh_stats) > 300,
+        "component_analysis_truncated": component_vertices_checked >= component_vertex_budget,
         "warnings": warnings,
         "limitations": [
             "Low polygon count does not prove an object is a primitive.",
