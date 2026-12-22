@@ -463,6 +463,23 @@ function renderInlineProgress(){
   messageList.append(card);
   scrollChatToBottom();
 }
+function updateModeEffortHint(){
+  const mode=valueOf("mode-select")||"chat";
+  const effort=valueOf("effort-select")||"medium";
+  const modeText={
+    chat:"Chat answers questions and discusses ideas. It does not assume every message is a work assignment.",
+    agent:"Agent takes action: inspect, plan, use tools, make changes and verify the result.",
+    code:"Code prioritises software engineering: inspect relevant files, make focused changes, run checks and explain the result.",
+    research:"Research prioritises evidence gathering, source comparison and a structured answer."
+  }[mode];
+  const effortText={
+    low:"Quick: favour a direct answer or the shortest sensible path.",
+    medium:"Balanced: plan and check enough for a reliable result without overworking simple requests.",
+    high:"Deep: spend more effort on analysis, alternatives and verification. This does not bypass permissions or guarantee a stronger model."
+  }[effort];
+  const hint=document.getElementById("mode-effort-hint");
+  if(hint) hint.textContent=modeText+" "+effortText+" Provider fallback may change which model runs.";
+}
 async function sendCurrentMessage() {
   const body = input.value.trim();
   if ((!body && !pendingAttachments.length) || busy) return;
@@ -1010,6 +1027,9 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); createConversation(); }
 });
 loadChatSettings();
+document.getElementById("mode-select")?.addEventListener("change",updateModeEffortHint);
+document.getElementById("effort-select")?.addEventListener("change",updateModeEffortHint);
+updateModeEffortHint();
 window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change",()=>{
   if(getChatSettings().theme==="system")applyAppearance();
 });
