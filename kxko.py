@@ -34,6 +34,7 @@ import blender_tools
 import blender_edit_tools
 import vision_tools
 import desktop_vision
+from kxko_learning import LearningStore
 from desktop_tools import desktop_action, DESKTOP_ACTION_FIELDS, DESKTOP_PROMPT, launch_tracked_shortcut, TRACKED_PROCESS_IDS
 import application_manager
 DESKTOP_BUDGET = {"used": 0}
@@ -176,6 +177,7 @@ from kxko_domains.blender import (
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT / "workspace"
 DB = ROOT / "memory" / "kxko.db"
+LEARNING = LearningStore(DB)
 SELF_AUTHORED_TOOLS_DIR = ROOT / "kxko_tools"
 SELF_EDIT_BACKUP_DIR = WORKSPACE / "self_edits"
 
@@ -7464,6 +7466,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     v2_budget = ExecutionBudget(v2_limits, run_deadline=budget.run_deadline)
 
     def after_tool_execute(decision, action, result):
+        # Record every real tool outcome. This is a weak execution signal only;
+        # it must never be treated as proof that the owner's task is complete.
+        try:
+            LEARNING.record_tool_result(action, result)
+        except Exception as error:
+            print("KXKO LEARNING RECORD ERROR:", redact_sensitive(str(error))[:240])
         if decision.get("automatic_permission_claimed") is not True:
             return
         request_id = str(decision.get("permission_request_id") or "")
