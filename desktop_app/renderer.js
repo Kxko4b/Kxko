@@ -441,24 +441,45 @@ function renderInlineProgress(){
   const old=messageList.querySelector(".inline-progress");
   if(!getChatSettings().showProgress){if(old)old.remove();return;}
   if(old) old.remove();
-  const card=make("section","inline-progress");
-  const head=make("div","inline-progress-heading");
-  head.append(make("span","progress-glow","✦"),make("strong","","Kxko is working"));
-  card.append(head);
-  const runtimeEvents=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind)).slice(-8);
-  // Only render events from this request window. Persistent runtime snapshots
-  // may describe a completed task and must not masquerade as live progress.
-  const list=make("div","inline-progress-items");
-  for(const event of runtimeEvents){
-    const label=event.summary||event.action||event.step||event.plan||event.message||"Progress update";
+
+  // A quiet, chat-native activity transcript: no card, tinted surface or border.
+  const block=make("section","inline-progress");
+  const heading=make("div","inline-progress-heading");
+  heading.append(make("span","progress-brain","🧠"),make("strong","","Kxko is planning..."));
+  block.append(heading);
+
+  const events=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind)).slice(-12);
+  const notes=make("div","inline-progress-notes");
+  const steps=make("div","inline-progress-items");
+
+  for(const event of events){
+    const label=String(event.summary||event.action||event.step||event.plan||event.message||"").trim();
+    if(!label) continue;
+    if(event.kind==="plan"){
+      const paragraph=make("p","inline-progress-thought",label.slice(0,700));
+      notes.append(paragraph);
+      continue;
+    }
+
+    const action=String(event.action||"");
+    // The task-start and model-turn events are lifecycle telemetry, not useful
+    // user-facing steps. Tool batches and concrete actions are shown below.
+    if(action==="agent_task"||action==="agent_turn") continue;
     const row=make("div","inline-progress-item");
-    row.append(make("span","progress-tick",event.outcome==="failed"?"!":"·"),make("span","",String(label).slice(0,320)));
-    list.append(row);
+    const failed=event.outcome==="failed"||event.outcome==="error";
+    const done=event.outcome==="completed"||event.outcome==="success";
+    const icon=failed?"⚠️":done?"✓":"◉";
+    const text=action==="tool_batch" ? "Using tools · "+label.replace(/^Using \d+ tool action\(s\):\s*/,"") : label;
+    row.append(make("span","progress-tick",icon),make("span","",text.slice(0,320)));
+    steps.append(row);
   }
-  if(!runtimeEvents.length) list.append(make("div","inline-progress-item","Waiting for Kxko's next progress update…"));
-  card.append(list);
-  card.append(make("div","inline-progress-footnote","Live status and execution events · not private model reasoning"));
-  messageList.append(card);
+
+  if(notes.childElementCount) block.append(notes);
+  if(steps.childElementCount) block.append(steps);
+  if(!notes.childElementCount&&!steps.childElementCount){
+    block.append(make("p","inline-progress-thought","I’m getting the task ready and deciding what to inspect first."));
+  }
+  messageList.append(block);
   scrollChatToBottom();
 }
 function updateModeEffortHint(){
