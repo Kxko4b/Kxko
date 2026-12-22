@@ -83,6 +83,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_source_tools.py' -v
       - name: Test local vision and worksheet image reading
         run: python -m unittest discover -s tests -p 'test_vision_tools.py' -v
+      - name: Test Kxko experience and quality learning
+        run: python -m unittest discover -s tests -p 'test_kxko_learning.py' -v
       - name: Test phone communication and inbound chat images
         run: python -m unittest discover -s tests -p 'test_phone_communication.py' -v
       - name: Test continuous agent runtime approval callbacks
