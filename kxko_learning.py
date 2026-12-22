@@ -101,6 +101,50 @@ class LearningStore:
             )
             return int(cursor.lastrowid)
 
+    def record_quality_assessment(self, tool_name, assessment, task_id=None):
+        """Store an independent evaluator result as a distinct, labelled signal."""
+        if not isinstance(assessment, dict):
+            return None
+        report = assessment.get("report")
+        if assessment.get("status") != "analysed" or not isinstance(report, dict):
+            return None
+        score = report.get("overall_score")
+        confidence = report.get("confidence")
+        verdict = report.get("verdict")
+        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 10:
+            return None
+        if confidence not in {"low", "medium", "high"}:
+            confidence = "low"
+        # Low-confidence model judgments are recorded but carry zero reward.
+        reward = (score - 5) * 2.0 if confidence == "high" else 0.0
+        summary = str(report.get("summary") or verdict or "Quality assessment")[:800]
+        metadata = {
+            "score": score,
+            "verdict": verdict,
+            "confidence": confidence,
+            "critical_issues": report.get("critical_issues", [])[:8],
+            "next_actions": report.get("next_actions", [])[:8],
+            "signal_is_advisory": True,
+        }
+        with self._connect() as con:
+            cursor = con.execute(
+                """INSERT INTO learning_experiences
+                   (created_at, task_id, tool_name, action_fingerprint, outcome,
+                    reward, reward_source, summary, metadata_json)
+                   VALUES (?, ?, ?, ?, ?, ?, 'vision_critic', ?, ?)""",
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    str(task_id)[:200] if task_id is not None else None,
+                    str(tool_name)[:100],
+                    hashlib.sha256(_safe_json(metadata).encode("utf-8")).hexdigest(),
+                    str(verdict or "uncertain")[:40],
+                    reward,
+                    summary,
+                    json.dumps(metadata, ensure_ascii=False),
+                ),
+            )
+            return int(cursor.lastrowid)
+
     def record_feedback(self, experience_id, rating, note=""):
         """Record explicit owner/evaluator feedback as a separate signal."""
         if isinstance(experience_id, bool) or not isinstance(experience_id, int) or experience_id <= 0:
