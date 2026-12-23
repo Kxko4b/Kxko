@@ -2,6 +2,7 @@ import unittest
 
 from kxko_domains.context import (
     _v2_build_task_payload,
+    _v2_resume_needs_task_refresh,
     compact_gateway_user_context,
 )
 
@@ -20,6 +21,44 @@ class TaskInstructionPreservationTests(unittest.TestCase):
         })
         self.assertEqual(compact["instruction"], instruction)
         self.assertTrue(compact["instruction"].endswith("roof equipment."))
+
+    def test_resume_detects_a_previously_truncated_saved_task_brief(self):
+        instruction = (
+            "Build the Vectron from a coherent mesh.\\n"
+            + "Use vertices and faces for each structural section.\\n" * 140
+            + "Final section: complete bogies, roof equipment and cab glazing."
+        )
+        goal = "Create a recognizable NS Vectron in Blender."
+        stale_messages = [{
+            "role": "user",
+            "content": __import__("json").dumps({
+                "owner_instruction": instruction[:1400],
+                "current_goal": goal,
+            }),
+        }]
+        fresh_messages = [{
+            "role": "user",
+            "content": __import__("json").dumps({
+                "owner_instruction": instruction,
+                "current_goal": goal,
+            }),
+        }]
+        current_payload = {
+            "owner_instruction": instruction,
+            "current_goal": goal,
+        }
+        self.assertTrue(_v2_resume_needs_task_refresh(stale_messages, current_payload))
+        self.assertFalse(_v2_resume_needs_task_refresh(fresh_messages, current_payload))
+
+    def test_owner_message_history_is_not_clipped_to_ten_thousand_characters(self):
+        owner_text = "Complete original owner specification. " * 400
+        payload = _v2_build_task_payload(
+            context={},
+            owner_task_messages=[("message-1", "conversation-1", "message", owner_text)],
+            task_instruction="Continue the Vectron task.",
+            goal_text="Create a recognizable NS Vectron in Blender.",
+        )
+        self.assertEqual(payload["owner_messages"][0]["text"], owner_text)
 
     def test_initial_task_payload_keeps_complete_instruction_in_both_fields(self):
         instruction = (
