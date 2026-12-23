@@ -594,6 +594,31 @@ class ToolGatewayClientTests(unittest.TestCase):
                 client._start_ollama_server(refused)
         start.assert_not_called()
 
+    def test_local_fallback_does_not_mutate_registered_tool_schema(self):
+        import copy
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "blender_edit",
+                "description": "Long description " * 30,
+                "parameters": {"type": "object", "properties": {
+                    "path": {"type": "string", "default": "scene.blend"}
+                }},
+            },
+        }
+        original = copy.deepcopy(tool)
+        response = {"model": "test", "message": {"role": "assistant", "content": "OK"}}
+        with patch("kxko_runtime.agent_gateway.urllib.request.urlopen",
+                   return_value=FakeResponse(response)):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="test",
+            )
+            client._local_ollama_decision(
+                [{"role": "user", "content": "Edit the Blender model."}], [tool]
+            )
+        self.assertEqual(tool, original)
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
