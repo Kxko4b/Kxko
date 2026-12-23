@@ -448,6 +448,91 @@ class ToolGatewayClientTests(unittest.TestCase):
         ))
         self.assertEqual(result["message"]["content"], "Recovered with compact context.")
 
+    def test_local_fallback_preserves_the_complete_owner_instruction(self):
+        instruction = (
+            "Model a Siemens Vectron in NS colours.\\n"
+            + "Detailed topology and modelling requirements.\\n" * 180
+            + "### 3. Model the running gear and exterior: bogies, wheelsets, "
+              "suspension, brake equipment, cab details and roof equipment."
+        )
+        owner_payload = {
+            "owner_instruction": instruction,
+            "owner_messages": [{"content": instruction}],
+            "current_goal": "Build a coherent Vectron locomotive in Blender.",
+        }
+        response = {
+            "model": "qwen3:1.7b",
+            "message": {"role": "assistant", "content": "Continue modelling."},
+        }
+        tool = {
+            "type": "function",
+            "function": {"name": "blender_edit", "parameters": {"type": "object"}},
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:1.7b",
+            )
+            client._local_ollama_decision(
+                [
+                    {"role": "system", "content": "System rules."},
+                    {"role": "user", "content": json.dumps(owner_payload)},
+                ],
+                [tool],
+            )
+
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        owner_message = next(item for item in sent["messages"] if item.get("role") == "user")
+        preserved = json.loads(owner_message["content"])
+        self.assertEqual(preserved["owner_instruction"], instruction)
+        self.assertTrue(preserved["owner_instruction"].endswith(
+            "cab details and roof equipment."
+        ))
+
+    def test_local_fallback_starts_ollama_after_connection_refused(self):
+        import urllib.error
+        from unittest.mock import Mock
+
+        response = {
+            "model": "qwen3:1.7b",
+            "message": {"role": "assistant", "content": "Recovered."},
+        }
+        refused = urllib.error.URLError(
+            ConnectionRefusedError(10061, "No connection could be made")
+        )
+        process = Mock()
+        process.poll.return_value = None
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[refused, FakeResponse({"models": []}), FakeResponse(response)],
+        ) as send, patch(
+            "kxko_runtime.agent_gateway.local_fallback.shutil.which",
+            return_value="/usr/bin/ollama",
+        ), patch(
+            "kxko_runtime.agent_gateway.local_fallback.subprocess.Popen",
+            return_value=process,
+        ) as start:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://127.0.0.1:11434", local_model="qwen3:1.7b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Continue the Blender task."}],
+                [{
+                    "type": "function",
+                    "function": {"name": "blender_edit", "parameters": {"type": "object"}},
+                }],
+            )
+
+        self.assertEqual(start.call_count, 1)
+        self.assertEqual(start.call_args.args[0], ["/usr/bin/ollama", "serve"])
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(result["provider"], "ollama_local")
+        self.assertEqual(result["message"]["content"], "Recovered.")
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
