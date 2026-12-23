@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlparse
 from typing import Any
 
 
@@ -96,6 +97,12 @@ class LocalFallbackMixin:
 
     def _start_ollama_server(self, original_error: BaseException) -> None:
         """Start the user's installed Ollama server after a confirmed loopback refusal."""
+        parsed_url = urlparse(self.local_url)
+        if parsed_url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise RuntimeError(
+                "The configured Ollama endpoint is not loopback; Kxko will not "
+                "start a local server for a remote endpoint. Check KXKO_LOCAL_OLLAMA_URL."
+            ) from original_error
         executable = shutil.which("ollama")
         if not executable:
             local_app_data = Path(
