@@ -151,7 +151,7 @@ class LocalFallbackMixin:
                     health_url, headers={"Accept": "application/json"}, method="GET"
                 )
                 with urllib.request.urlopen(request, timeout=2) as response:
-                    response.read(65536)
+                    response.read()
                 print("KXKO OLLAMA RECOVERY | server_started=true | url=" + self.local_url)
                 return
             except urllib.error.HTTPError as error:
