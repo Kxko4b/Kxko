@@ -22,7 +22,16 @@ class FallbackMixin:
 
         context = self._compact_fallback_context(messages, tools, reason)
         prompt = (
-            "You are Kxko's secondary tool-decision model. The primary native-tool "
+            "You are Kxko's secondary tool-decision model. Work at task scale: "
+            "use the full owner goal and handover, and produce the largest coherent "
+            "executable batch supported by the tool schema. For Blender, prefer one "
+            "blender_edit call containing a sequence of topology operations, or a "
+            "create_blender_scene call with custom mesh vertices and faces. Do not "
+            "split every vertex or object into separate model requests. Only use "
+            "known mesh indices and respect dependencies; verify results before "
+            "claiming completion. Include a short public handover field describing "
+            "what was done, what remains, and the next action. "
+            "The primary native-tool "
             "gateway is temporarily unavailable. Plan the most useful batch of "
             "independent next actions from the registered tool catalogue. Return "
             "up to 8 tool calls in one response when they are safe and independent; "
@@ -34,12 +43,13 @@ class FallbackMixin:
             "every tool and argument before execution. Never invent tool names, "
             "bypass permissions, or claim success before results are returned.\n\n"
             "Return ONLY one JSON object in one of these forms:\n"
-            '{"kind":"tool_calls","calls":[{"name":"EXACT_REGISTERED_TOOL_NAME","arguments":{}},...]}\n'
+            '{"kind":"tool_calls","handover":"brief public progress and next action","calls":[{"name":"EXACT_REGISTERED_TOOL_NAME","arguments":{}},...]}\n'
             '{"kind":"tool_call","name":"EXACT_REGISTERED_TOOL_NAME","arguments":{}}\n'
             '{"kind":"final","content":"message to the owner"}\n\n'
             "Use tool_calls for batches. Include at most 8 calls, each with an "
             "object-valued arguments field. Select only exact names in available_tools. "
             "Do not batch actions with dependencies or conflicting side effects.\n\n"
+            "WORK HANDOVER:\n" + getattr(self, "_handover_note", "") + "\n\n"
             "INPUT JSON:\n" + context
         )
         payload = {"task": "agent_tool_decision", "prompt": prompt}
@@ -153,7 +163,12 @@ class FallbackMixin:
                         "arguments": json.dumps(arguments, ensure_ascii=False),
                     },
                 })
-            message = {"role": "assistant", "content": None, "tool_calls": normalized_calls}
+            handover = decision.get("handover")
+            message = {
+                "role": "assistant",
+                "content": handover[:900] if isinstance(handover, str) and handover.strip() else None,
+                "tool_calls": normalized_calls,
+            }
         else:
             raise RuntimeError(
                 "Multi-provider decision kind must be 'tool_calls', 'tool_call' or 'final'."
