@@ -346,8 +346,16 @@ function renderMessages(items) {
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
   const last = items[items.length - 1];
-  if ((requestPending || requestStartedAt) && liveProgressEvents.length) renderInlineProgress();
-  if (last?.role === 'assistant') requestPending = false;
+  // A prior assistant reply is not the completion of the newly queued task.
+  // Keep the transcript in the chat while the latest user request is running.
+  if (requestStartedAt && (requestPending || liveProgressEvents.length)) renderInlineProgress();
+  if (last?.role === 'assistant' && requestPending) {
+    const lastUser = [...items].reverse().find(item => item.role === "user");
+    if (lastUser && items.indexOf(lastUser) < items.length - 1 &&
+        new Date(last.created_at || last.time || 0).getTime() >= requestStartedAt - 3000) {
+      requestPending = false;
+    }
+  }
   welcome.hidden = items.length > 0;
   messageList.hidden = items.length === 0;
   scrollChatToBottom();
