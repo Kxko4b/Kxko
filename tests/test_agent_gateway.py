@@ -533,6 +533,23 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(result["provider"], "ollama_local")
         self.assertEqual(result["message"]["content"], "Recovered.")
 
+    def test_local_fallback_never_starts_ollama_for_a_remote_endpoint(self):
+        import urllib.error
+
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid", agent_secret="secret",
+            local_url="https://ollama.example.invalid", local_model="qwen3:1.7b",
+        )
+        refused = urllib.error.URLError(
+            ConnectionRefusedError(10061, "No connection could be made")
+        )
+        with patch(
+            "kxko_runtime.agent_gateway.local_fallback.subprocess.Popen"
+        ) as start:
+            with self.assertRaisesRegex(RuntimeError, "not loopback"):
+                client._start_ollama_server(refused)
+        start.assert_not_called()
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
