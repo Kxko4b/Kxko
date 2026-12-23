@@ -32,6 +32,12 @@ export type ProfiledModel = {
   name?: string;
 };
 
+/** Exclude model families the owner has opted out of from every automatic route. */
+export function isAllowedAutomaticModel(model: ProfiledModel): boolean {
+  const label = (String(model.id || "") + " " + String(model.name || "")).toLowerCase();
+  return !/deepseek|anthropic/.test(label);
+}
+
 /**
  * The catalogue is already throughput-sorted. Keep that order for fast work,
  * but bias engineering/research toward live models whose names advertise
@@ -44,16 +50,22 @@ export function rankModelsForProfile<T extends ProfiledModel>(
 ): T[] {
   const normalized = String(profile || "fast").toLowerCase();
   if (normalized !== "engineering" && normalized !== "research") {
-    return [...models];
+    // Preserve catalogue throughput order except that Meta/Llama models are
+    // intentionally demoted behind other providers' free models.
+    return [...models].sort((left, right) => {
+      const leftMeta = /meta[-/]?llama|llama-3/i.test(String(left.id || "") + " " + String(left.name || ""));
+      const rightMeta = /meta[-/]?llama|llama-3/i.test(String(right.id || "") + " " + String(right.name || ""));
+      return Number(leftMeta) - Number(rightMeta);
+    });
   }
 
   const score = (model: ProfiledModel): number => {
     const label = (String(model.id || "") + " " + String(model.name || "")).toLowerCase();
-    let value = 0;
-    if (/reason|reasoning|think|thinking|qwq|deepseek-r1|glm-z1|magistral|nemotron|(?:^|[-/])r1(?:[-/:.]|$)/i.test(label)) {
+    let value = /meta[-/]?llama|llama-3/i.test(label) ? -3 : 0;
+    if (/reason|reasoning|think|thinking|qwq|glm-z1|magistral|nemotron|(?:^|[-/])r1(?:[-/:.]|$)/i.test(label)) {
       value += 3;
     }
-    if (/coder|codegen|starcoder|deepseek-coder|qwen.*coder/i.test(label)) {
+    if (/coder|codegen|starcoder|qwen.*coder/i.test(label)) {
       value += normalized === "engineering" ? 5 : 1;
     }
     if (normalized === "research" && /research|long-context|long context/i.test(label)) {
