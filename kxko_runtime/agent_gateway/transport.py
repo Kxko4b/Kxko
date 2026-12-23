@@ -278,8 +278,8 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 except ValueError:
                     detail = raw[:4000]
 
-                if self._is_context_overflow_error(detail):
-                    compacted = self._compact_messages_for_context(messages, 22000)
+                if error.code == 413 or self._is_context_overflow_error(detail):
+                    compacted = self._compact_messages_for_context(messages, 14000 if error.code == 413 else 22000)
                     if compacted == messages:
                         fallback_reason = (
                             "context overflow; no additional safe compaction was possible: "
