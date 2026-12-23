@@ -212,6 +212,17 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         self._task_requires_concrete_action = (
             self._task_requests_concrete_work(task) or single_file_output
         )
+        # A Blender modeling request requires a geometry mutation, not just
+        # a plan, an inventory, or an unrelated file write.
+        owner_instruction = self._latest_owner_instruction(task).casefold()
+        self._requires_blender_geometry = bool(
+            self._task_is_new_blender_model
+            or (
+                ("blender" in owner_instruction or ".blend" in owner_instruction
+                 or "br648" in owner_instruction)
+                and re.search(r"\b(?:model|modeling|modelling|build|create|continue|edit|modify|improve|refine|add|fix)\b", owner_instruction)
+            )
+        )
         self._requires_deliverable_change = bool(
             single_file_output or named_deliverable is not None
         )
@@ -739,6 +750,28 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                     return AgentResult(
                         "paused", last_content, model, turns, tool_calls_total, messages, reason
                     )
+
+                if self._requires_blender_geometry and self._successful_blender_mutation_count == 0:
+                    if self._concrete_progress_nudges < 2:
+                        self._concrete_progress_nudges += 1
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "The owner requested Blender modeling, but no successful Blender geometry "
+                                "write is recorded. Do not claim completion or repeat inspection. Use the "
+                                "existing project evidence to make a substantive geometry change with a "
+                                "Blender editing tool, save it, and inspect the result. If blocked, identify "
+                                "the actual error or missing permission rather than claiming success."
+                            ),
+                        })
+                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                         tool_calls=tool_calls_total, status="active",
+                                         reason="blender_geometry_required")
+                        continue
+                    reason = "blender_geometry_not_changed"
+                    self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
+                                     tool_calls=tool_calls_total, status="paused", reason=reason)
+                    return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
 
                 if self._requires_deliverable_change:
                     cycle_changed = bool(
