@@ -619,6 +619,24 @@ class ToolGatewayClientTests(unittest.TestCase):
             )
         self.assertEqual(tool, original)
 
+    def test_context_compaction_does_not_mutate_input(self):
+        import copy
+        messages = [
+            {"role": "system", "content": "System rules"},
+            {"role": "user", "content": "Original owner task"},
+        ]
+        for index in range(14):
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{
+                    "id": str(index), "type": "function",
+                    "function": {"name": "list_files", "arguments": "{}"},
+                }]},
+                {"role": "tool", "tool_call_id": str(index), "content": "x" * 1000},
+            ])
+        original = copy.deepcopy(messages)
+        SupabaseToolTransport._compact_messages_for_context(messages, 4000)
+        self.assertEqual(messages, original)
+
     def test_requires_agent_secret(self):
         client = SupabaseToolTransport(url="https://example.invalid", agent_secret="")
         with self.assertRaisesRegex(RuntimeError, "KXKO_AGENT_SECRET"):
