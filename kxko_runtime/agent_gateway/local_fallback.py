@@ -191,7 +191,7 @@ class LocalFallbackMixin:
             "add_blender_objects", "save_blender_project",
         }
         local_tools = [
-            item for item in tools
+            json.loads(json.dumps(item)) for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
             and item["function"].get("name") in allowed_local_tools
@@ -450,6 +450,11 @@ class LocalFallbackMixin:
                 "Continue the whole owner task, not one tiny action at a time. "
                 "For Blender use blender_edit with a batch of validated operations "
                 "or create_blender_scene with custom mesh geometry when appropriate. "
+                "Use the exact schema: list_blender_projects takes no path; scene objects "
+                "use lowercase type names (mesh, cube, etc.). Mesh vertices and faces "
+                "belong inside an object with type mesh, not on the scene. rotation is "
+                "a three-number array in degrees. Use actual returned file paths, never "
+                "template placeholders. For blender_edit use path and operations. "
                 "Only use known indices and respect dependencies. Include a brief "
                 "public progress update with what changed and the next action."
             ),
