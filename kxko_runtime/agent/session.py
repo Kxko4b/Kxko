@@ -165,14 +165,14 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
 
 
     @staticmethod
-    def _publish_progress(summary: str, *, action: str, outcome: str, task_id: str | None = None) -> None:
+    def _publish_progress(summary: str, *, action: str, outcome: str, task_id: str | None = None, call_id: str = "") -> None:
         """Emit bounded, user-safe operational progress (never chain-of-thought)."""
         if publish_runtime_event is None:
             return
         try:
             publish_runtime_event("step", {
                 "summary": summary, "action": action, "outcome": outcome,
-                "task_id": task_id or "",
+                "task_id": task_id or "", "call_id": call_id,
             })
         except Exception:
             pass
@@ -183,6 +183,23 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         value = re.sub(r"[_-]+", " ", str(name or "tool")).strip()
         value = re.sub(r"\s+", " ", value)
         return value[:1].upper() + value[1:] if value else "Tool action"
+
+    @staticmethod
+    def _progress_call_label(call: Mapping[str, Any]) -> str:
+        """Describe the action and optional target, without exposing command contents."""
+        name = str(call.get("name") or "tool")
+        label = ContinuousToolAgent._progress_tool_label(name)
+        args = call.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (ValueError, TypeError):
+                args = {}
+        if isinstance(args, Mapping):
+            target = args.get("project_name") or args.get("project") or args.get("path") or args.get("file_path")
+            if isinstance(target, str) and len(target) < 140 and not any(x in target.lower() for x in ("token", "secret", "password", "sk-")):
+                label += " · " + target
+        return label
 
     def run(
         self,
@@ -944,8 +961,8 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                 results: dict[str, Any] = {}
                 for call in calls:
                     self._publish_progress(
-                        self._progress_tool_label(call["name"]),
-                        action="tool", outcome="started", task_id=cycle_task_id,
+                        self._progress_call_label(call),
+                        action="tool", outcome="started", task_id=cycle_task_id, call_id=str(call.get("id") or ""),
                     )
                 with ThreadPoolExecutor(max_workers=min(dynamic_parallel_limit, len(calls))) as pool:
                     futures = {pool.submit(self._execute_one, call): call for call in calls}
@@ -988,9 +1005,9 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                             except Exception:
                                 failed = isinstance(result, Mapping) and result.get("success") is False
                             self._publish_progress(
-                                self._progress_tool_label(executed_call["name"]) + (" failed" if failed else " completed"),
+                                self._progress_call_label(executed_call) + (" failed" if failed else " completed"),
                                 action="tool", outcome="failed" if failed else "completed",
-                                task_id=cycle_task_id,
+                                task_id=cycle_task_id, call_id=str(executed_call.get("id") or ""),
                             )
                         # Parallel operations are restricted to safe read-only tools;
                         # capture corrections without interrupting those observations.
@@ -1105,8 +1122,8 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         tool_calls=tool_calls_total, status="executing_tool",
                     )
                     self._publish_progress(
-                        self._progress_tool_label(call["name"]),
-                        action="tool", outcome="started", task_id=cycle_task_id,
+                        self._progress_call_label(call),
+                        action="tool", outcome="started", task_id=cycle_task_id, call_id=str(call.get("id") or ""),
                     )
                     executed_call, result = self._execute_one_with_owner_poll(call)
                     try:
@@ -1114,9 +1131,9 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                     except Exception:
                         failed = isinstance(result, Mapping) and result.get("success") is False
                     self._publish_progress(
-                        self._progress_tool_label(executed_call["name"]) + (" failed" if failed else " completed"),
+                        self._progress_call_label(executed_call) + (" failed" if failed else " completed"),
                         action="tool", outcome="failed" if failed else "completed",
-                        task_id=cycle_task_id,
+                        task_id=cycle_task_id, call_id=str(executed_call.get("id") or ""),
                     )
                     messages.append({
                         "role": "tool",
