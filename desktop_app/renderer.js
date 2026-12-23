@@ -1162,8 +1162,22 @@ document.getElementById("config-save").addEventListener("click",async()=>{
     }
     const result = await window.kxkoDesktop.saveConfiguration(next);
     if(!result?.ok){configStatus.textContent = result?.error || "Save failed."; return;}
-    configurationDraft = next;
-    configStatus.textContent = "Saved. Restart the Kxko agent to apply changes.";
+    const verified = await window.kxkoDesktop.readConfiguration();
+    if(!verified?.ok || !verified.data?.config) throw Error("Save could not be verified. Reload from disk.");
+    const saved = verified.data.config;
+    const differences = [];
+    function compare(expected, actual, prefix = []) {
+      if(expected && typeof expected === "object" && !Array.isArray(expected)) {
+        for(const key of Object.keys(expected)) compare(expected[key], actual?.[key], [...prefix,key]);
+      } else if(JSON.stringify(expected) !== JSON.stringify(actual)) differences.push(prefix.join("."));
+    }
+    compare(next, saved);
+    if(differences.length) {
+      configStatus.textContent = "Saved but values differ on reload: " + differences.join(", ");
+      return;
+    }
+    configurationDraft = saved;
+    configStatus.textContent = "Saved and verified on disk. Restart the Kxko agent to apply changes.";
   } catch(error){configStatus.textContent = "Invalid configuration: " + error.message;}
 });
 document.querySelectorAll("[data-settings-tab]").forEach(button=>button.addEventListener("click",()=>{
