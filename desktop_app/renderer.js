@@ -322,7 +322,7 @@ if (chatScroll) chatScroll.addEventListener("scroll", () => {
   autoFollowChat = chatIsNearBottom();
 }, {passive: true});
 if (typeof ResizeObserver !== "undefined" && messageList) {
-  const chatResizeObserver = new ResizeObserver(() => scrollChatToBottom());
+  const chatResizeObserver = new ResizeObserver(() => { if (!requestPending) scrollChatToBottom(); });
   chatResizeObserver.observe(messageList);
 }
 function addMessage(message) {
@@ -341,7 +341,7 @@ function addMessage(message) {
 }
 function renderMessages(items) {
   const signature = items.map(item => item.id).join("|");
-  if (signature === lastMessageSignature) { scrollChatToBottom(); return; }
+  if (signature === lastMessageSignature) return;
   lastMessageSignature = signature;
   messageList.replaceChildren();
   for (const item of items) addMessage(item);
@@ -448,7 +448,10 @@ async function attachImages() {
 function renderInlineProgress(){
   const old=messageList.querySelector(".inline-progress");
   if(!getChatSettings().showProgress){if(old)old.remove();return;}
+  const signature=JSON.stringify(liveProgressEvents.map(e=>[e.id,e.summary,e.outcome]));
+  if(old && old.dataset.signature===signature) return;
   const wasOpen=old?.querySelector("details")?.open ?? true;
+  const previousTop=chatScroll?.scrollTop;
   if(old) old.remove();
 
   const events=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind));
@@ -458,17 +461,20 @@ function renderInlineProgress(){
   });
   const planEvents=visibleEvents.filter(event=>event.kind==="plan");
   const toolEvents=visibleEvents.filter(event=>event.kind==="step" && event.action==="tool");
-  const completed=toolEvents.filter(event=>["completed","success"].includes(event.outcome)).length;
-  const failed=toolEvents.filter(event=>["failed","error"].includes(event.outcome)).length;
-  const started=toolEvents.filter(event=>event.outcome==="started").length;
-  const activeCount=Math.max(0,started-completed-failed);
+  const stepsById=new Map();
+  for(const event of toolEvents) stepsById.set(event.call_id || event.id,event);
+  const toolSteps=[...stepsById.values()];
+  const completed=toolSteps.filter(e=>["completed","success"].includes(e.outcome)).length;
+  const failed=toolSteps.filter(e=>["failed","error"].includes(e.outcome)).length;
+  const activeCount=toolSteps.filter(e=>e.outcome==="started").length;
   const summaryParts=[];
-  if(completed)summaryParts.push(completed+" action"+(completed===1?"":"s")+" completed");
+  if(completed)summaryParts.push(completed+" step"+(completed===1?"":"s")+" completed");
   if(activeCount)summaryParts.push(activeCount+" in progress");
   if(failed)summaryParts.push(failed+" failed");
   const summaryText=summaryParts.join(", ")||"Kxko is working";
 
   const block=make("section","inline-progress");
+  block.dataset.signature=signature;
   const disclosure=document.createElement("details");
   disclosure.className="inline-progress-disclosure";
   disclosure.open=wasOpen;
@@ -480,8 +486,14 @@ function renderInlineProgress(){
   const content=make("div","inline-progress-content");
   const notes=make("div","inline-progress-notes");
   const steps=make("div","inline-progress-items");
+  const renderedCalls=new Set();
   for(const event of visibleEvents){
-    const label=String(event.summary||event.action||event.step||event.plan||event.message||"").trim();
+    if(event.action==="tool" && event.call_id){
+      if(renderedCalls.has(event.call_id))continue;
+      renderedCalls.add(event.call_id);
+    }
+    const current=event.action==="tool" && event.call_id ? stepsById.get(event.call_id) : event;
+    const label=String(current.summary||current.action||current.step||current.plan||current.message||"").trim();
     if(!label)continue;
     if(event.kind==="plan"){
       notes.append(make("p","inline-progress-thought",label.slice(0,700)));
@@ -490,8 +502,8 @@ function renderInlineProgress(){
     const action=String(event.action||"");
     if(action==="tool_batch")continue; // Individual tool rows below are clearer.
     const row=make("div","inline-progress-item");
-    const failed=event.outcome==="failed"||event.outcome==="error";
-    const done=event.outcome==="completed"||event.outcome==="success";
+    const failed=current.outcome==="failed"||current.outcome==="error";
+    const done=current.outcome==="completed"||current.outcome==="success";
     const icon=failed?"⚠️":done?"✓":"◉";
     row.append(make("span","progress-tick",icon),make("span","",label.slice(0,320)));
     steps.append(row);
@@ -511,7 +523,7 @@ function renderInlineProgress(){
   const currentUser=userMessages[userMessages.length-1];
   if(currentUser) currentUser.insertAdjacentElement("afterend",block);
   else messageList.append(block);
-  scrollChatToBottom();
+  if(chatScroll && previousTop != null) chatScroll.scrollTop=previousTop;
 }
 function updateModeEffortHint(){
   const mode=valueOf("mode-select")||"chat";
