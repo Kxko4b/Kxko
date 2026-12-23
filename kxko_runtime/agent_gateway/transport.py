@@ -74,6 +74,8 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         self.local_timeout_seconds = None if local_timeout_seconds is None else max(10, int(local_timeout_seconds))
         self._assist_only = False
         self._fallback_turns = 0
+        self._last_route = 'none'
+        self._handover_note = ''
         # Memoised prompt-cache key: system prompt + tool catalogue are stable
         # for the whole session, so avoid re-serialising the catalogue every turn.
         self._prompt_cache_memo: dict[str, Any] | None = None
@@ -113,7 +115,56 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             }
         return key
 
+    @staticmethod
+    def _make_handover(messages: list[dict[str, Any]], previous_route: str) -> str:
+        """Transfer public work state, not hidden reasoning or invented progress."""
+        evidence = []
+        public_updates = []
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            content = item.get("content")
+            if role == "assistant" and isinstance(content, str) and content.strip():
+                public_updates.append(content.strip()[:900])
+            if role == "tool":
+                evidence.append({
+                    "tool": item.get("name") or item.get("tool_call_id") or "unknown",
+                    "result": str(content or "")[:1300],
+                })
+        if not evidence and not public_updates:
+            return ""
+        return (
+            "WORK HANDOVER (previous route: " + previous_route + "). "
+            "Continue the same owner task. The previous model's public updates and "
+            "actual tool results follow. Results are evidence, not proof of completion. "
+            "Do not repeat completed work; check failures and continue with the next "
+            "unfinished action. If an update conflicts with tool evidence, trust the evidence. "
+            "In your public progress update state what changed, what remains, and the next "
+            "concrete action so a later model can continue.\n"
+            + json.dumps({"public_updates": public_updates[-3:], "recent_results": evidence[-8:]},
+                         ensure_ascii=False, default=str)
+        )
+
     def __call__(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        self._handover_note = self._make_handover(messages, self._last_route)
+        # Native providers receive the same handover as fallback providers.
+        # Do not mutate the agent's authoritative conversation history.
+        routed_messages = [dict(item) for item in messages]
+        if self._handover_note and routed_messages and routed_messages[0].get("role") == "system":
+            routed_messages[0]["content"] = str(routed_messages[0].get("content") or "") + (
+                "\n\n" + self._handover_note
+            )
+        result = self._call_provider(routed_messages, tools, model)
+        self._last_route = str(result.get("provider") or "native_gateway") + ":" + str(result.get("model") or model or self.model)
+        return result
+
+    def _call_provider(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
