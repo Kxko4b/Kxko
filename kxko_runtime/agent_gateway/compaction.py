@@ -1,6 +1,7 @@
 """Context-window detection and prompt compaction for the gateway transport."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -33,7 +34,7 @@ class CompactionMixin:
         max_chars: int = 22000,
     ) -> list[dict[str, Any]]:
         """Build a bounded recovery transcript while protecting the owner's task and newest instructions."""
-        items = [dict(item) for item in messages if isinstance(item, dict)]
+        items = [copy.deepcopy(item) for item in messages if isinstance(item, dict)]
         if not items:
             return items
         initial_size = sum(
@@ -185,7 +186,7 @@ class CompactionMixin:
         meaningful observations.
         """
         reason_text = str(reason)[:1200]
-        max_chars = 32_000
+        max_chars = 16_000
 
         def minimal_schema(value: Any, depth: int = 0, property_limit: int = 24) -> Any:
             if depth > 6:
@@ -380,7 +381,7 @@ class CompactionMixin:
             for index in range(len(kept) - 1, -1, -1):
                 if len(render()) <= max_chars:
                     break
-                if index in protected_indexes:
+                if index in essential_positions:
                     continue
                 content = kept[index].get("content")
                 if isinstance(content, str) and len(content) > 500:
@@ -412,7 +413,7 @@ class CompactionMixin:
         if len(render()) > max_chars:
             for index, item in enumerate(kept):
                 content = item.get("content")
-                if index in protected_indexes and isinstance(content, str) and len(content) > 2500:
+                if index in essential_positions and isinstance(content, str) and len(content) > 2500:
                     kept[index] = {**item, "content": truncate(content, 2500)}
                     if len(render()) <= max_chars:
                         break
@@ -448,7 +449,7 @@ class CompactionMixin:
                     kept[index] = {**item, "content": truncate(content, limit)}
                     if len(render()) <= max_chars:
                         break
-        if len(render()) > 39_000:
+        if len(render()) > 18_000:
             raise RuntimeError(
                 "Multi-provider fallback context is too large even after compacting tool schemas and history."
             )
