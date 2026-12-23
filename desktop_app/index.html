@@ -151,6 +151,7 @@
         <button class="settings-nav-item" data-settings-tab="agent">Agent & permissions</button>
         <button class="settings-nav-item" data-settings-tab="appearance">Appearance</button>
         <button class="settings-nav-item" data-settings-tab="privacy">Privacy</button>
+        <button class="settings-nav-item" data-settings-tab="configuration">Configuration</button>
         <button class="settings-nav-item" data-settings-tab="advanced">Advanced</button>
       </nav>
       <div class="settings-content">
@@ -199,6 +200,14 @@
         </section>
         <section class="settings-section" data-settings-section="privacy" hidden><h2>Privacy</h2><p>Local chat data and integration credentials remain on this PC unless a connected service is used.</p>
           <div class="settings-note">Conversations are stored in the local Kxko database. GitHub, Supabase and Google credentials are encrypted with Windows DPAPI. The embedded browser keeps its own isolated profile. Use Disconnect in Integrations to remove a saved service credential.</div>
+        </section>
+        <section class="settings-section" data-settings-section="configuration" hidden>
+          <h2>Configuration</h2><p>Edit the actual Kxko config.json. Search by setting name or path. Changes require an agent restart.</p>
+          <input id="config-search" type="search" placeholder="Search configuration…" aria-label="Search configuration">
+          <div id="config-fields"></div>
+          <div class="settings-note" id="config-status" role="status">Open this tab to load configuration.</div>
+          <button class="secondary-button" id="config-reload">Reload from disk</button>
+          <button class="primary-button" id="config-save">Save configuration</button>
         </section>
         <section class="settings-section" data-settings-section="advanced" hidden><h2>Advanced</h2><p>Runtime status and configuration.</p>
           <button class="secondary-button" id="settings-refresh">Refresh runtime status</button>
