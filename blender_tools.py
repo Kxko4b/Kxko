@@ -81,7 +81,7 @@ def validate_scene(scene):
         raise ValueError("scene must be a JSON object.")
     allowed = {"name", "objects", "camera", "lights", "world_color", "render"}
     if set(scene) - allowed:
-        raise ValueError("Unsupported scene fields: " + ", ".join(sorted(set(scene) - allowed)))
+        raise ValueError("Unsupported scene fields: " + ", ".join(sorted(set(scene) - allowed)) + ". Put vertices and faces inside an object with type mesh. Allowed scene fields: " + ", ".join(sorted(allowed)))
     if not isinstance(scene.get("name"), str) or not scene["name"].strip() or len(scene["name"]) > 80:
         raise ValueError("Scene name must be a non-empty string of at most 80 characters.")
     objects = scene.get("objects")
@@ -90,10 +90,12 @@ def validate_scene(scene):
     clean_objects = []
     for i, obj in enumerate(objects):
         label = f"objects[{i}]"
-        if not isinstance(obj, dict) or set(obj) - OBJECT_FIELDS:
-            raise ValueError(f"{label} has an invalid structure.")
+        if not isinstance(obj, dict):
+            raise ValueError(f"{label} must be an object.")
+        if set(obj) - OBJECT_FIELDS:
+            raise ValueError(f"{label} has unsupported fields: " + ", ".join(sorted(set(obj) - OBJECT_FIELDS)) + ". Allowed fields: " + ", ".join(sorted(OBJECT_FIELDS)))
         if not isinstance(obj.get("type"), str) or obj["type"] not in OBJECT_TYPES:
-            raise ValueError(f"{label}.type is unsupported.")
+            raise ValueError(f"{label}.type is unsupported. Use one of: " + ", ".join(sorted(OBJECT_TYPES)))
         name = obj.get("name", f"Object {i + 1}")
         if not isinstance(name, str) or not name.strip() or len(name) > 80:
             raise ValueError(f"{label}.name must be a non-empty string up to 80 characters.")
