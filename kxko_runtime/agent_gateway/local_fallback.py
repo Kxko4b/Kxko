@@ -4,6 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -83,6 +87,85 @@ class LocalFallbackMixin:
                     continue
             cleaned.append(item)
         return cleaned
+
+    @staticmethod
+    def _is_connection_refused(error: BaseException) -> bool:
+        reason = getattr(error, "reason", error)
+        code = getattr(reason, "winerror", None) or getattr(reason, "errno", None)
+        return code in {10061, 111} or "connection refused" in str(reason).casefold()
+
+    def _start_ollama_server(self, original_error: BaseException) -> None:
+        """Start the user's installed Ollama server after a confirmed loopback refusal."""
+        executable = shutil.which("ollama")
+        if not executable:
+            local_app_data = Path(
+                os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
+            )
+            candidates = (
+                local_app_data / "Programs" / "Ollama" / "ollama.exe",
+                Path("C:/Program Files/Ollama/ollama.exe"),
+            )
+            executable = next((str(path) for path in candidates if path.is_file()), None)
+        if not executable:
+            raise RuntimeError(
+                "Local Ollama is not running and the Ollama executable was not found. "
+                "Install Ollama or start it with `ollama serve`, then retry. "
+                "Original connection error: " + str(original_error)[:500]
+            ) from original_error
+
+        process = getattr(self, "_ollama_server_process", None)
+        if process is None or process.poll() is not None:
+            try:
+                self._ollama_server_process = subprocess.Popen(
+                    [executable, "serve"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError as error:
+                raise RuntimeError(
+                    "Found Ollama at " + str(executable)
+                    + " but could not start its server: " + str(error)[:700]
+                ) from error
+
+        health_url = self.local_url + "/api/tags"
+        deadline = time.monotonic() + 12.0
+        last_error: BaseException = original_error
+        while time.monotonic() < deadline:
+            process = getattr(self, "_ollama_server_process", None)
+            if process is not None and process.poll() is not None:
+                raise RuntimeError(
+                    "The Ollama server process exited before its API became ready "
+                    "(exit code " + str(process.returncode) + ")."
+                )
+            try:
+                request = urllib.request.Request(
+                    health_url, headers={"Accept": "application/json"}, method="GET"
+                )
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    response.read(65536)
+                print("KXKO OLLAMA RECOVERY | server_started=true | url=" + self.local_url)
+                return
+            except urllib.error.HTTPError as error:
+                raise RuntimeError(
+                    "An HTTP service is listening at the Ollama URL but /api/tags "
+                    "returned HTTP " + str(error.code) + "; refusing to send model "
+                    "requests to an unverified service."
+                ) from error
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                last_error = error
+                if isinstance(error, urllib.error.URLError) and not self._is_connection_refused(error):
+                    raise RuntimeError(
+                        "Ollama server startup probe failed for a reason other than "
+                        "connection refusal: " + str(error)[:700]
+                    ) from error
+                time.sleep(0.4)
+
+        raise RuntimeError(
+            "Ollama was started but its local API did not become ready within 12 seconds: "
+            + str(last_error)[:700]
+        ) from last_error
 
     def _local_ollama_decision(
         self,
@@ -211,73 +294,52 @@ class LocalFallbackMixin:
             )
 
         def compact_local_task(content: Any, limit: int = 3000) -> str | None:
-            """Keep the authoritative owner goal and relevant task state for the small model."""
+            """Compact task metadata without ever clipping the owner's actual instruction."""
             if not isinstance(content, str):
                 return None
             try:
                 payload = json.loads(content)
             except (TypeError, ValueError):
-                return clip_middle(content, limit)
+                # Plain-text owner requests are authoritative. Never cut them at
+                # an arbitrary character boundary (which previously removed the
+                # end of long Blender modelling briefs).
+                return content
             if not isinstance(payload, dict):
-                return clip_middle(content, limit)
+                return content
+
             essential: dict[str, Any] = {}
-            for key in ("owner_instruction", "owner_messages", "current_goal"):
+            has_authoritative_instruction = "owner_instruction" in payload
+            for key in ("owner_instruction", "current_goal"):
                 if key in payload:
-                    value = payload[key]
-                    if key == "owner_messages" and isinstance(value, list):
-                        essential[key] = value[-3:]
-                    else:
-                        essential[key] = value
+                    # These fields carry the actual requested outcome and must
+                    # survive provider handover/context recovery byte-for-byte.
+                    essential[key] = payload[key]
+            if not has_authoritative_instruction and "owner_messages" in payload:
+                value = payload["owner_messages"]
+                essential["owner_messages"] = value[-2:] if isinstance(value, list) else value
+
             context = payload.get("current_context")
             if isinstance(context, dict):
                 keep_context: dict[str, Any] = {}
-                # Do not carry stale unrelated recent_actions into a tiny local
-                # context: they can name paths from an older project and derail
-                # the current Blender task.
                 for key in (
                     "active_and_previous_goals", "preferred_blender_file",
-                    "previous_blender_inspection", "active_project_focus",
-                    "workspace",
+                    "previous_blender_inspection", "active_project_focus", "workspace",
                 ):
                     if key in context:
-                        keep_context[key] = context[key]
+                        value = context[key]
+                        rendered_value = json.dumps(value, ensure_ascii=False, default=str)
+                        keep_context[key] = (
+                            value if len(rendered_value) <= 1200
+                            else clip_middle(rendered_value, 1200)
+                        )
                 if keep_context:
                     essential["current_context"] = keep_context
+
             if not essential:
-                return clip_middle(content, limit)
-            rendered = json.dumps(essential, ensure_ascii=False, default=str)
-            while len(rendered) > limit:
-                # Shrink the longest leaf while keeping goal text.
-                candidates: list[tuple[int, str, str | None]] = []
-                for key, value in list(essential.items()):
-                    if isinstance(value, str):
-                        candidates.append((len(value), key, None))
-                    elif isinstance(value, dict):
-                        for subkey, subvalue in value.items():
-                            text = json.dumps(subvalue, ensure_ascii=False, default=str)
-                            candidates.append((len(text), key, subkey))
-                    elif isinstance(value, list):
-                        text = json.dumps(value, ensure_ascii=False, default=str)
-                        candidates.append((len(text), key, None))
-                if not candidates:
-                    break
-                _, key, subkey = max(candidates, key=lambda entry: entry[0])
-                if subkey is None:
-                    value = essential[key]
-                    if isinstance(value, list):
-                        essential[key] = value[-1:] if len(value) > 1 else []
-                    else:
-                        essential[key] = clip_middle(str(value), max(200, len(str(value)) // 2))
-                else:
-                    context_map = essential.get(key)
-                    if isinstance(context_map, dict) and subkey in context_map:
-                        original = json.dumps(context_map[subkey], ensure_ascii=False, default=str)
-                        context_map[subkey] = clip_middle(original, max(240, len(original) // 2))
-                new_rendered = json.dumps(essential, ensure_ascii=False, default=str)
-                if new_rendered == rendered:
-                    break
-                rendered = new_rendered
-            return rendered[:limit]
+                return content
+            # Deliberately do not slice this JSON string: the complete owner
+            # brief is more important than stale context metadata.
+            return json.dumps(essential, ensure_ascii=False, default=str)
 
         def trim_local_arguments(value: Any, limit: int = 700) -> Any:
             if isinstance(value, str):
@@ -437,9 +499,21 @@ class LocalFallbackMixin:
                 "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
             ) from error
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise RuntimeError(
-                "Local Ollama unavailable (" + type(error).__name__ + "): " + str(error)[:700]
-            ) from error
+            if isinstance(error, urllib.error.URLError) and self._is_connection_refused(error):
+                self._start_ollama_server(error)
+                try:
+                    with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
+                        result = json.loads(response.read().decode("utf-8", errors="replace"))
+                except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
+                    raise RuntimeError(
+                        "Ollama server started, but the model request still failed ("
+                        + type(retry_error).__name__ + "): " + str(retry_error)[:700]
+                    ) from retry_error
+            else:
+                raise RuntimeError(
+                    "Local Ollama unavailable (" + type(error).__name__ + "): "
+                    + str(error)[:700]
+                ) from error
         message = result.get("message") if isinstance(result, dict) else None
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
