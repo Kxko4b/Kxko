@@ -1,4 +1,4 @@
-import { isStrictlyFree, numericPrice } from "./pricing.ts";
+import { isAllowedAutomaticModel, isStrictlyFree, numericPrice } from "./pricing.ts";
 
 Deno.test("accepts a fully free model with all advertised dimensions at zero", () => {
   if (!isStrictlyFree({
@@ -83,5 +83,32 @@ Deno.test("research profile prefers reasoning while fast profile preserves throu
   }
   if (fast[0].id !== "fast-general/free") {
     throw new Error("Fast profile should preserve the catalogue throughput order.");
+  }
+});
+
+Deno.test("excludes DeepSeek and Anthropic from automatic model routes", () => {
+  for (const id of [
+    "deepseek/deepseek-r1:free",
+    "deepseek/deepseek-coder:free",
+    "anthropic/claude-3.7-sonnet",
+  ]) {
+    if (isAllowedAutomaticModel({ id })) {
+      throw new Error("Opted-out model family was allowed: " + id);
+    }
+  }
+  if (!isAllowedAutomaticModel({ id: "qwen/qwen3-coder:free" })) {
+    throw new Error("An allowed Qwen model was incorrectly excluded.");
+  }
+});
+
+Deno.test("Meta models are ranked after non-Meta models", () => {
+  const models = [
+    { id: "meta-llama/llama-3.3-70b-instruct:free" },
+    { id: "qwen/qwen3-coder:free" },
+    { id: "google/gemma-3-27b-it:free" },
+  ];
+  const ranked = rankModelsForProfile(models, "fast");
+  if (ranked[ranked.length - 1].id !== "meta-llama/llama-3.3-70b-instruct:free") {
+    throw new Error("Meta/Llama models must be last in the fast route.");
   }
 });
