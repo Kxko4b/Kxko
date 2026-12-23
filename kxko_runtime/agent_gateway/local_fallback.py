@@ -96,7 +96,7 @@ class LocalFallbackMixin:
             "open_application", "roblox_studio",
             "phone_reply", "phone_question", "phone_notification", "phone_thought",
             "browser_search", "browser_open",
-            "inspect_blender_file", "add_blender_objects_to_file",
+            "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
         }
@@ -370,6 +370,21 @@ class LocalFallbackMixin:
             if not changed:
                 break
         local_messages = self._ollama_compatible_messages(compacted_messages)
+        # Local compaction may trim the system prompt. Preserve the handover
+        # separately so the fallback model sees the actual latest work state.
+        note = getattr(self, "_handover_note", "")
+        if note:
+            local_messages.append({"role": "system", "content": note})
+        local_messages.append({
+            "role": "system",
+            "content": (
+                "Continue the whole owner task, not one tiny action at a time. "
+                "For Blender use blender_edit with a batch of validated operations "
+                "or create_blender_scene with custom mesh geometry when appropriate. "
+                "Only use known indices and respect dependencies. Include a brief "
+                "public progress update with what changed and the next action."
+            ),
+        })
         print(
             "KXKO LOCAL FALLBACK CONTEXT | messages=" + str(len(local_messages))
             + " | chars=" + str(sum(len(json.dumps(item, ensure_ascii=False, default=str)) for item in local_messages))
@@ -404,7 +419,7 @@ class LocalFallbackMixin:
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 8192,
-                "num_predict": 700,
+                "num_predict": 3000,
             },
         }
         request = urllib.request.Request(
