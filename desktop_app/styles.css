@@ -263,3 +263,14 @@
 .activity-detail-section{margin-top:10px}
 .activity-detail-section strong{display:block;color:#aaa;font-size:10px;margin-bottom:5px}
 .activity-detail-section pre{margin:0;padding:10px;border:1px solid #303030;border-radius:8px;background:#111;color:#c7c7c7;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto}
+
+/* Agent configuration editor */
+#config-fields { margin: 16px 0; }
+.config-group { border: 1px solid var(--border, #454545); border-radius: 10px; padding: 12px; margin: 10px 0; }
+.config-group summary { cursor: pointer; font-weight: 600; text-transform: capitalize; }
+.config-field { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; }
+.config-field span { overflow-wrap: anywhere; }
+.config-field input:not([type="checkbox"]), .config-field textarea { width: min(45%, 420px); }
+.config-field textarea { min-height: 48px; }
+#config-search { width: 100%; }
+.config-field[hidden], .config-group[hidden] { display: none !important; }
