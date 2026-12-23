@@ -71,7 +71,18 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             local_model
             or os.environ.get("KXKO_AGENT_LOCAL_MODEL", "qwen3:4b")
         ).strip()
-        self.local_timeout_seconds = None if local_timeout_seconds is None else max(10, int(local_timeout_seconds))
+        # Local inference must never wait indefinitely. The default allows
+        # slower CPU-only machines time to load and generate, while remaining
+        # bounded. Owners can tune it without editing code.
+        if local_timeout_seconds is None:
+            raw_local_timeout = os.environ.get(
+                "KXKO_LOCAL_OLLAMA_TIMEOUT_SECONDS", "300"
+            )
+            try:
+                local_timeout_seconds = int(raw_local_timeout)
+            except (TypeError, ValueError):
+                local_timeout_seconds = 300
+        self.local_timeout_seconds = max(10, min(1800, int(local_timeout_seconds)))
         self._assist_only = False
         self._fallback_turns = 0
         self._last_route = 'none'
