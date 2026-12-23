@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld("kxkoDesktop", Object.freeze({
   getAppInfo: () => ipcRenderer.invoke("kxko:app-info"),
   getAgentStatus: () => ipcRenderer.invoke("kxko:agent-status"),
   getAgentActivity: () => ipcRenderer.invoke("kxko:agent-activity"),
+  readConfiguration: () => ipcRenderer.invoke("kxko:configuration-read"),
+  saveConfiguration: (config) => ipcRenderer.invoke("kxko:configuration-save", config),
   getRuntime: () => ipcRenderer.invoke("kxko:runtime"),
   getIntegrations: () => ipcRenderer.invoke("kxko:integrations"),
   connectIntegration: (provider, token) => ipcRenderer.invoke("kxko:integration-connect", provider, token),
