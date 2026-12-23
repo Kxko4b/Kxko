@@ -505,8 +505,11 @@ function renderInlineProgress(){
   // Keep the work log between the user's prompt and Kxko's final response.
   // Only place the log before an answer when that answer follows the
   // current user's message. Older assistant messages must never capture it.
-  const finalAnswer=messageList.lastElementChild;
-  if(finalAnswer?.classList.contains("from-assistant"))messageList.insertBefore(block,finalAnswer);
+  // This is a chat message element, not the separate Activity workspace.
+  // Insert immediately after the most recent user message, before its reply.
+  const userMessages=messageList.querySelectorAll(".chat-message.from-user");
+  const currentUser=userMessages[userMessages.length-1];
+  if(currentUser) currentUser.insertAdjacentElement("afterend",block);
   else messageList.append(block);
   scrollChatToBottom();
 }
