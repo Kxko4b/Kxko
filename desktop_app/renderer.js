@@ -1074,7 +1074,90 @@ document.getElementById("settings-clear-browser-history").addEventListener("clic
   browserLastHistoryUrl="";
   setConnection("Browser history cleared","online");
 });
+// The editor operates on the agent's real configuration, not desktop preferences.
+let configurationDraft = null;
+const configFields = document.getElementById("config-fields");
+const configStatus = document.getElementById("config-status");
+const configSearch = document.getElementById("config-search");
+function filterConfiguration(){
+  const q = configSearch.value.trim().toLowerCase();
+  configFields.querySelectorAll(".config-field").forEach(row => {
+    row.hidden = !row.dataset.path.includes(q);
+  });
+  configFields.querySelectorAll(".config-group").forEach(group => {
+    group.hidden = !Array.from(group.querySelectorAll(".config-field")).some(row => !row.hidden);
+  });
+}
+function renderConfiguration(config){
+  configFields.replaceChildren();
+  function walk(obj, parent, prefix){
+    Object.entries(obj).forEach(([key,value]) => {
+      const full = [...prefix,key];
+      if(value && typeof value === "object" && !Array.isArray(value)){
+        const group = document.createElement("details");
+        group.className = "config-group"; group.open = true;
+        const title = document.createElement("summary");
+        title.textContent = key.replaceAll("_"," ");
+        group.append(title); parent.append(group); walk(value,group,full); return;
+      }
+      const row = document.createElement("label");
+      row.className = "config-field"; row.dataset.path = full.join(".").toLowerCase();
+      const name = document.createElement("span"); name.textContent = full.join(".");
+      let input;
+      if(typeof value === "boolean"){
+        input = document.createElement("input"); input.type = "checkbox"; input.checked = value;
+      } else if(Array.isArray(value) || value === null){
+        input = document.createElement("textarea"); input.value = JSON.stringify(value);
+        input.dataset.json = "true";
+      } else {
+        input = document.createElement("input");
+        input.type = typeof value === "number" ? "number" : "text";
+        if(input.type === "number") input.step = "any";
+        input.value = String(value);
+      }
+      input._configPath = full; input._configType = typeof value;
+      row.append(name,input); parent.append(row);
+    });
+  }
+  walk(config,configFields,[]); filterConfiguration();
+}
+async function loadConfiguration(){
+  configStatus.textContent = "Loading…";
+  const result = await window.kxkoDesktop.readConfiguration();
+  if(!result?.ok){configStatus.textContent = result?.error || "Could not load configuration."; return;}
+  configurationDraft = result.data.config;
+  renderConfiguration(configurationDraft);
+  configStatus.textContent = "Loaded from config.json. Save, then restart the agent to apply.";
+}
+configSearch.addEventListener("input",filterConfiguration);
+document.getElementById("config-reload").addEventListener("click",loadConfiguration);
+document.getElementById("config-save").addEventListener("click",async()=>{
+  if(!configurationDraft) return;
+  try {
+    const next = JSON.parse(JSON.stringify(configurationDraft));
+    for(const input of configFields.querySelectorAll("input,textarea")){
+      const path = input._configPath;
+      let obj = next;
+      for(const key of path.slice(0,-1)) obj = obj[key];
+      const key = path[path.length-1];
+      if(input.dataset.json){
+        const parsed = JSON.parse(input.value);
+        if(Array.isArray(obj[key]) && !Array.isArray(parsed)) throw Error(path.join(".") + " must be an array.");
+        obj[key] = parsed;
+      } else if(input.type === "checkbox") obj[key] = input.checked;
+      else if(input.type === "number"){
+        if(input.value === "" || !Number.isFinite(Number(input.value))) throw Error("Invalid number: " + path.join("."));
+        obj[key] = Number(input.value);
+      } else obj[key] = input.value;
+    }
+    const result = await window.kxkoDesktop.saveConfiguration(next);
+    if(!result?.ok){configStatus.textContent = result?.error || "Save failed."; return;}
+    configurationDraft = next;
+    configStatus.textContent = "Saved. Restart the Kxko agent to apply changes.";
+  } catch(error){configStatus.textContent = "Invalid configuration: " + error.message;}
+});
 document.querySelectorAll("[data-settings-tab]").forEach(button=>button.addEventListener("click",()=>{
+  if(button.dataset.settingsTab === "configuration" && !configurationDraft) loadConfiguration();
   document.querySelectorAll("[data-settings-tab]").forEach(item=>item.classList.toggle("active",item===button));
   document.querySelectorAll("[data-settings-section]").forEach(panel=>panel.hidden=panel.dataset.settingsSection!==button.dataset.settingsTab);
 }));
