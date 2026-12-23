@@ -43,6 +43,13 @@ _PAID_PROVIDERS = {
     "anthropic", "anthropic_fast", "anthropic_reasoning", "openai",
 }
 
+# Explicit owner opt-outs are absolute: no profile, paid toggle or custom
+# provider order may re-enable these model families.
+_DISABLED_PROVIDERS = {
+    "anthropic", "anthropic_fast", "anthropic_reasoning",
+    "deepseek", "deepseek_r1", "deepseek_reasoning",
+}
+
 
 def provider_order_for(
     *,
@@ -60,10 +67,14 @@ def provider_order_for(
     """
     local_decision = ["ollama_decision", "ollama"]
     local_engineering = ["ollama_coder"]
-    fast_hosted = ["anthropic_fast"] if has_anthropic_key and allow_paid else []
-    reasoning_hosted = ["anthropic_reasoning"] if has_anthropic_key and allow_paid else []
-    configured_order = list(configured_order)
-    complex_order = list(complex_order)
+    # Anthropic and DeepSeek are intentionally excluded regardless of API-key
+    # presence or the general paid-provider opt-in.
+    fast_hosted: list[str] = []
+    reasoning_hosted: list[str] = []
+    configured_order = [item for item in configured_order if item not in _DISABLED_PROVIDERS]
+    complex_order = [item for item in complex_order if item not in _DISABLED_PROVIDERS]
+    if configured_primary in _DISABLED_PROVIDERS:
+        configured_primary = ""
     if not allow_paid:
         configured_primary = "" if configured_primary in _PAID_PROVIDERS else configured_primary
         configured_order = [item for item in configured_order if item not in _PAID_PROVIDERS]
