@@ -512,11 +512,37 @@ class LocalFallbackMixin:
                     with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
                         result = json.loads(response.read().decode("utf-8", errors="replace"))
                 except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
+                    reason = getattr(retry_error, "reason", retry_error)
+                    timed_out = (
+                        isinstance(reason, TimeoutError)
+                        or "timed out" in str(reason).casefold()
+                        or "timeout" in str(reason).casefold()
+                    )
+                    if timed_out:
+                        raise RuntimeError(
+                            "Local Ollama inference exceeded its "
+                            + str(self.local_timeout_seconds)
+                            + "-second timeout after server recovery. Increase "
+                            "KXKO_LOCAL_OLLAMA_TIMEOUT_SECONDS if needed."
+                        ) from retry_error
                     raise RuntimeError(
                         "Ollama server started, but the model request still failed ("
                         + type(retry_error).__name__ + "): " + str(retry_error)[:700]
                     ) from retry_error
             else:
+                reason = getattr(error, "reason", error)
+                timed_out = (
+                    isinstance(reason, TimeoutError)
+                    or "timed out" in str(reason).casefold()
+                    or "timeout" in str(reason).casefold()
+                )
+                if timed_out:
+                    raise RuntimeError(
+                        "Local Ollama inference exceeded its "
+                        + str(self.local_timeout_seconds)
+                        + "-second timeout. Increase KXKO_LOCAL_OLLAMA_TIMEOUT_SECONDS "
+                        "if this CPU model needs longer, or reduce the local model/context."
+                    ) from error
                 raise RuntimeError(
                     "Local Ollama unavailable (" + type(error).__name__ + "): "
                     + str(error)[:700]
