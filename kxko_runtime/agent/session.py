@@ -255,6 +255,21 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
         ])
+        # Public work updates are short action summaries, not private reasoning.
+        if messages and messages[0].get("role") == "system":
+            messages[0] = {
+                **messages[0],
+                "content": str(messages[0].get("content") or "") + (
+                    "\n\nPUBLIC CHAT PROGRESS: When using tools, include a brief user-facing "
+                    "commentary sentence in your ordinary assistant content alongside the tool call. "
+                    "Describe the concrete action you are about to take and its purpose, e.g. "
+                    "'I’ll inspect the BR648 body dimensions before editing the mesh.' "
+                    "After results, briefly report meaningful findings and the next action. "
+                    "Do not include private reasoning, hidden analysis, secrets, or claims of "
+                    "success before verification. Continue the task using tools; give the final "
+                    "answer only when finished or genuinely blocked."
+                ),
+            }
         cycle_task_id = str(task_id or ("task-" + str(time.time_ns())))
         self._publish_progress("V2 agent task started", action="agent_task", outcome="started", task_id=cycle_task_id)
         self._cycle_workspace = CycleWorkspace(
