@@ -136,7 +136,7 @@ class LocalFallbackMixin:
                     + " but could not start its server: " + str(error)[:700]
                 ) from error
 
-        health_url = self.local_url + "/api/tags"
+        health_url = self.local_url.rstrip("/") + "/api/tags"
         deadline = time.monotonic() + 12.0
         last_error: BaseException = original_error
         while time.monotonic() < deadline:
