@@ -224,8 +224,26 @@ class AgentExecutionMixin:
             and self._successful_blender_mutation_count == 0
             and self._is_blender_observation_action(name, arguments)
         )
+        # Keep a Blender-only owner request in its requested application.
+        # Do not silently substitute Roblox scripts for Blender geometry.
+        blender_target_blocked = (
+            getattr(self, "_requires_blender_geometry", False)
+            and name in {"roblox_studio", "update_roblox_studio_plugin"}
+        )
         if preflight_error is not None:
             result = preflight_error
+        elif blender_target_blocked:
+            result = {
+                "success": False,
+                "status": "blocked",
+                "error_type": "wrong_application_for_task",
+                "error": (
+                    "The current owner task requests Blender modeling. Roblox Studio "
+                    "is not the requested target. Use the Blender tools to edit and "
+                    "save the model; if blocked, report the actual Blender error. "
+                    "Only switch applications if the owner explicitly requests it."
+                ),
+            }
         elif blender_observation_blocked:
             result = {
                 "success": False,
