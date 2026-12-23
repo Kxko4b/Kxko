@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from kxko_domains.context import (
@@ -31,7 +32,7 @@ class TaskInstructionPreservationTests(unittest.TestCase):
         goal = "Create a recognizable NS Vectron in Blender."
         stale_messages = [{
             "role": "user",
-            "content": __import__("json").dumps({
+            "content": json.dumps({
                 "owner_instruction": instruction[:1400],
                 "current_goal": goal,
             }),
