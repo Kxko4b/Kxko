@@ -138,7 +138,10 @@ def compact_gateway_user_context(user, task="complex_work"):
 
     blender_mode = bool(user.get("preferred_blender_file"))
     compact = {
-        "instruction": str(user.get("instruction", ""))[:1400],
+        # The instruction is the owner's actual task specification, not
+        # expendable context. Keep it intact; size reduction below removes
+        # secondary history and inspection metadata first.
+        "instruction": str(user.get("instruction", "")),
         "cycle_number": user.get("cycle_number"),
         "preferred_blender_file": str(user.get("preferred_blender_file", ""))[:500],
     }
@@ -363,7 +366,7 @@ def _v2_bounded_context(value, *, string_limit=2000, list_limit=8, depth=0):
 def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_text):
     """Create a compact, secret-redacted starting prompt for a long-running task."""
     base_context = dict(context or {})
-    base_context["instruction"] = str(task_instruction or "")[:4000]
+    base_context["instruction"] = str(task_instruction or "")
     compact = compact_gateway_user_context(base_context, task="complex_work")
 
     # The legacy compactor predates the native tool-use runtime. Preserve the
@@ -422,7 +425,7 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
         })
 
     payload = {
-        "owner_instruction": redact_sensitive(str(task_instruction or ""))[:4000],
+        "owner_instruction": redact_sensitive(str(task_instruction or "")),
         "owner_messages": owner_messages,
         "current_goal": redact_sensitive(str(goal_text or ""))[:2000],
         "current_context": _v2_redact_value(compact, max_string_chars=20000),
@@ -445,4 +448,4 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
         payload["current_context"].pop("previous_roblox_explorer", None)
         payload["current_context"].pop("previous_roblox_action", None)
 
-    return _v2_redact_value(payload, max_string_chars=20000)
+    return _v2_redact_value(payload, max_string_chars=40000)
