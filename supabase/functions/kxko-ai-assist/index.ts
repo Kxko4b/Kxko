@@ -399,12 +399,12 @@ async function modelsFor(
   if (provider === "sambanova") {
     // Free tier model allowlist; intersect with the account's live catalogue
     // so retired or unavailable model IDs are not sent.
+    // Keep DeepSeek out of Kxko's automatic routes. Prefer the non-Meta
+    // options first; Meta remains a last-resort compatibility fallback.
     const freeModels = [
-      "DeepSeek-V3.1",
-      "DeepSeek-V3.2",
-      "Meta-Llama-3.3-70B-Instruct",
       "gpt-oss-120b",
       "gemma-4-31B-it",
+      "Meta-Llama-3.3-70B-Instruct",
     ];
     try {
       const response = await fetch("https://api.sambanova.ai/v1/models", {
@@ -1080,11 +1080,12 @@ async function attemptGroqModelsInParallel(
       return { model, text: result.text, elapsed_ms: result.elapsed_ms };
     }
     console.log("[KXKO_AI] groq_model_failed", JSON.stringify(entry));
-    // A daily token cap can be model-specific. Try the next allowlisted
-    // Groq model for TPD failures, but stop on credential-wide auth or RPM errors.
+    // Token-per-day caps may be model-specific, so another allowlisted model
+    // can still work. Request-per-day, RPM, free-model and unknown 429s are
+    // treated as credential/provider-level limits: do not burn more calls on
+    // sibling models with the same exhausted credential.
     if ([401, 403].includes(result.status) ||
-        (result.status === 429 && quotaKind(result.detail ?? "") !== "token" &&
-          !isDailyQuotaError(result.detail ?? ""))) break;
+        (result.status === 429 && quotaKind(result.detail ?? "") !== "token")) break;
   }
   return null;
 }
@@ -1148,7 +1149,7 @@ async function attemptProviderModelsInParallel(
         }));
 
         if ([401, 403].includes(response.status) ||
-            (response.status === 429 && quotaKind(raw) !== "token" && !isDailyQuotaError(raw))) {
+            (response.status === 429 && quotaKind(raw) !== "token")) {
           console.log("[KXKO_AI] provider_skipped_after_quota_or_auth_failure", JSON.stringify({
             credential: credential.name, provider: credential.provider,
             model, status: response.status, daily_quota: isDailyQuotaError(raw),
