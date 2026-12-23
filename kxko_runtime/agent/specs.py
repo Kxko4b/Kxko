@@ -73,7 +73,7 @@ def tool_specs_from_action_fields(
                 properties[field] = {"type": "boolean"}
             elif field == "files":
                 properties[field] = {"type": "array", "items": {"type": "string"}}
-            elif field in {"objects", "tasks"}:
+            elif field in {"objects", "tasks", "operations"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
             elif field in {"scene", "action", "arguments"}:
                 properties[field] = {"type": "object"}
