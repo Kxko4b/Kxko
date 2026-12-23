@@ -440,6 +440,7 @@ async function attachImages() {
 function renderInlineProgress(){
   const old=messageList.querySelector(".inline-progress");
   if(!getChatSettings().showProgress){if(old)old.remove();return;}
+  const wasOpen=old?.querySelector("details")?.open ?? true;
   if(old) old.remove();
 
   const events=liveProgressEvents.filter(event=>["plan","step"].includes(event.kind));
@@ -462,7 +463,7 @@ function renderInlineProgress(){
   const block=make("section","inline-progress");
   const disclosure=document.createElement("details");
   disclosure.className="inline-progress-disclosure";
-  disclosure.open=true;
+  disclosure.open=wasOpen;
   const summary=document.createElement("summary");
   summary.className="inline-progress-summary";
   summary.append(make("span","progress-summary-count",summaryText),make("span","progress-summary-chevron","›"));
@@ -494,9 +495,10 @@ function renderInlineProgress(){
   block.append(disclosure);
 
   // Keep the work log between the user's prompt and Kxko's final response.
-  const assistantMessages=[...messageList.querySelectorAll(".chat-message.from-assistant")];
-  const finalAnswer=assistantMessages[assistantMessages.length-1];
-  if(finalAnswer)messageList.insertBefore(block,finalAnswer);
+  // Only place the log before an answer when that answer follows the
+  // current user's message. Older assistant messages must never capture it.
+  const finalAnswer=messageList.lastElementChild;
+  if(finalAnswer?.classList.contains("from-assistant"))messageList.insertBefore(block,finalAnswer);
   else messageList.append(block);
   scrollChatToBottom();
 }
@@ -608,7 +610,7 @@ function renderRuntime(result) {
   const events = result.events || [];
   liveProgressEvents = events.filter(item => ["step","plan"].includes(item.kind) &&
     (!requestStartedAt || !item.time || new Date(item.time).getTime() >= requestStartedAt - 3000)).slice(-80);
-  if (requestPending && activeConversationId && !busy && liveProgressEvents.length) renderInlineProgress();
+  if (requestPending && activeConversationId && !busy) renderInlineProgress();
   const model = runtime.model && runtime.provider
     ? runtime.provider + " / " + runtime.model
     : runtime.model || (result.configured_models?.local ? "Live model not reported · local fallback " + result.configured_models.local : "waiting for telemetry");
