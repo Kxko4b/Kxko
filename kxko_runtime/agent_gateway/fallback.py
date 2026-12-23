@@ -49,7 +49,7 @@ class FallbackMixin:
             "Use tool_calls for batches. Include at most 8 calls, each with an "
             "object-valued arguments field. Select only exact names in available_tools. "
             "Do not batch actions with dependencies or conflicting side effects.\n\n"
-            "WORK HANDOVER:\n" + getattr(self, "_handover_note", "") + "\n\n"
+            "WORK HANDOVER:\n" + getattr(self, "_handover_note", "")[:1800] + "\n\n"
             "INPUT JSON:\n" + context
         )
         payload = {"task": "agent_tool_decision", "prompt": prompt}
