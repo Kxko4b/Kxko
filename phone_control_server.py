@@ -227,6 +227,16 @@ class Handler(BaseHTTPRequestHandler):
                 kind = "image/svg+xml; charset=utf-8"
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
+        if path == "/api/chat/configuration":
+            if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            import ipaddress
+            if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                return self.reply(403, {"error": "Configuration is available on this PC only."})
+            try:
+                from kxko_core.settings import load_config as load_agent_config
+                return self.reply(200, {"config": load_agent_config(ROOT / "config.json")})
+            except (OSError, ValueError, TypeError) as error:
+                return self.reply(400, {"error": str(error)})
         if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications") or path.startswith("/api/chat/"):
             if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
             if path == "/api/chat/runtime":
@@ -345,6 +355,26 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
         request_path = urlparse(self.path).path
+        if request_path == "/api/chat/configuration":
+            import ipaddress
+            if not ipaddress.ip_address(self.client_address[0].split("%", 1)[0]).is_loopback:
+                return self.reply(403, {"error": "Configuration is available on this PC only."})
+            try:
+                from kxko_core.settings import load_config as load_agent_config
+                payload = self.read_body()
+                config = payload.get("config")
+                if not isinstance(config, dict): raise ValueError("Expected a configuration object.")
+                target = ROOT / "config.json"
+                temp = ROOT / (".config-" + uuid.uuid4().hex + ".tmp")
+                try:
+                    temp.write_text(json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+                    load_agent_config(temp)
+                    os.replace(temp, target)
+                finally:
+                    if temp.exists(): temp.unlink()
+                return self.reply(200, {"ok": True, "restart_required": True})
+            except (OSError, ValueError, TypeError) as error:
+                return self.reply(400, {"error": str(error)})
         if request_path == "/api/chat/browser/action":
             import ipaddress
             try:
