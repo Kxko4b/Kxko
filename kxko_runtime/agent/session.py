@@ -180,8 +180,8 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
     @staticmethod
     def _progress_tool_label(name: str) -> str:
         """Turn an internal tool identifier into a readable activity label."""
-        value = re.sub(r"[_\\-]+", " ", str(name or "tool")).strip()
-        value = re.sub(r"\\s+", " ", value)
+        value = re.sub(r"[_-]+", " ", str(name or "tool")).strip()
+        value = re.sub(r"\s+", " ", value)
         return value[:1].upper() + value[1:] if value else "Tool action"
 
     def run(
@@ -508,6 +508,17 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             )
             try:
                 calls = self._tool_calls(assistant)
+                # Surface only the assistant's public progress commentary, never
+                # provider reasoning fields or hidden reasoning tokens.
+                if calls and last_content.strip():
+                    try:
+                        if publish_runtime_event is not None:
+                            publish_runtime_event("plan", {
+                                "summary": last_content.strip()[:700],
+                                "task_id": cycle_task_id,
+                            })
+                    except Exception:
+                        pass
                 if finish_reason == "tool_calls" and not calls:
                     raise ValueError("The provider declared tool_calls but returned no native tool calls.")
                 if finish_reason == "function_call" and not calls:
