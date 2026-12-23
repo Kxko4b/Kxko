@@ -168,8 +168,13 @@ async function modelsFor(
           .filter((m: any) => !/embedding|whisper|tts|speech|audio|image|video|guard|deepseek|anthropic/i.test(m.id))
           .map((m: any) => m.id);
         if (free.length) {
-          console.log("[KXKO_AI] openrouter_free_models_discovered", JSON.stringify({ count: free.length }));
-          return [...new Set(free)];
+          const nonMeta = free.filter((id) => !/meta[-/]?llama|llama-3/i.test(id));
+          const meta = free.filter((id) => /meta[-/]?llama|llama-3/i.test(id));
+          const ordered = [...new Set([...nonMeta, ...meta])];
+          console.log("[KXKO_AI] openrouter_free_models_discovered", JSON.stringify({
+            count: ordered.length, meta_models_demoted: meta.length,
+          }));
+          return ordered;
         }
       }
     } catch (error) {
