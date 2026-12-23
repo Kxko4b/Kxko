@@ -1123,11 +1123,21 @@ function renderConfiguration(config){
 }
 async function loadConfiguration(){
   configStatus.textContent = "Loading…";
-  const result = await window.kxkoDesktop.readConfiguration();
-  if(!result?.ok){configStatus.textContent = result?.error || "Could not load configuration."; return;}
-  configurationDraft = result.data.config;
-  renderConfiguration(configurationDraft);
-  configStatus.textContent = "Loaded from config.json. Save, then restart the agent to apply.";
+  try {
+    const result = await window.kxkoDesktop.readConfiguration();
+    if(!result?.ok) throw Error(result?.error || "Could not load configuration.");
+    const config = result.data?.config;
+    if(!config || typeof config !== "object" || Array.isArray(config)) {
+      throw Error("The control server did not return configuration. Restart the Kxko phone control server from the updated repository.");
+    }
+    renderConfiguration(config);
+    configurationDraft = config;
+    configStatus.textContent = "Loaded from config.json. Save, then restart the agent to apply.";
+  } catch(error) {
+    configurationDraft = null;
+    configFields.replaceChildren();
+    configStatus.textContent = "Configuration load failed: " + (error.message || String(error));
+  }
 }
 configSearch.addEventListener("input",filterConfiguration);
 document.getElementById("config-reload").addEventListener("click",loadConfiguration);
