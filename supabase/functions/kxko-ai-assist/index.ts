@@ -165,7 +165,7 @@ async function modelsFor(
         const free: string[] = (data?.data ?? [])
           .filter((m: any) => typeof m?.id === "string")
           .filter((m: any) => Number(m?.pricing?.prompt ?? 1) === 0 && Number(m?.pricing?.completion ?? 1) === 0)
-          .filter((m: any) => !/embedding|whisper|tts|speech|audio|image|video|guard/i.test(m.id))
+          .filter((m: any) => !/embedding|whisper|tts|speech|audio|image|video|guard|deepseek|anthropic/i.test(m.id))
           .map((m: any) => m.id);
         if (free.length) {
           console.log("[KXKO_AI] openrouter_free_models_discovered", JSON.stringify({ count: free.length }));
@@ -175,7 +175,9 @@ async function modelsFor(
     } catch (error) {
       console.log("[KXKO_AI] openrouter_model_discovery_failed", safeDetail(error, credentialKey));
     }
-    return ["openrouter/free"];
+    // Do not fall back to the dynamic openrouter/free router when its
+    // catalogue cannot be checked: it could select an owner-disabled family.
+    return [];
   }
   let primary = setting(cfg.env, cfg.fallback);
 
@@ -1678,7 +1680,8 @@ Deno.serve(async (req) => {
         continue;
       }
     }
-    const models = await modelsFor(credential.provider, task, credential.key);
+    const models = (await modelsFor(credential.provider, task, credential.key))
+      .filter((model) => !/deepseek|anthropic/i.test(model));
     if (!models.length) {
       attempts.push({
         credential: credential.name,
