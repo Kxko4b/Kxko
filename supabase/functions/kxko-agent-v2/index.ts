@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { isStrictlyFree, rankModelsForProfile } from "./pricing.ts";
+import { isAllowedAutomaticModel, isStrictlyFree, rankModelsForProfile } from "./pricing.ts";
 
 const MAX_MESSAGES = 256;
 const MAX_TOOLS = 160;
@@ -82,7 +82,10 @@ async function resolveModels(
 ): Promise<string[]> {
   const configured = (Deno.env.get("KXKO_AGENT_MODEL") ?? "openrouter/free").trim();
   const selected = (requested || configured || "openrouter/free").trim();
-  const models = await freeToolModels(apiKey);
+  if (!isAllowedAutomaticModel({ id: selected })) {
+    throw new Error("This model family is disabled by the owner and cannot be selected automatically.");
+  }
+  const models = (await freeToolModels(apiKey)).filter(isAllowedAutomaticModel);
 
   if (selected === "openrouter/free") {
     const preferredId = (Deno.env.get("KXKO_AGENT_FREE_MODEL") ?? "").trim();
