@@ -150,15 +150,9 @@ def load_config(path):
 
     config = dict(DEFAULT_CONFIG)
     config.update(stored)
-    # Migrate the previous local default to the requested Nemotron model.
-    # Keep any other explicitly configured model unchanged.
-    if stored.get("model") in ("qwen2.5:3b", "deepseek-r1"):
-        config["model"] = "nemotron-3.5-bolt:e4b"
     config.setdefault("coding_model", "mimo-v2.6")
     # Use a small Ollama model fine-tuned specifically for decisions and action selection.
     config.setdefault("decision_model", "qwen3:1.7b")
-    if stored.get("decision_model") in ("openrouter/free", "autotrust-jev", "mesta/mantra:4b"):
-        config["decision_model"] = "qwen3:1.7b"
     for section, defaults in (
         ("execution_limits", DEFAULT_EXECUTION_LIMITS),
         ("memory", DEFAULT_MEMORY_SETTINGS),
@@ -280,8 +274,8 @@ def load_config(path):
     ):
         raise ValueError("temperature must be between 0 and 2.")
     max_tokens = config.get("max_tokens")
-    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 4096:
-        raise ValueError("max_tokens must be an integer between 1 and 4096.")
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 30000:
+        raise ValueError("max_tokens must be an integer between 1 and 30000.")
     interval = config.get("cycle_interval")
     if (
         isinstance(interval, bool)
