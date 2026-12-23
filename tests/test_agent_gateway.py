@@ -356,8 +356,29 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(len(sent["messages"][1]["tool_calls"]), 1)
         self.assertEqual(len([m for m in sent["messages"] if m.get("role") == "tool"]), 1)
         self.assertEqual(result["provider"], "ollama_local")
-        self.assertIsNone(send.call_args.kwargs.get("timeout"))
-        self.assertIsNone(client.local_timeout_seconds)
+        self.assertEqual(send.call_args.kwargs.get("timeout"), 300)
+        self.assertEqual(client.local_timeout_seconds, 300)
+
+    def test_local_ollama_timeout_is_configurable_and_bounded(self):
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"KXKO_LOCAL_OLLAMA_TIMEOUT_SECONDS": "420"}):
+            configured = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+            )
+        self.assertEqual(configured.local_timeout_seconds, 420)
+
+        too_large = SupabaseToolTransport(
+            url="https://gateway.invalid", agent_secret="secret",
+            local_timeout_seconds=9000,
+        )
+        too_small = SupabaseToolTransport(
+            url="https://gateway.invalid", agent_secret="secret",
+            local_timeout_seconds=1,
+        )
+        self.assertEqual(too_large.local_timeout_seconds, 1800)
+        self.assertEqual(too_small.local_timeout_seconds, 10)
 
     def test_multi_provider_fallback_returns_a_batch_of_registered_tool_calls(self):
         import io
