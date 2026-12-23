@@ -132,6 +132,7 @@ from kxko_domains.context import (
     _v2_find_approval_tool_reference,
     _v2_bounded_context,
     _v2_build_task_payload,
+    _v2_resume_needs_task_refresh,
 )
 
 from kxko_domains.workspace import (
@@ -9058,18 +9059,18 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     "message_id": str(row[0])[:100],
                     "conversation_id": str(row[1])[:100],
                     "type": str(row[2])[:40],
-                    "text": redact_sensitive(str(row[3]))[:3000],
+                    "text": redact_sensitive(str(row[3])),
                 }
                 for row in unseen_owner_rows
             ]
             if unseen_owner_rows:
                 update_payload["owner_instruction"] = redact_sensitive(
                     str(unseen_owner_rows[-1][3])
-                )[:4000]
+                )
             elif unseen_phone_entries:
                 update_payload["owner_instruction"] = redact_sensitive(
                     str(unseen_phone_entries[-1].get("text", ""))
-                )[:4000]
+                )
             update_context = update_payload.get("current_context")
             if isinstance(update_context, dict):
                 update_context["recent_phone_conversation"] = [
@@ -9088,6 +9089,21 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "KXKO V2: appended new owner instruction to resumed conversation",
                 "| owner_messages=" + str(len(unseen_owner_rows)),
                 "| phone_updates=" + str(len(unseen_phone_entries)),
+            )
+
+    if resume_messages:
+        current_task_payload = json.loads(task_text)
+        if _v2_resume_needs_task_refresh(resume_messages, current_task_payload):
+            # The original V2 task payload may have been clipped before this
+            # code was updated. Resume messages take precedence over task_text,
+            # so explicitly append the now-complete owner specification once.
+            resume_messages.append({
+                "role": "user",
+                "content": task_text,
+            })
+            print(
+                "KXKO V2: refreshed stale task checkpoint with the complete owner instruction",
+                "| instruction_chars=" + str(len(str(current_task_payload.get("owner_instruction", "")))),
             )
 
     pinned_model = saved_session.get("model") if isinstance(saved_session, dict) else None
