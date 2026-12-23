@@ -598,6 +598,8 @@ ipcMain.handle("kxko:media-action", async (_event, action) => {
 ipcMain.handle("kxko:amazon-music-action", async (_event, action) => {
   return controlRequest("/api/chat/integrations/amazon_music/action", "POST", {action});
 });
+ipcMain.handle("kxko:configuration-read", () => controlRequest("/api/chat/configuration"));
+ipcMain.handle("kxko:configuration-save", (_event, config) => controlRequest("/api/chat/configuration", "POST", {config}));
 ipcMain.handle("kxko:runtime", async () => {
   const result = await controlRequest("/api/chat/runtime");
   return result.ok ? { ok: true, ...result.data } : result;
