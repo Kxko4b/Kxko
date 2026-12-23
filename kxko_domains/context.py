@@ -363,6 +363,31 @@ def _v2_bounded_context(value, *, string_limit=2000, list_limit=8, depth=0):
     return str(value)[:300]
 
 
+def _v2_resume_needs_task_refresh(resume_messages, current_task_payload):
+    """Detect a stale saved transcript whose owner task brief was clipped or changed."""
+    if not isinstance(current_task_payload, dict):
+        return False
+    current_instruction = str(current_task_payload.get("owner_instruction", ""))
+    current_goal = str(current_task_payload.get("current_goal", ""))
+    latest_task_payload = None
+    for message in list(resume_messages or []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        try:
+            payload = json.loads(str(message.get("content") or ""))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and (
+            "owner_instruction" in payload or "current_goal" in payload
+        ):
+            latest_task_payload = payload
+    if latest_task_payload is None:
+        return True
+    return (
+        str(latest_task_payload.get("owner_instruction", "")) != current_instruction
+        or str(latest_task_payload.get("current_goal", "")) != current_goal
+    )
+
 def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_text):
     """Create a compact, secret-redacted starting prompt for a long-running task."""
     base_context = dict(context or {})
@@ -421,7 +446,7 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
             "message_id": str(row[0])[:100],
             "conversation_id": str(row[1])[:100],
             "type": str(row[2])[:40],
-            "text": redact_sensitive(str(row[3]))[:10000],
+            "text": redact_sensitive(str(row[3])),
         })
 
     payload = {
