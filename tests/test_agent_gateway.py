@@ -380,6 +380,29 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(too_large.local_timeout_seconds, 1800)
         self.assertEqual(too_small.local_timeout_seconds, 10)
 
+    def test_local_ollama_timeout_is_reported_as_a_timeout(self):
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid", agent_secret="secret",
+            local_timeout_seconds=45,
+        )
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=TimeoutError("timed out"),
+        ) as send:
+            with self.assertRaisesRegex(RuntimeError, "45-second timeout"):
+                client._local_ollama_decision(
+                    [{"role": "user", "content": "List the project files."}],
+                    [tool],
+                )
+        self.assertEqual(send.call_args.kwargs.get("timeout"), 45)
+
     def test_multi_provider_fallback_returns_a_batch_of_registered_tool_calls(self):
         import io
         import urllib.error
