@@ -419,7 +419,7 @@ class LocalFallbackMixin:
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 8192,
-                "num_predict": 3000,
+                "num_predict": 30000,
             },
         }
         request = urllib.request.Request(
