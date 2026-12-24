@@ -886,8 +886,9 @@ def recent_phone_conversation(conversation_id, limit=16):
     with database_connection() as con:
         desktop_rows = con.execute(
             "SELECT created_at, role, body FROM desktop_messages "
-            "WHERE conversation_id=? AND role='assistant' ORDER BY created_at DESC LIMIT ?",
-            (conversation_id, limit),
+            "WHERE conversation_id=? AND role IN ('user','assistant') "
+            "ORDER BY created_at DESC LIMIT ?",
+            (conversation_id, limit * 2),
         ).fetchall()
     for created_at, role, body in desktop_rows:
         transcript.append({
