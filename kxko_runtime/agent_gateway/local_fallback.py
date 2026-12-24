@@ -174,6 +174,51 @@ class LocalFallbackMixin:
             + str(last_error)[:700]
         ) from last_error
 
+    @staticmethod
+    def _read_ollama_stream(response) -> dict[str, Any]:
+        """Display the local Ollama thinking channel in the terminal as it arrives.
+
+        Only the final content and tool calls are returned to the agent; the
+        thinking channel is not added to task memory or sent to hosted APIs.
+        """
+        result: dict[str, Any] = {}
+        message: dict[str, Any] = {"role": "assistant", "content": ""}
+        thinking_started = False
+        print("KXKO LOCAL OLLAMA | streaming model response", flush=True)
+        try:
+            for raw_line in response:
+                if not raw_line.strip():
+                    continue
+                chunk = json.loads(raw_line.decode("utf-8", errors="replace"))
+                if not isinstance(chunk, dict):
+                    continue
+                if chunk.get("error"):
+                    raise RuntimeError("Local Ollama stream error: " + str(chunk["error"])[:1000])
+                part = chunk.get("message")
+                if isinstance(part, dict):
+                    thinking = part.get("thinking")
+                    if isinstance(thinking, str) and thinking:
+                        if not thinking_started:
+                            print("KXKO LOCAL THINKING | ", end="", flush=True)
+                            thinking_started = True
+                        print(thinking, end="", flush=True)
+                    content = part.get("content")
+                    if isinstance(content, str):
+                        message["content"] += content
+                    if isinstance(part.get("tool_calls"), list):
+                        message.setdefault("tool_calls", []).extend(part["tool_calls"])
+                    if isinstance(part.get("role"), str):
+                        message["role"] = part["role"]
+                for key in ("model", "done", "done_reason", "total_duration", "load_duration",
+                            "prompt_eval_count", "eval_count", "eval_duration"):
+                    if key in chunk:
+                        result[key] = chunk[key]
+        finally:
+            if thinking_started:
+                print("\nKXKO LOCAL THINKING | end", flush=True)
+        result["message"] = message
+        return result
+
     def _local_ollama_decision(
         self,
         messages: list[dict[str, Any]],
@@ -487,7 +532,7 @@ class LocalFallbackMixin:
             "model": self.local_model,
             "messages": local_messages,
             "tools": local_tools,
-            "stream": False,
+            "stream": True,
             "keep_alive": "2m",
             "think": True,
             "options": {
@@ -504,7 +549,7 @@ class LocalFallbackMixin:
         )
         try:
             with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
-                result = json.loads(response.read().decode("utf-8", errors="replace"))
+                result = self._read_ollama_stream(response)
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
             raise RuntimeError(
@@ -515,7 +560,7 @@ class LocalFallbackMixin:
                 self._start_ollama_server(error)
                 try:
                     with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
-                        result = json.loads(response.read().decode("utf-8", errors="replace"))
+                        result = self._read_ollama_stream(response)
                 except (urllib.error.URLError, TimeoutError, OSError) as retry_error:
                     reason = getattr(retry_error, "reason", retry_error)
                     timed_out = (
