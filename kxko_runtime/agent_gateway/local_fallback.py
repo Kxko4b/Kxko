@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import datetime
 import json
 import os
 from pathlib import Path
@@ -184,6 +185,35 @@ class LocalFallbackMixin:
         result: dict[str, Any] = {}
         message: dict[str, Any] = {"role": "assistant", "content": ""}
         thinking_started = False
+        thinking_buffer = ""
+        event_path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck" / "agent_runtime.jsonl"
+        event_id = str(uuid.uuid4())
+
+        def publish_thinking(force: bool = False) -> None:
+            nonlocal thinking_buffer
+            while thinking_buffer and (force or len(thinking_buffer) >= 180 or "\n" in thinking_buffer):
+                if "\n" in thinking_buffer:
+                    part, thinking_buffer = thinking_buffer.split("\n", 1)
+                else:
+                    part, thinking_buffer = thinking_buffer[:180], thinking_buffer[180:]
+                part = part.strip()
+                if not part:
+                    continue
+                event = {
+                    "id": event_id + "-" + str(time.time_ns()),
+                    "kind": "plan",
+                    "action": "local_thinking",
+                    "summary": part[:700],
+                    "time": datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                    "outcome": "started",
+                }
+                try:
+                    event_path.parent.mkdir(parents=True, exist_ok=True)
+                    with event_path.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+                except OSError as error:
+                    print("KXKO LOCAL THINKING UI EVENT FAILED:", str(error)[:250], flush=True)
+
         print("KXKO LOCAL OLLAMA | streaming model response", flush=True)
         try:
             for raw_line in response:
@@ -202,6 +232,8 @@ class LocalFallbackMixin:
                             print("KXKO LOCAL THINKING | ", end="", flush=True)
                             thinking_started = True
                         print(thinking, end="", flush=True)
+                        thinking_buffer += thinking
+                        publish_thinking()
                     content = part.get("content")
                     if isinstance(content, str):
                         message["content"] += content
@@ -215,6 +247,7 @@ class LocalFallbackMixin:
                         result[key] = chunk[key]
         finally:
             if thinking_started:
+                publish_thinking(force=True)
                 print("\nKXKO LOCAL THINKING | end", flush=True)
         result["message"] = message
         return result
