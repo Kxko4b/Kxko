@@ -489,7 +489,7 @@ class LocalFallbackMixin:
             "tools": local_tools,
             "stream": False,
             "keep_alive": "2m",
-            "think": False,
+            "think": True,
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 8192,
