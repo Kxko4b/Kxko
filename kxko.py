@@ -8902,7 +8902,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     )
     print(
         "KXKO V2 LOCAL FALLBACK | provider=ollama | model="
-        + local_fallback_model + " | think=false"
+        + local_fallback_model + " | think=true"
     )
 
     def budgeted_v2_transport(messages, tools, model=None):
