@@ -163,6 +163,21 @@ class OwnerStatusPrivacyTests(unittest.TestCase):
         self.assertIn("inspect the existing scene", reply)
         self.assertIn("different modelling action", reply)
 
+    def test_provider_billing_advice_in_model_final_is_replaced(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="OpenRouter says free-models-per-day. Add 10 credits to continue.",
+                status="paused",
+                reason="provider_unavailable",
+            ),
+            "the active task",
+        )
+        self.assertIn("AI service is unavailable", reply)
+        self.assertNotIn("OpenRouter", reply)
+        self.assertNotIn("credits", reply)
+
 
 if __name__ == "__main__":
     unittest.main()
