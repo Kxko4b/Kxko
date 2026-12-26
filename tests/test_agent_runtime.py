@@ -743,7 +743,11 @@ class ContinuousAgentTests(unittest.TestCase):
         # than pausing. The model then keeps reissuing the identical call, so
         # the duplicate-call guard stops the unproductive spin on the next turns.
         self.assertEqual(second_result.status, "paused")
-        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
+        # Repeated tool failures trigger recovery guidance, not an immediate
+        # task stop. The explicit max_turns emergency ceiling is what pauses
+        # this resumed session after its fourth model turn.
+        self.assertEqual(second_result.reason, "emergency_model_turn_limit")
+        self.assertEqual(second_result.turns, 4)
         self.assertEqual(second_result.tool_calls, 4)
         self.assertTrue(any(
             "REPEATED TOOL FAILURE GUARD" in str(message.get("content") or "")
