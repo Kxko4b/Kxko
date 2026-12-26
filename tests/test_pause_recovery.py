@@ -131,6 +131,31 @@ class CompletionStallTests(unittest.TestCase):
 
 
 
+class BlenderProjectSelectionTests(unittest.TestCase):
+    def test_selects_matching_siemens_vectron_scene_over_unrelated_scenes(self):
+        scenes = [
+            {"project_id": "scene_other", "name": "UgModelScene", "blend_file": "blender/other/scene.blend", "modified": 999},
+            {"project_id": "scene_ns", "name": "ns_vectron_locomotive", "blend_file": "blender/ns/scene.blend", "modified": 998},
+            {"project_id": "scene_siemens", "name": "Siemens_Vectron_NS", "blend_file": "blender/siemens/scene.blend", "modified": 100},
+        ]
+        selected = kxko.preferred_blender_project_for_goal(
+            "Model a Siemens Vectron electric locomotive in NS colours in Blender.",
+            discovered=scenes,
+        )
+        self.assertEqual(selected["project_id"], "scene_siemens")
+
+    def test_does_not_guess_when_existing_scenes_are_ambiguous(self):
+        scenes = [
+            {"project_id": "scene_a", "name": "Vectron_NS", "blend_file": "a.blend", "modified": 100},
+            {"project_id": "scene_b", "name": "NS_Vectron", "blend_file": "b.blend", "modified": 200},
+        ]
+        selected = kxko.preferred_blender_project_for_goal(
+            "Model a Vectron locomotive in NS colours in Blender.",
+            discovered=scenes,
+        )
+        self.assertIsNone(selected)
+
+
 class OwnerStatusPrivacyTests(unittest.TestCase):
     def test_provider_failure_status_never_exposes_vendor_or_billing_details(self):
         from types import SimpleNamespace
