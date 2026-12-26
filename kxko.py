@@ -1392,8 +1392,8 @@ def activate_live_owner_task_replacement(messages):
     return True
 
 
-def should_consolidate_website_projects(owner_task_messages, goals):
-    """Allow V2 housekeeping unless an explicit Roblox task owns the work scope."""
+def should_consolidate_website_projects(owner_task_messages, goals, projects=None):
+    """Run background V2 housekeeping only when no owner task or unfinished project owns focus."""
     active_roblox_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
@@ -1410,7 +1410,19 @@ def should_consolidate_website_projects(owner_task_messages, goals):
         and owner_message_requires_action(owner_task_messages)
         and ("roblox" in incoming_owner_text or "rail builder" in incoming_owner_text)
     )
-    return not (active_roblox_goal or incoming_roblox_task)
+    unfinished_active_project = any(
+        isinstance(project, dict)
+        and str(project.get("status") or "").casefold() == "active"
+        and any(
+            isinstance(task, dict)
+            and str(task.get("status") or "").casefold() not in {"completed", "cancelled", "merged"}
+            for task in (project.get("tasks") or [])
+        )
+        for project in (projects or [])
+    )
+    return not (
+        active_roblox_goal or incoming_roblox_task or unfinished_active_project
+    )
 
 
 def answer_owner_messages(messages):
@@ -9739,14 +9751,18 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
+    projects_before_consolidation = get_projects()
     # Read-only workspace context is available for any owner task. Background
-    # housekeeping yields to all active owner goals, not to one hardcoded domain.
+    # housekeeping yields to active owner work and to projects with unfinished
+    # tasks, so an autonomous exploration pass cannot steal an existing project.
     files = execute_action({"type": "list_files"}, budget=budget)
 
-    if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
+    if should_consolidate_website_projects(
+        owner_task_messages, goals_before_consolidation, projects_before_consolidation
+    ):
         consolidate_website_projects()
     else:
-        print("BACKGROUND HOUSEKEEPING SKIPPED: an owner task has priority.")
+        print("BACKGROUND HOUSEKEEPING SKIPPED: an owner task or unfinished project has priority.")
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but cannot override a newer
     # owner message by silently resurrecting an old project-specific goal.
@@ -9755,7 +9771,7 @@ def autonomous_cycle(run_deadline=None):
         goal for goal in get_goals()
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
     ]
-    all_projects = link_existing_blender_projects(get_projects(), WORKSPACE)
+    all_projects = link_existing_blender_projects(projects_before_consolidation, WORKSPACE)
     projects = [
         project for project in all_projects
         if isinstance(project, dict) and project.get("status") == "active"
