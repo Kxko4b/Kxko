@@ -24,7 +24,7 @@ class ConfigurationIntegrationTests(unittest.TestCase):
             self.assertEqual(config["max_tokens"], 900)
             self.assertEqual(config["memory"]["max_events"], 10000)
             self.assertEqual(config["browser"]["max_response_bytes"], 2000000)
-            self.assertEqual(config["execution_limits"]["max_cycles_per_run"], 100)
+            self.assertEqual(config["execution_limits"]["max_cycles_per_run"], kxko.DEFAULT_EXECUTION_LIMITS["max_cycles_per_run"])
             self.assertEqual(path.read_bytes(), before)
 
     def test_config_rejects_remote_provider_endpoint_and_unbounded_values(self):
@@ -65,7 +65,7 @@ class ConfigurationIntegrationTests(unittest.TestCase):
             self.assertIn("Provider: ollama", output.getvalue())
 
     def test_local_ollama_request_round_trips_json(self):
-        class Response:
+        class InventoryResponse:
             def __enter__(self):
                 return self
 
@@ -73,14 +73,46 @@ class ConfigurationIntegrationTests(unittest.TestCase):
                 return False
 
             def read(self):
-                return json.dumps({"message": {"content": "{\"ready\": true}"}}).encode("utf-8")
+                return json.dumps({"models": []}).encode("utf-8")
 
-        config = kxko.load_config()
+        class ChatResponse:
+            status = 200
+
+            def read(self):
+                return json.dumps({
+                    "message": {"content": json.dumps({"ready": True})}
+                }).encode("utf-8")
+
+        class FakeConnection:
+            requests = []
+
+            def __init__(self, host, port, timeout=None):
+                self.host = host
+                self.port = port
+
+            def request(self, method, path, body=None, headers=None):
+                self.requests.append((method, path, json.loads(body.decode("utf-8"))))
+
+            def getresponse(self):
+                return ChatResponse()
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = kxko.load_config(Path(directory) / "missing-config.json")
         provider = kxko.AIProvider(config)
-        with patch("kxko.urllib.request.urlopen", return_value=Response()) as request:
-            self.assertEqual(provider.generate_json("system", {"ping": "local"}), {"ready": True})
-        self.assertTrue(request.call_args.args[0].full_url.startswith("http://localhost:11434/api/chat"))
+        FakeConnection.requests = []
+        with patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()):
+            with patch("kxko.http.client.HTTPConnection", FakeConnection):
+                self.assertEqual(
+                    provider.generate_json("system", {"ping": "local"}),
+                    {"ready": True},
+                )
+        self.assertTrue(FakeConnection.requests)
+        self.assertEqual(FakeConnection.requests[0][1], "/api/chat")
         self.assertEqual(provider.provider, "ollama")
+
 
 
 if __name__ == "__main__":

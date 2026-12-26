@@ -19,6 +19,71 @@ from ..work_budget import WorkBudget
 from .types import ToolSpec
 
 
+def _blender_vector_schema():
+    return {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+
+
+def _blender_object_schema():
+    """Expose the actual Blender object contract to small local tool-call models."""
+    vector = _blender_vector_schema()
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "type": {"type": "string", "enum": [
+                "cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus",
+                "plane", "mesh", "curve", "text",
+            ]},
+            "location": vector, "rotation": vector, "dimensions": vector,
+            "color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 4},
+            "metallic": {"type": "number"}, "roughness": {"type": "number"},
+            "smooth": {"type": "boolean"}, "bevel": {"type": "number"},
+            "bevel_segments": {"type": "integer"}, "subdivision": {"type": "integer"},
+            "parent": {"type": "string"}, "collection": {"type": "string"},
+            "vertices": {"type": "array", "items": vector},
+            "faces": {"type": "array", "items": {
+                "type": "array", "items": {"type": "integer"}, "minItems": 3,
+            }},
+            "points": {"type": "array", "items": vector},
+            "curve_type": {"type": "string", "enum": ["POLY", "BEZIER"]},
+            "bevel_depth": {"type": "number"}, "bevel_resolution": {"type": "integer"},
+            "curve_resolution": {"type": "integer"}, "cyclic": {"type": "boolean"},
+            "text_body": {"type": "string"}, "extrude": {"type": "number"},
+            "text_bevel_depth": {"type": "number"},
+            "align_x": {"type": "string"}, "align_y": {"type": "string"},
+        },
+        "required": ["name", "type"],
+        "additionalProperties": False,
+    }
+
+
+def _blender_scene_schema():
+    vector = _blender_vector_schema()
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "objects": {"type": "array", "items": _blender_object_schema(), "minItems": 1},
+            "camera": {"type": "object", "properties": {
+                "location": vector, "rotation": vector, "lens": {"type": "number"},
+            }, "additionalProperties": False},
+            "lights": {"type": "array", "items": {"type": "object", "properties": {
+                "type": {"type": "string", "enum": ["POINT", "AREA", "SUN", "SPOT"]},
+                "location": vector, "energy": {"type": "number"},
+                "color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 4},
+                "size": {"type": "number"},
+            }, "additionalProperties": False}},
+            "world_color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 4},
+            "render": {"type": "object", "properties": {
+                "resolution_x": {"type": "integer"}, "resolution_y": {"type": "integer"},
+                "samples": {"type": "integer"},
+            }, "additionalProperties": False},
+        },
+        "required": ["name", "objects"],
+        "additionalProperties": False,
+    }
+
+
 def tool_specs_from_action_fields(
     action_fields: Mapping[str, Iterable[str]],
     *,
@@ -73,6 +138,10 @@ def tool_specs_from_action_fields(
                 properties[field] = {"type": "boolean"}
             elif field == "files":
                 properties[field] = {"type": "array", "items": {"type": "string"}}
+            elif name in {"add_blender_objects", "add_blender_objects_to_file"} and field == "objects":
+                properties[field] = {"type": "array", "items": _blender_object_schema(), "minItems": 1}
+            elif name == "create_blender_scene" and field == "scene":
+                properties[field] = _blender_scene_schema()
             elif field in {"objects", "tasks", "operations"}:
                 properties[field] = {"type": "array", "items": {"type": "object"}}
             elif field in {"scene", "action", "arguments"}:
@@ -161,6 +230,26 @@ class ActionToolAdapter:
         if not isinstance(arguments, dict):
             return {"success": False, "error": "Tool arguments must be an object."}
         action = {"type": name, **arguments}
+        # Recover a common small-model wrapper mistake without dropping geometry:
+        # create_blender_scene requires {"scene": {...}}, while some local models
+        # put the scene's objects directly at the top level.
+        if (
+            name == "create_blender_scene"
+            and "scene" not in action
+            and isinstance(action.get("objects"), list)
+            and set(action).issubset({
+                "type", "objects", "name", "camera", "lights", "world_color", "render"
+            })
+        ):
+            action["scene"] = {
+                "name": action.pop("name", "Kxko Blender Scene"),
+                "objects": action.pop("objects"),
+                **{
+                    key: action.pop(key)
+                    for key in ("camera", "lights", "world_color", "render")
+                    if key in action
+                },
+            }
         if name == "roblox_studio":
             operation = action.get("operation")
             if operation == "execute":

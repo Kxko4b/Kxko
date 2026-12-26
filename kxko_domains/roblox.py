@@ -769,13 +769,15 @@ def roblox_plugin_repair_requested(messages, goals=None):
     return (
         ("roblox" in scope_text or "rail builder" in message_text)
         and any(marker in scope_text for marker in (
-            "rail builder", "localscript.rbxmx", "raw.githubusercontent.com",
+            "rail builder", "plugin repair", "plugin maintenance",
+            "localscript.rbxmx", "raw.githubusercontent.com",
             "10366079803", "duplicate toolbar", "duplicate button",
             "toolbar button", "cannot create more than one button",
         ))
         and any(marker in scope_text for marker in (
             "localscript.rbxmx", "raw.githubusercontent.com", "10366079803",
-            "duplicate", "toolbar", "rail builder",
+            "duplicate", "toolbar", "rail builder", "plugin repair",
+            "plugin maintenance",
         ))
     )
 

@@ -20,10 +20,13 @@ class RouterTests(unittest.TestCase):
         self.assertNotIn('anthropic_reasoning', order)
         self.assertNotIn('nvidia_escalation', order)
 
-    def test_owner_decisions_can_opt_into_paid_hosted_reasoner(self):
+    def test_owner_decisions_never_opt_into_disabled_anthropic_reasoner(self):
         profile = route_profile_for('owner', {'message': 'please continue'}, ('goal', 'summary', 'action'))
         order = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=['openrouter_assist', 'ollama'], has_anthropic_key=True, allow_paid=True)
-        self.assertEqual(order[0], 'anthropic_fast')
+        self.assertEqual(order[0], 'openrouter_assist')
+        self.assertNotIn('anthropic', order)
+        self.assertNotIn('anthropic_fast', order)
+        self.assertNotIn('anthropic_reasoning', order)
         self.assertNotIn('nvidia_escalation', order)
 
     def test_engineering_uses_coding_specialist_after_hosted(self):
@@ -34,7 +37,10 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(reasoning[0], 'openrouter_assist')
         self.assertNotIn('anthropic_reasoning', reasoning)
         paid_reasoning = provider_order_for(profile=profile, configured_primary='ollama', configured_order=['ollama'], complex_order=[], has_anthropic_key=True, allow_paid=True)
-        self.assertEqual(paid_reasoning[0], 'anthropic_reasoning')
+        self.assertEqual(paid_reasoning[0], 'openrouter_assist')
+        self.assertNotIn('anthropic', paid_reasoning)
+        self.assertNotIn('anthropic_fast', paid_reasoning)
+        self.assertNotIn('anthropic_reasoning', paid_reasoning)
         self.assertEqual(order[:2], ['openrouter_assist', 'ollama_coder'])
 
     def test_fast_tasks_use_local_decision_before_gateway_without_haiku_key(self):

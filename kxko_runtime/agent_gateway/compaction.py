@@ -409,7 +409,9 @@ class CompactionMixin:
                     position if position < drop_position else position - 1
                     for position in essential_positions if position != drop_position
                 }
-            kept = SupabaseToolTransport._ollama_compatible_messages(kept)
+            # This payload is a JSON transcript, not a native Ollama request.
+            # Keep tool results and their evidence; the Ollama adapter can
+            # discard unmatched tool messages when native protocol is required.
         if len(render()) > max_chars:
             for index, item in enumerate(kept):
                 content = item.get("content")
@@ -449,10 +451,75 @@ class CompactionMixin:
                     kept[index] = {**item, "content": truncate(content, limit)}
                     if len(render()) <= max_chars:
                         break
-        if len(render()) > 18_000:
-            raise RuntimeError(
-                "Multi-provider fallback context is too large even after compacting tool schemas and history."
-            )
+        if len(render()) > max_chars:
+            # Tool-call arguments and provider metadata can be much larger than
+            # message content (e.g. Blender mesh operations). The decision
+            # gateway receives a JSON transcript, not a native tool protocol:
+            # summarize those envelopes rather than sending them verbatim.
+            compacted = []
+            for item in kept:
+                role = str(item.get("role") or "unknown")
+                content = item.get("content")
+                if not isinstance(content, str):
+                    content = json.dumps(content, ensure_ascii=False, default=str) if content else ""
+                calls = item.get("tool_calls")
+                if isinstance(calls, list) and calls:
+                    summaries = []
+                    for call in calls[:8]:
+                        if not isinstance(call, dict):
+                            continue
+                        fn = call.get("function") or {}
+                        if isinstance(fn, dict):
+                            summaries.append({
+                                "name": str(fn.get("name") or "")[:100],
+                                "arguments": truncate(str(fn.get("arguments") or ""), 700),
+                            })
+                    content += "\\nPrevious tool calls: " + json.dumps(summaries, ensure_ascii=False)
+                limit = 2600 if role == "user" else (1600 if role == "system" else 1100)
+                compacted.append({"role": role, "content": truncate(content, limit)})
+            kept = compacted
+            # The catalogue must retain exact names so returned calls can be
+            # validated against the original tools. Preserve required keys.
+            compact_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool["function"]["name"],
+                        "parameters": {
+                            "type": "object",
+                            "required": tool["function"]["parameters"].get("required", []),
+                        },
+                    },
+                }
+                for tool in compact_tools
+            ]
+        if len(render()) > max_chars:
+            # Keep the latest owner request and recent results; old context is
+            # less useful than a valid request reaching the hosted provider.
+            while len(render()) > max_chars and len(kept) > 2:
+                removable = next((i for i, item in enumerate(kept[:-1])
+                                  if item.get("role") not in {"user"}), None)
+                if removable is None:
+                    removable = 0
+                kept.pop(removable)
+        if len(render()) > max_chars:
+            reason_text = reason_text[:200]
+            for item in kept:
+                content = item.get("content")
+                if isinstance(content, str):
+                    item["content"] = truncate(content, 500)
+        if len(render()) > max_chars:
+            # Extremely large tool catalogues: prioritize Blender and owner
+            # communication, but never invent tool names or bypass validation.
+            compact_tools.sort(key=lambda tool: (
+                not ("blender" in tool["function"]["name"].lower()
+                     or tool["function"]["name"] == "phone_reply"),
+                tool["function"]["name"],
+            ))
+            while len(render()) > max_chars and compact_tools:
+                compact_tools.pop()
+        if len(render()) > max_chars:
+            raise RuntimeError("Fallback context exceeds budget even without tools.")
         return render()
 
     @staticmethod

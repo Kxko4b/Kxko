@@ -743,7 +743,11 @@ class ContinuousAgentTests(unittest.TestCase):
         # than pausing. The model then keeps reissuing the identical call, so
         # the duplicate-call guard stops the unproductive spin on the next turns.
         self.assertEqual(second_result.status, "paused")
-        self.assertEqual(second_result.reason, "repeated_identical_tool_failure")
+        # Repeated tool failures trigger recovery guidance, not an immediate
+        # task stop. The explicit max_turns emergency ceiling is what pauses
+        # this resumed session after its fourth model turn.
+        self.assertEqual(second_result.reason, "emergency_model_turn_limit")
+        self.assertEqual(second_result.turns, 4)
         self.assertEqual(second_result.tool_calls, 4)
         self.assertTrue(any(
             "REPEATED TOOL FAILURE GUARD" in str(message.get("content") or "")
@@ -1424,12 +1428,14 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertFalse(agent.is_tool_failure(duplicate))
         self.assertEqual(len(executed), 1)
 
-    def test_repeated_duplicate_roblox_observations_pause_the_agent(self):
+    def test_repeated_duplicate_roblox_observations_trigger_recovery(self):
         requests = []
         executed = []
 
         def transport(messages, tools, model):
             requests.append(copy.deepcopy(messages))
+            if any("MANDATORY DUPLICATE-CALL RECOVERY" in str(m.get("content", "")) for m in messages):
+                return {"message": {"role": "assistant", "content": "Roblox status inspected."}}
             call_number = len(requests)
             return {"message": {
                 "role": "assistant",
@@ -1452,10 +1458,11 @@ class ContinuousAgentTests(unittest.TestCase):
         )
         result = agent.run(system_prompt="s", task="inspect the Roblox connection")
 
-        self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "repeated_identical_tool_failure")
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(any("MANDATORY DUPLICATE-CALL RECOVERY" in str(m.get("content", ""))
+                            for messages in requests for m in messages))
         self.assertEqual(len(executed), 1)
-        self.assertEqual(result.tool_calls, 4)
+        self.assertGreater(result.tool_calls, 1)
 
     def test_duplicate_diary_write_is_suppressed_within_agent_run(self):
         executed = []

@@ -27,6 +27,16 @@ from .memory import AgentMemoryMixin
 from .execution import AgentExecutionMixin
 
 
+_TOOL_UNAVAILABLE_CLAIM = re.compile(
+    r"(?:tools?|functions?|toolset|integrations?).{0,100}"
+    r"(?:not available|unavailable|missing|not compatible|not registered|do not support)"
+    r"|(?:not available|unavailable|missing|not compatible|not registered)"
+    r".{0,100}(?:tools?|functions?|toolset|integrations?)"
+    r"|can't proceed.{0,100}(?:tools?|functions?|toolset|integrations?)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixin):
     """Run one task as one model conversation with as many tool turns as needed.
 
@@ -255,6 +265,19 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
         ])
+        # Recovery nudges live in the durable transcript. Restore their count
+        # across process/session restarts so a stalled Blender task does not
+        # append the same two instructions on every scheduler dispatch.
+        if self._requires_blender_geometry:
+            self._concrete_progress_nudges = min(
+                2,
+                sum(
+                    1 for message in messages
+                    if isinstance(message, Mapping)
+                    and message.get("role") == "system"
+                    and "The owner requested Blender modeling, but no successful Blender geometry" in str(message.get("content") or "")
+                ),
+            )
         # Public work updates are short action summaries, not private reasoning.
         if messages and messages[0].get("role") == "system":
             messages[0] = {
@@ -317,6 +340,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             raise ValueError("An agent session needs an initial conversation.")
         turns = max(0, int(resume_turns))
         tool_calls_total = max(0, int(resume_tool_calls))
+        tool_availability_corrections = 0
         self._restore_scenery_batch_state(messages)
         self._failure_counts = {
             str(signature): max(0, int(count))
@@ -381,11 +405,24 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                 # this exact conversation alive, checkpoint new messages, and
                 # re-sample resources between short waits. Other resource
                 # denials remain ordinary pause conditions.
+                # A critical-resource wait must be bounded. Keep polling the
+                # owner and allow a short recovery window, but never leave a
+                # persistent task spinning forever when memory cannot recover.
+                resource_wait_checks = 0
                 while (
                     isinstance(resource_state, Mapping)
                     and resource_state.get("allow_work") is False
                     and resource_state.get("wait_for_recovery") is True
                 ):
+                    resource_wait_checks += 1
+                    if resource_wait_checks >= 3:
+                        resource_state = dict(resource_state)
+                        resource_state["wait_for_recovery"] = False
+                        resource_state["reason"] = (
+                            str(resource_state.get("reason") or "critical resource pressure")
+                            + "; recovery was not observed after 3 consecutive samples"
+                        )
+                        break
                     messages = self._inject_live_owner_messages(
                         task_id=task_id, messages=messages, model=model,
                         turns=turns, tool_calls=tool_calls_total,
@@ -518,15 +555,17 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         model = returned_model or model
                     except Exception as retry_error:
                         diagnostic = str(retry_error)[:2200]
-                        print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
-                        reason = "model_transport_failed_after_nvidia_escalation: " + diagnostic
+                        if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                            print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                        reason = "model_transport_failed_after_nvidia_escalation"
                         self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                          tool_calls=tool_calls_total, status="paused", reason=reason)
                         return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 else:
                     diagnostic = str(error)[:2200]
-                    print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
-                    reason = "model_transport_failed: " + diagnostic
+                    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                        print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                    reason = "model_transport_failed"
                     self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                      tool_calls=tool_calls_total, status="paused", reason=reason)
                     return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
@@ -623,6 +662,61 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         messages, reason
                     )
                 continue
+
+            # Small local models sometimes hallucinate that a required tool is
+            # missing even though it is present in the native tool schema. Do not
+            # pass that false claim to the owner as a final answer.
+            if not calls and _TOOL_UNAVAILABLE_CLAIM.search(last_content):
+                owner_text = "\n".join(
+                    str(message.get("content") or "")
+                    for message in messages
+                    if message.get("role") == "user"
+                ).casefold()
+                blender_tools = sorted(
+                    name for name in self.tool_specs
+                    if name in {
+                        "create_blender_scene", "add_blender_objects",
+                        "inspect_blender_file", "add_blender_objects_to_file",
+                        "blender_edit", "list_blender_projects",
+                    }
+                )
+                if "blender" in owner_text and blender_tools:
+                    messages.append(assistant)
+                    tool_availability_corrections += 1
+                    if tool_availability_corrections > 2:
+                        reason = "repeated_false_tool_unavailable_claim"
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="paused", reason=reason,
+                        )
+                        return AgentResult(
+                            "paused", last_content, model, turns,
+                            tool_calls_total, messages, reason,
+                        )
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "TOOL AVAILABILITY CORRECTION: this session's native tool registry "
+                            "contains these callable Blender tools: "
+                            + ", ".join(blender_tools)
+                            + ". They are available now. list_custom_tools is only for "
+                            "self-authored tools and is not the native tool inventory. "
+                            "Your previous statement that the tools are missing or incompatible "
+                            "was unsupported. Do not ask the owner to register tools. Use the "
+                            "exact schema: create_blender_scene requires "
+                            "{scene:{name,objects:[...]}}; put mesh vertices/faces inside an "
+                            "object with type='mesh'. For an existing file, use "
+                            "inspect_blender_file then blender_edit on that same file. "
+                            "Make a real tool call now, or report a concrete error returned "
+                            "by a tool that you actually called."
+                        ),
+                    })
+                    self._checkpoint(
+                        task_id=task_id, messages=messages, model=model, turns=turns,
+                        tool_calls=tool_calls_total, status="active",
+                        reason="correcting_false_tool_unavailable_claim",
+                    )
+                    continue
 
             messages.append(assistant)
 

@@ -69,7 +69,11 @@ class PhoneControlServerTests(unittest.TestCase):
             status = {"agent": "running", "mode": "full", "last_action": "manager started", "updated_at": "2026-12-09T18:00:00+01:00"}
             self.assertTrue(journal.observe(status))
             self.assertFalse(journal.observe(status))
-            self.assertEqual(journal.recent(), [])
+            # The journal's tool feed is a separate persistent file. Isolate
+            # it so activity from a previous local test run cannot contaminate
+            # this status-timeline-only assertion.
+            with patch.object(server, "TOOL_ACTIVITY_FILE", Path(directory) / "no-tool-events.jsonl"):
+                self.assertEqual(journal.recent(), [])
             self.assertTrue(status_path.exists())
 
     def test_activity_journal_returns_only_tool_events_and_excludes_phone_replies(self):

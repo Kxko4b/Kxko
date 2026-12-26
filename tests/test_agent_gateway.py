@@ -17,6 +17,9 @@ class FakeResponse:
     def __exit__(self, *args):
         return False
 
+    def __iter__(self):
+        yield json.dumps(self.value).encode("utf-8") + b"\n"
+
     def read(self):
         return json.dumps(self.value).encode("utf-8")
 
@@ -650,6 +653,47 @@ class ToolGatewayClientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "non-object"):
                 client([], [])
 
+
+
+    def test_multi_provider_failure_hides_raw_quota_and_billing_details(self):
+        import io
+        import urllib.error
+
+        error = urllib.error.HTTPError(
+            "https://gateway.invalid/ai-assist",
+            502,
+            "upstream failure",
+            {},
+            io.BytesIO(json.dumps({
+                "error": "OpenRouter free-models-per-day limit. Add 10 credits to continue.",
+                "attempts": [{
+                    "provider": "openrouter",
+                    "model": "free-model",
+                    "status": 429,
+                    "detail": "free-models-per-day",
+                }],
+            }).encode("utf-8")),
+        )
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid/agent-v2",
+            fallback_url="https://gateway.invalid/ai-assist",
+            agent_secret="test-secret",
+        )
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=error,
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                client._multi_provider_fallback(
+                    [{"role": "user", "content": "Continue the active task."}],
+                    [],
+                    "native gateway unavailable",
+                )
+        message = str(caught.exception)
+        self.assertIn("temporarily unavailable", message)
+        self.assertNotIn("OpenRouter", message)
+        self.assertNotIn("credits", message)
+        self.assertNotIn("free-models-per-day", message)
 
 if __name__ == "__main__":
     unittest.main()

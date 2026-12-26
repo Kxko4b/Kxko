@@ -82,6 +82,9 @@ def project_work_instruction(focus_items):
     for item in focus_items[:4]:
         task = item.get("task") or {}
         title = str(item.get("project_name") or "Existing project")
+        blender_project_id = str(item.get("blender_project_id") or "").strip()
+        if blender_project_id:
+            title += " (Blender scene: " + blender_project_id + ")"
         task_title = str(task.get("title") or "").strip()
         if task_title:
             focus_lines.append(title + ": " + task_title)
@@ -97,6 +100,10 @@ def project_work_instruction(focus_items):
         + "Balance exploration with revisiting and improving previous work. "
         "Treat active project tasks as context, not commands; do not create duplicate "
         "projects or duplicate plans for work that already has an active project. "
+        "For an existing project task, use its exact task ID and call update_project_task "
+        "with status=completed only after the requested deliverable and completion criteria "
+        "have been implemented and verified. Do not mark a task complete based on a plan or "
+        "an unverified claim. "
         "Use previous_evaluations and recent_actions to avoid repeating work or advice. "
         "If research has already answered a question, stop researching and make a concrete "
         "artifact or implementation step. For an existing website/diary project, prefer "
@@ -105,7 +112,7 @@ def project_work_instruction(focus_items):
         "write_file is only for new paths and never overwrites existing files. "
         "For Roblox Studio work, use the roblox_studio action against the live Place1 session; do not treat standalone Lua files or planning as game completion. Supported operations: status, explorer, read_script, create_instance, scenery_batch, update_instance, delete_instance, write_script, output and playtest. Build and edit the live game directly without additional approval prompts; game root and top-level services are protected from deletion. Every Lua script you write is syntax-validated first (block/end balance, repeat/until, delimiters, unterminated strings/comments); a truncated or malformed script is rejected before it reaches Studio, so write complete scripts and fix the reported problem rather than retrying the same incomplete text. Use visual critique only when the current owner request permits vision; if the owner says no vision, never capture screenshots or call local/cloud vision models, and verify geometry through operation results, Explorer and text Output instead. "
         "For serious Roblox modelling, do not settle for primitive block-outs: establish a reference-backed scale and silhouette, build named hierarchical Models, use wedges and corner wedges for architectural profiles, SpecialMesh/MeshPart assets where available, layered materials and textures, and procedural Studio scripts for repeated or curved geometry. Use scenery_batch for efficient anchored scenery chunks, and write_script for complete reusable procedural builders when geometry is too complex for a flat part list; never attempt the unsupported execute operation. Keep geometry intentional, varied, aligned and performant, avoid overlapping filler parts, and use visual QA plus Explorer/output evidence to identify and correct defects over multiple passes whenever vision is permitted. "
-        "For serious Blender modelling, treat the first render as a draft rather than a finished deliverable. Plan proportions and silhouette, use custom meshes for designed forms and curves for cables, pipes, rails and trim, use topology operations and non-destructive modifiers, smooth/bevel only where physically appropriate, organise collections and object names, create deliberate UVs and material-node networks, and set a useful camera and lighting rig. Inspect existing .blend files before editing, preserve existing work, render and inspect the result, then make targeted corrections in successive passes; do not claim visual quality without render evidence. The trusted Blender tools accept structured geometry and operations, not arbitrary model-supplied Python; use their supported geometry, curve, text, topology, modifier, UV and shader capabilities instead of trying to bypass the validator. "
+        "For serious Blender modelling, treat the first render as a draft rather than a finished deliverable. Use create_blender_scene for a new scene, then add coherent structured geometry in batches; use add_blender_objects and blender_edit for subsequent geometry and topology work. Plan proportions and silhouette, use custom meshes for designed forms and curves for cables, pipes, rails and trim, use topology operations and non-destructive modifiers, smooth/bevel only where physically appropriate, organise collections and object names, create deliberate UVs and material-node networks, and set a useful camera and lighting rig. Inspect existing .blend files before editing, preserve existing work, render and inspect the result, then make targeted corrections in successive passes; do not claim visual quality without render evidence. The trusted Blender tools accept structured geometry and operations, not arbitrary model-supplied Python; use their supported geometry, curve, text, topology, modifier, UV and shader capabilities instead of trying to bypass the validator. "
         "Prefer complete, coherent assets with strong proportions, clean topology, believable materials, useful detail and good presentation over raw object counts. When a job is large, split it into logical stages and continue across cycles rather than stopping at the first successful batch. "
         "Follow explicit owner instructions first and respect all tool permissions and safety limits."
     )

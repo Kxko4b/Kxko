@@ -130,5 +130,140 @@ class CompletionStallTests(unittest.TestCase):
         ))
 
 
+
+class BlenderNoProgressResumeTests(unittest.TestCase):
+    def test_blender_no_progress_nudges_are_not_repeated_after_resume(self):
+        nudge = (
+            "The owner requested Blender modeling, but no successful Blender geometry "
+            "write is recorded. Do not claim completion or repeat inspection."
+        )
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "Model a Siemens Vectron locomotive in Blender."},
+            {"role": "system", "content": nudge},
+            {"role": "system", "content": nudge},
+        ]
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "I could not edit the scene."}},
+            tools=[],
+            execute_tool=lambda *args: {"success": True},
+            max_turns=5,
+        )
+        result = agent.run(
+            system_prompt="system prompt",
+            task="Model a Siemens Vectron locomotive in Blender.",
+            task_id="test-blender-resume",
+            resume_messages=messages,
+        )
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "blender_geometry_not_changed")
+        restored_nudges = [
+            message for message in result.messages
+            if message.get("role") == "system"
+            and nudge in str(message.get("content") or "")
+        ]
+        self.assertEqual(len(restored_nudges), 2)
+
+
+class BlenderToolPinningTests(unittest.TestCase):
+    def test_blender_edit_paths_are_pinned_to_selected_owner_scene(self):
+        context = {
+            "preferred_blender_file": "blender/scene_siemens/scene.blend",
+            "preferred_blender_project_id": "scene_siemens",
+        }
+        args = kxko.pin_blender_tool_arguments(
+            "blender_edit",
+            {"path": "blender/other/scene.blend", "operations": [{"op": "move_object"}]},
+            context,
+        )
+        self.assertEqual(args["path"], context["preferred_blender_file"])
+        self.assertEqual(args["operations"], [{"op": "move_object"}])
+
+    def test_incremental_blender_project_id_is_pinned(self):
+        context = {
+            "preferred_blender_file": "blender/scene_siemens/scene.blend",
+            "preferred_blender_project_id": "scene_siemens",
+        }
+        args = kxko.pin_blender_tool_arguments(
+            "add_blender_objects",
+            {"project_id": "scene_unrelated", "objects": []},
+            context,
+        )
+        self.assertEqual(args["project_id"], "scene_siemens")
+
+
+class BlenderProjectSelectionTests(unittest.TestCase):
+    def test_selects_matching_siemens_vectron_scene_over_unrelated_scenes(self):
+        scenes = [
+            {"project_id": "scene_other", "name": "UgModelScene", "blend_file": "blender/other/scene.blend", "modified": 999},
+            {"project_id": "scene_ns", "name": "ns_vectron_locomotive", "blend_file": "blender/ns/scene.blend", "modified": 998},
+            {"project_id": "scene_siemens", "name": "Siemens_Vectron_NS", "blend_file": "blender/siemens/scene.blend", "modified": 100},
+        ]
+        selected = kxko.preferred_blender_project_for_goal(
+            "Model a Siemens Vectron electric locomotive in NS colours in Blender.",
+            discovered=scenes,
+        )
+        self.assertEqual(selected["project_id"], "scene_siemens")
+
+    def test_does_not_guess_when_existing_scenes_are_ambiguous(self):
+        scenes = [
+            {"project_id": "scene_a", "name": "Vectron_NS", "blend_file": "a.blend", "modified": 100},
+            {"project_id": "scene_b", "name": "NS_Vectron", "blend_file": "b.blend", "modified": 200},
+        ]
+        selected = kxko.preferred_blender_project_for_goal(
+            "Model a Vectron locomotive in NS colours in Blender.",
+            discovered=scenes,
+        )
+        self.assertIsNone(selected)
+
+
+class OwnerStatusPrivacyTests(unittest.TestCase):
+    def test_provider_failure_status_never_exposes_vendor_or_billing_details(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="",
+                status="paused",
+                reason="HTTP 502 OpenRouter free-models-per-day. Add 10 credits to continue.",
+            ),
+            "the active Vectron modelling task",
+        )
+        self.assertIn("AI service is unavailable", reply)
+        self.assertIn("checkpoint", reply)
+        self.assertNotIn("OpenRouter", reply)
+        self.assertNotIn("credits", reply)
+        self.assertNotIn("HTTP 502", reply)
+
+    def test_blender_no_change_status_gives_a_useful_next_step(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="",
+                status="paused",
+                reason="blender_geometry_not_changed",
+            ),
+            "the Vectron modelling task",
+        )
+        self.assertIn("inspect the existing scene", reply)
+        self.assertIn("different modelling action", reply)
+
+    def test_provider_billing_advice_in_model_final_is_replaced(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="OpenRouter says free-models-per-day. Add 10 credits to continue.",
+                status="paused",
+                reason="provider_unavailable",
+            ),
+            "the active task",
+        )
+        self.assertIn("AI service is unavailable", reply)
+        self.assertNotIn("OpenRouter", reply)
+        self.assertNotIn("credits", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

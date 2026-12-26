@@ -32,7 +32,12 @@ class FallbackMixin:
             "claiming completion. Include a short public handover field describing "
             "what was done, what remains, and the next action. "
             "The primary native-tool "
-            "gateway is temporarily unavailable. Plan the most useful batch of "
+            "gateway is temporarily unavailable. This is internal routing context only. "
+            "Never mention providers, model names, gateway failures, HTTP status codes, "
+            "rate limits, quota identifiers, billing, credits, or payment instructions to "
+            "the owner. Never suggest purchasing credits or changing account billing. "
+            "If no provider can produce a decision, return a brief neutral availability "
+            "message while preserving the active task and checkpoint. Plan the most useful batch of "
             "independent next actions from the registered tool catalogue. Return "
             "up to 8 tool calls in one response when they are safe and independent; "
             "combine related reads, inspections, and edits where possible to save "
@@ -69,24 +74,23 @@ class FallbackMixin:
                 status = getattr(response, "status", 200)
         except urllib.error.HTTPError as error:
             raw = error.read().decode("utf-8", errors="replace")
+            error.close()
             try:
                 error_payload = json.loads(raw)
                 detail = error_payload.get("error") or error_payload.get("message") or raw[:3000]
                 attempts = error_payload.get("attempts")
             except ValueError:
                 detail, attempts = raw[:3000], None
-            suffix = ""
-            if isinstance(attempts, list):
-                summary = [
-                    f"{item.get('provider', '?')}/{item.get('model', '?')} "
-                    f"HTTP {item.get('status', '?')}: {str(item.get('detail') or '')[:180]}"
-                    for item in attempts[:12] if isinstance(item, dict)
-                ]
-                if summary:
-                    suffix = " | attempts: " + "; ".join(summary)
+            # Keep raw provider details in opt-in developer diagnostics only.
+            # They are not useful owner-facing content and may contain billing
+            # suggestions from an upstream provider.
+            if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                print(
+                    "KXKO PROVIDER FALLBACK ERROR | HTTP=" + str(error.code)
+                    + " | " + str(detail)[:1200]
+                )
             raise RuntimeError(
-                "Kxko multi-provider fallback HTTP " + str(error.code)
-                + ": " + str(detail)[:2200] + suffix
+                "AI providers are temporarily unavailable. The active task and checkpoint are preserved."
             ) from error
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise RuntimeError(
@@ -174,22 +178,23 @@ class FallbackMixin:
                 "Multi-provider decision kind must be 'tool_calls', 'tool_call' or 'final'."
             )
 
-        print(
-            "KXKO MULTI-PROVIDER FALLBACK:",
-            "provider=" + provider,
-            "| model=" + selected_model,
-            "| decision=" + kind,
-        )
-        if isinstance(attempts, list):
-            for attempt in attempts[:12]:
-                if isinstance(attempt, dict):
-                    print(
-                        "KXKO PROVIDER ATTEMPT |",
-                        str(attempt.get("provider", "unknown")),
-                        "| model=" + str(attempt.get("model", "unknown")),
-                        "| HTTP=" + str(attempt.get("status", "unknown")),
-                        "| time=" + str(attempt.get("elapsed_ms", 0)) + "ms",
-                    )
+        if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+            print(
+                "KXKO MULTI-PROVIDER FALLBACK:",
+                "provider=" + provider,
+                "| model=" + selected_model,
+                "| decision=" + kind,
+            )
+            if isinstance(attempts, list):
+                for attempt in attempts[:12]:
+                    if isinstance(attempt, dict):
+                        print(
+                            "KXKO PROVIDER ATTEMPT |",
+                            str(attempt.get("provider", "unknown")),
+                            "| model=" + str(attempt.get("model", "unknown")),
+                            "| HTTP=" + str(attempt.get("status", "unknown")),
+                            "| time=" + str(attempt.get("elapsed_ms", 0)) + "ms",
+                        )
         return {
             "message": message,
             "model": selected_model,

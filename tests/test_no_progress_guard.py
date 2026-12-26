@@ -135,12 +135,15 @@ class NoProgressGuardTests(unittest.TestCase):
         self.assertEqual(third["error_type"], "repeated_tool_call_no_progress")
         self.assertEqual(len(executed), 2)
 
-    def test_repeated_successful_calls_pause_the_agent(self):
+    def test_repeated_successful_calls_trigger_recovery(self):
         requests = []
         executed = []
 
         def transport(messages, tools, model):
             requests.append(copy.deepcopy(messages))
+            if any("MANDATORY DUPLICATE-CALL RECOVERY" in str(m.get("content", ""))
+                   for m in messages) or len(requests) >= 10:
+                return {"message": {"role": "assistant", "content": "Finished."}}
             return {"message": {"role": "assistant", "tool_calls": [{
                 "id": "read-" + str(len(requests)),
                 "function": {
@@ -156,10 +159,13 @@ class NoProgressGuardTests(unittest.TestCase):
         )
         result = agent.run(system_prompt="s", task="read the same file")
 
-        self.assertEqual(result.status, "paused")
-        self.assertEqual(result.reason, "repeated_identical_tool_failure")
-        self.assertEqual(result.tool_calls, 4)
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(any(
+            "MANDATORY DUPLICATE-CALL RECOVERY" in str(m.get("content", ""))
+            for request in requests for m in request
+        ))
         self.assertEqual(len(executed), 2)
+        self.assertLess(len(requests), 10)
 
     def test_successful_mutation_resets_read_only_history(self):
         executed = []

@@ -355,11 +355,12 @@ class AgentExecutionMixin:
         self._record_task_memory(name, arguments, operation, result, failed or control_flow_blocked)
         if failed and not control_flow_blocked:
             signature_arguments = call["arguments"]
-            if (
+            unsupported_execute_attempt = (
                 call["name"] == "roblox_studio"
                 and isinstance(signature_arguments, Mapping)
                 and signature_arguments.get("operation") == "execute"
-            ):
+            )
+            if unsupported_execute_attempt:
                 # Treat all arbitrary-code execution attempts as the same
                 # unsupported operation, even when the model changes the code.
                 signature_arguments = {"operation": "execute"}
@@ -374,7 +375,7 @@ class AgentExecutionMixin:
             )
             # Same tool + same error with only the arguments changing.
             family = (
-                None if signature == "read_only_no_progress_loop"
+                None if signature == "read_only_no_progress_loop" or unsupported_execute_attempt
                 else self._error_family_signature(call["name"], call["arguments"], result)
             )
             family_count = 0

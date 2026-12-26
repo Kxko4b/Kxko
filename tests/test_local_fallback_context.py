@@ -1,10 +1,10 @@
+import io
 import json
 import unittest
 from unittest.mock import patch
 
 from kxko_runtime.agent_gateway import SupabaseToolTransport
 
-from tests.test_agent_gateway import FakeResponse
 
 
 class LocalFallbackContextTests(unittest.TestCase):
@@ -100,7 +100,7 @@ class LocalFallbackContextTests(unittest.TestCase):
         response = {"model": "qwen3:1.7b", "message": {"role": "assistant", "content": "{}"}}
         with patch(
             "kxko_runtime.agent_gateway.urllib.request.urlopen",
-            return_value=FakeResponse(response),
+            return_value=io.BytesIO((json.dumps(response) + "\n").encode("utf-8")),
         ) as send:
             result = self._client()._local_ollama_decision(messages, tools)
 

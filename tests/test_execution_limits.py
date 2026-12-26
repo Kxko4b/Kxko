@@ -272,6 +272,7 @@ class FailureHandlingTests(unittest.TestCase):
             with patch.object(kxko, "WORKSPACE", workspace), \
                  patch.object(kxko, "DB", db_path), \
                  patch.object(kxko, "CONFIG", config), \
+                 patch.object(kxko, "continuous_agent_enabled", return_value=False), \
                  patch.object(kxko, "AI") as ai, \
                  patch.object(kxko, "execute_action", side_effect=track_execute), \
                  contextlib.redirect_stdout(io.StringIO()):
@@ -434,6 +435,7 @@ class FailureHandlingTests(unittest.TestCase):
             with patch.object(kxko, "WORKSPACE", workspace), \
                  patch.object(kxko, "DB", root / "memory.db"), \
                  patch.object(kxko, "CONFIG", config), \
+                 patch.object(kxko, "continuous_agent_enabled", return_value=False), \
                  patch.object(kxko, "AI") as ai, \
                  patch.object(kxko, "execute_action", side_effect=track_execute), \
                  contextlib.redirect_stdout(io.StringIO()):
