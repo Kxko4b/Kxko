@@ -131,6 +131,40 @@ class CompletionStallTests(unittest.TestCase):
 
 
 
+class BlenderNoProgressResumeTests(unittest.TestCase):
+    def test_blender_no_progress_nudges_are_not_repeated_after_resume(self):
+        nudge = (
+            "The owner requested Blender modeling, but no successful Blender geometry "
+            "write is recorded. Do not claim completion or repeat inspection."
+        )
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "Model a Siemens Vectron locomotive in Blender."},
+            {"role": "system", "content": nudge},
+            {"role": "system", "content": nudge},
+        ]
+        agent = ContinuousToolAgent(
+            transport=lambda *args: {"message": {"role": "assistant", "content": "I could not edit the scene."}},
+            tools=[],
+            execute_tool=lambda *args: {"success": True},
+            max_turns=5,
+        )
+        result = agent.run(
+            system_prompt="system prompt",
+            task="Model a Siemens Vectron locomotive in Blender.",
+            task_id="test-blender-resume",
+            resume_messages=messages,
+        )
+        self.assertEqual(result.status, "paused")
+        self.assertEqual(result.reason, "blender_geometry_not_changed")
+        restored_nudges = [
+            message for message in result.messages
+            if message.get("role") == "system"
+            and nudge in str(message.get("content") or "")
+        ]
+        self.assertEqual(len(restored_nudges), 2)
+
+
 class BlenderToolPinningTests(unittest.TestCase):
     def test_blender_edit_paths_are_pinned_to_selected_owner_scene(self):
         context = {
