@@ -172,10 +172,12 @@ class UsefulnessFixesTests(unittest.TestCase):
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
         FakeConnection.requests = []
-        with patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()), \\
-             patch("kxko.http.client.HTTPConnection", FakeConnection), \\
-             patch.object(kxko, "remember"), \\
-             contextlib.redirect_stdout(io.StringIO()):
+        with (
+            patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()),
+            patch("kxko.http.client.HTTPConnection", FakeConnection),
+            patch.object(kxko, "remember"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             with self.assertRaises(ValueError):
                 provider.generate_json(
                     "sys",
