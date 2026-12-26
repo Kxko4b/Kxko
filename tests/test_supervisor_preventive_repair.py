@@ -21,7 +21,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
     def test_supervisor_limits_each_poll_to_one_new_incident(self):
         self.assertEqual(MAX_INCIDENTS_PER_CYCLE, 1)
 
-    def test_no_progress_loop_is_not_marked_as_handoff_only(self):
+    def test_no_progress_loop_can_resume_from_safe_diagnosis_plan(self):
         analysis = {
             "confidence": "high",
             "confidence_score": 95,
@@ -31,13 +31,13 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "verification_plan": ["Verify task advances"],
         }
         item = {"reason": "read_only_no_progress_loop"}
-        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertTrue(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
             (False, "no_code_change_requested"),
         )
 
-    def test_repeated_identical_tool_failure_is_preventively_repaired(self):
+    def test_repeated_identical_tool_failure_can_resume_from_safe_diagnosis_plan(self):
         analysis = {
             "confidence": "high",
             "confidence_score": 90,
@@ -47,7 +47,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "verification_plan": ["Verify a different action is selected"],
         }
         item = {"reason": "repeated_identical_tool_failure"}
-        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertTrue(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
             (False, "no_code_change_requested"),

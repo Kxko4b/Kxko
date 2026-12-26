@@ -366,14 +366,31 @@ def current_time_context():
 
 @contextmanager
 def database_connection():
-    """Open one SQLite connection with transaction handling and guaranteed close."""
+    """Open a ready-to-use SQLite connection, lazily migrating older databases."""
     with _core_storage.connection(DB) as con:
+        # Desktop, phone and runtime entry points can be invoked before the
+        # command-line startup path. Ensure the shared schema at the boundary
+        # so those callers never operate against a half-created database.
+        required_tables = {
+            "events", "goals", "projects", "persistent_owner_tasks",
+            "agent_state", "phone_outbox", "phone_inbox",
+            "desktop_conversations", "desktop_messages",
+        }
+        existing_tables = {
+            row[0] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        version = int(con.execute("PRAGMA user_version").fetchone()[0])
+        if version < 3 or not required_tables.issubset(existing_tables):
+            _core_storage.bootstrap_database(con, timestamp=now, prune=_prune_events)
         yield con
 
 
 def database():
-    with database_connection() as con:
-        _core_storage.bootstrap_database(con, timestamp=now, prune=_prune_events)
+    # Keep an explicit startup hook for callers that want to force a migration.
+    with database_connection():
+        pass
 
 
 IDENTITY_MEMORY_CATEGORIES = {"identity", "identity_memory"}
@@ -956,6 +973,7 @@ ANSWER_SYSTEM = (
     'Interpret dates and times using current_time in the owner computer local timezone. '
     'Write a natural, complete answer in the language of the latest owner message. Avoid unnecessary brevity: answer all parts of the question, use readable structure for multi-part answers, and include examples when requested or genuinely helpful. '
     'Treat desktop_request_settings as request metadata only; never mistake that header for the owner\'s question or task. The exact owner text is in owner_message. Use attachment paths from the metadata only when an image is actually attached. '
+    'For a local workspace website preview, use preview_website to start the provided static server and then browser_open the exact returned loopback URL on 127.0.0.1. Never guess or reconstruct its port. '
     'Return JSON with goal (short text), summary (short text) and phone_reply (the complete user-facing answer).'
 )
 
@@ -1102,6 +1120,18 @@ def owner_instruction_is_continuation(message):
     ))
 
 
+def _pause_other_active_runtime_tasks(current_task_id):
+    """Pause stale runtime checkpoints when the owner replaces the active task."""
+    journal = TaskJournal(DB)
+    changed = 0
+    for task in journal.active(limit=100):
+        if not task or str(task.get("task_id")) == str(current_task_id):
+            continue
+        journal.set_status(task["task_id"], "paused", "owner_task_replaced")
+        changed += 1
+    return changed
+
+
 def activate_replacement_owner_task(messages):
     """Persist a new owner-defined task without imposing a product-specific project."""
     if not messages or not owner_message_requires_action(messages):
@@ -1227,6 +1257,9 @@ def activate_replacement_owner_task(messages):
             (state_key, timestamp),
         )
 
+    # Runtime checkpoints are separate from legacy goals/projects. Pause
+    # those too, so a resumed stale session cannot continue beside the new task.
+    _pause_other_active_runtime_tasks("")
     print(
         "OWNER TASK ACTIVATED:",
         "previous active work paused; latest owner message persisted as the active goal.",
@@ -1239,6 +1272,16 @@ def owner_message_requires_action(messages):
         return False
     body = split_desktop_request_body(messages[-1][3])[0].strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
+    # Short plugin-status reports are actionable even without an imperative.
+    if rail_builder_plugin_visibility_issue(messages):
+        return True
+    # Keep ordinary comprehension questions in the conversational handler.
+    if re.match(
+        r"^(?:do|did|are|were|have|has|is|was)\s+you\s+"
+        r"(?:understand|know|remember|mean|think|agree|see)\b",
+        body,
+    ):
+        return False
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
         return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
@@ -1349,18 +1392,37 @@ def activate_live_owner_task_replacement(messages):
     return True
 
 
-def should_consolidate_website_projects(owner_task_messages, goals):
-    """Run background website housekeeping only when no owner task is active."""
-    active_goal = any(
+def should_consolidate_website_projects(owner_task_messages, goals, projects=None):
+    """Run background V2 housekeeping only when no owner task or unfinished project owns focus."""
+    active_roblox_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
         and str(goal[2]).casefold() == "active"
+        and "roblox" in str(goal[1] or "").casefold()
         for goal in (goals or [])
     )
-    incoming_owner_task = bool(
-        owner_task_messages and owner_message_requires_action(owner_task_messages)
+    incoming_owner_text = " ".join(
+        str(row[3]) for row in (owner_task_messages or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ).casefold()
+    incoming_roblox_task = bool(
+        owner_task_messages
+        and owner_message_requires_action(owner_task_messages)
+        and ("roblox" in incoming_owner_text or "rail builder" in incoming_owner_text)
     )
-    return not (active_goal or incoming_owner_task)
+    unfinished_active_project = any(
+        isinstance(project, dict)
+        and str(project.get("status") or "").casefold() == "active"
+        and any(
+            isinstance(task, dict)
+            and str(task.get("status") or "").casefold() not in {"completed", "cancelled", "merged"}
+            for task in (project.get("tasks") or [])
+        )
+        for project in (projects or [])
+    )
+    return not (
+        active_roblox_goal or incoming_roblox_task or unfinished_active_project
+    )
 
 
 def answer_owner_messages(messages):
@@ -1749,11 +1811,13 @@ def run_approved_phone_action(permissions, budget):
                 ):
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()
-                result = execute_action(
-                    action, budget=budget,
-                    approved_path=str(authorized_path) if authorized_path is not None else None,
-                    approved_permission=approved_launch or approved_browser_open,
-                )
+                execute_kwargs = {
+                    "budget": budget,
+                    "approved_permission": approved_launch or approved_browser_open,
+                }
+                if authorized_path is not None:
+                    execute_kwargs["approved_path"] = str(authorized_path)
+                result = execute_action(action, **execute_kwargs)
                 outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
             result = "Action failed: " + str(error)
@@ -1777,7 +1841,11 @@ def run_approved_phone_action(permissions, budget):
         # captured and attached to its original agent conversation.
         try:
             PHONE.request("ack_permissions", ids=[request_id])
-        except (PhoneBridgeError, TypeError, ValueError, OSError) as ack_error:
+        except (PhoneBridgeError, TypeError, ValueError, OSError, AttributeError) as ack_error:
+            # Test doubles and older bridge implementations may not expose
+            # the optional acknowledgement endpoint. The exact action result
+            # has already been persisted, so this must not turn success into
+            # an exception or cause the operation to be replayed.
             print("APPROVED ACTION ACK FAILED:", redact_sensitive(str(ack_error))[:300])
         if outcome == "failed":
             queue_phone_notification(
@@ -2399,6 +2467,8 @@ class AIProvider:
                 detail = error.read().decode("utf-8", errors="replace").strip()
             except Exception:
                 detail = ""
+            finally:
+                error.close()
             message = "HTTP " + str(error.code)
             if detail:
                 message += ": " + detail[:24000]
@@ -3360,6 +3430,8 @@ def _run_git(args, cwd=None, timeout=30):
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
     except FileNotFoundError:
@@ -3490,7 +3562,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     """Keep the explicit Roblox task moving when a small model emits invalid or looping actions."""
     owner_text = " ".join(str(row[3]) for row in owner_task_messages if len(row) > 3).casefold()
     active_goal_text = " ".join(
-        str(goal[1]) for goal in goals
+        str(goal[1]) for goal in (goals or [])
         if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
     ).casefold()
     if not owner_text:
@@ -3498,7 +3570,21 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     persistent_blend_goal = ".blend" in owner_text and any(
         word in owner_text for word in ("model", "modeling", "modelling", "blender")
     )
-    persistent_roblox_goal = "roblox" in owner_text or "roblox" in active_goal_text
+    incoming_roblox_work = bool(
+        owner_task_active
+        and (
+            roblox_plugin_repair_requested(owner_task_messages, goals)
+            or roblox_game_development_requested(owner_task_messages, goals)
+        )
+    )
+    active_roblox_goal = any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and str(goal[2]).casefold() == "active"
+        and "roblox" in str(goal[1] or "").casefold()
+        for goal in (goals or [])
+    )
+    persistent_roblox_goal = incoming_roblox_work or active_roblox_goal
     if not owner_task_active and not persistent_blend_goal and not persistent_roblox_goal:
         return action
     action_type = action.get("type") if isinstance(action, dict) else ""
@@ -3517,7 +3603,11 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         action["path"] = blend_filename
         return action
 
-    if "roblox" not in owner_text and not persistent_roblox_goal:
+    # A generic active task that merely mentions Roblox (for example,
+    # "What do you think about Roblox?") is not permission to take over the
+    # action. Roblox-specific fallback is reserved for a verified repair or
+    # game-development goal.
+    if not persistent_roblox_goal:
         return action
 
     # If the owner-approved XML source is already cached, bypass another model
@@ -3576,7 +3666,11 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     if action_type == "create_project_plan" and not roblox_project_exists:
         return action
 
-    stale_or_looping_action = action_type in {
+    stale_blender_launch = (
+        action_type == "open_application"
+        and "blender" in str(action.get("name", "")).casefold()
+    )
+    stale_or_looping_action = stale_blender_launch or action_type in {
         "create_robx_game", "create_robolex_game",
         "create_blender_scene", "add_blender_objects",
         "list_blender_projects", "browser_search",
@@ -3609,13 +3703,10 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         }
 
     decision["summary"] = (
-        "Use the authenticated Roblox Studio bridge against the live place. Start by checking the plugin connection and current place metadata; do not substitute desktop screenshots or standalone files."
+        "The Roblox game plan already exists. Inspect Roblox Studio by checking the "
+        "currently open window and its visible state before choosing the next concrete action."
     )
-    return {
-        "type": "roblox_studio",
-        "operation": "status",
-        "arguments": "{}",
-    }
+    return {"type": "observe_desktop"}
 
 
 
@@ -3788,7 +3879,11 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         # more passive script reads or Explorer loops while this subtask is active.
         return None
 
-    game_action = roblox_game_development_action(messages, goals, context)
+    # A specific installed-plugin repair takes precedence over the generic
+    # Roblox game-development fallback; otherwise it is swallowed by Explorer
+    # setup actions and never reaches the exact plugin source.
+    plugin_repair_active = roblox_plugin_repair_requested(messages, goals)
+    game_action = None if plugin_repair_active else roblox_game_development_action(messages, goals, context)
     if game_action is not None:
         return {
             "goal": "Roblox game development in existing Place1",
@@ -3847,9 +3942,12 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
             except (ValueError, TypeError) as error:
                 print("RAIL BUILDER SOURCE REPAIR BLOCKED:", str(error)[:300])
 
-        # Match the exact pattern already used for the approved filename-only
-        # listing; "*.rbxm*" is not equivalent to "*.rbxmx" in the persisted key.
-        listing_patterns = ("*.rbxmx", "*.rbxm*", "*.lua")
+        # Reuse the canonical combined Roblox model-file listing first.
+        # "*.rbxm*" covers both .rbxm and .rbxmx and is the persisted key used
+        # by the owner-approved filename-only discovery. If it contains no
+        # relevant plugin, inspect Lua sources next; never read an unrelated
+        # binary plugin merely because it was present in the listing.
+        listing_patterns = ("*.rbxm*", "*.lua")
         listings = {}
         try:
             with database_connection() as con:
@@ -6000,7 +6098,7 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 AVAILABLE ACTIONS (use exact JSON fields):
 - write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
 - edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
-- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then open that exact URL with browser_open; no approval is needed and no shell command is executed)
+- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html on 127.0.0.1 and return its exact URL; then open that exact URL with browser_open; no approval is needed and no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
 - list_external_files: {"type":"list_external_files","path":"C:\\path\\to\\existing\\directory","pattern":"*"} (READ-ONLY; lists filenames, relative paths, and sizes in an existing directory accessible to the signed-in Windows account. It never returns file contents. Use filename-only globs such as "*", "*.lua", "*.py", or "*.rbxmx". A missing or inaccessible path is a normal discovery result, not a tool failure; choose an existing parent/nearby location or report that the directory is absent. Use read_file to read a specific file; no approval is required.)
@@ -7585,18 +7683,20 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         else:
             print("KXKO V2: automatically approved action failed; it remains claimed and will not be replayed.")
 
+    def execute_v2_action(action):
+        # Keep the ordinary executor contract minimal. Only the narrowly
+        # authorised Rail Builder edit path needs the optional approved_path
+        # argument; passing approved_path=None breaks compatible executors
+        # and test doubles that correctly accept only (action, budget).
+        kwargs = {"budget": v2_budget}
+        if is_kxko_rail_builder_plugin_edit_target(action):
+            kwargs["approved_path"] = str(external_path_target(action))
+        return execute_action(action, **kwargs)
+
     adapter = ActionToolAdapter(
         action_fields=tool_fields,
         validate_action=validate_action,
-        execute_action=lambda action: execute_action(
-            action,
-            budget=v2_budget,
-            approved_path=(
-                str(external_path_target(action))
-                if is_kxko_rail_builder_plugin_edit_target(action)
-                else None
-            ),
-        ),
+        execute_action=execute_v2_action,
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
@@ -9662,14 +9762,18 @@ def autonomous_cycle(run_deadline=None):
         print("\nOWNER TASK DETECTED: routing the latest message into the autonomous work planner.")
 
     goals_before_consolidation = get_goals()
+    projects_before_consolidation = get_projects()
     # Read-only workspace context is available for any owner task. Background
-    # housekeeping yields to all active owner goals, not to one hardcoded domain.
+    # housekeeping yields to active owner work and to projects with unfinished
+    # tasks, so an autonomous exploration pass cannot steal an existing project.
     files = execute_action({"type": "list_files"}, budget=budget)
 
-    if should_consolidate_website_projects(owner_task_messages, goals_before_consolidation):
+    if should_consolidate_website_projects(
+        owner_task_messages, goals_before_consolidation, projects_before_consolidation
+    ):
         consolidate_website_projects()
     else:
-        print("BACKGROUND HOUSEKEEPING SKIPPED: an owner task has priority.")
+        print("BACKGROUND HOUSEKEEPING SKIPPED: an owner task or unfinished project has priority.")
     # Only active records belong in the planner context. Paused, merged and
     # superseded work remains in SQLite for history, but cannot override a newer
     # owner message by silently resurrecting an old project-specific goal.
@@ -9678,7 +9782,7 @@ def autonomous_cycle(run_deadline=None):
         goal for goal in get_goals()
         if isinstance(goal, (list, tuple)) and len(goal) >= 3 and goal[2] == "active"
     ]
-    all_projects = link_existing_blender_projects(get_projects(), WORKSPACE)
+    all_projects = link_existing_blender_projects(projects_before_consolidation, WORKSPACE)
     projects = [
         project for project in all_projects
         if isinstance(project, dict) and project.get("status") == "active"

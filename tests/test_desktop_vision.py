@@ -1,4 +1,5 @@
-﻿import json
+import os
+import json
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -55,11 +56,17 @@ class DesktopVisionTests(unittest.TestCase):
             with self.assertRaises((ValueError, TypeError)):
                 desktop_vision.parse_vision_response(content)
 
+    @unittest.skipUnless(os.name == "nt", "Application-window screenshots are only available on Windows.")
     @patch("desktop_vision.ImageGrab.grab")
     def test_screenshot_capture(self, mock_grab):
         from PIL import Image
 
-        mock_grab.return_value = Image.new("RGB", (800, 600), "white")
+        # Capture rejects nearly-uniform/blank frames, so use a visibly
+        # non-uniform fixture rather than a solid-white placeholder.
+        from PIL import ImageDraw
+        sample = Image.new("RGB", (800, 600), "white")
+        ImageDraw.Draw(sample).rectangle((80, 80, 360, 360), fill="black")
+        mock_grab.return_value = sample
 
         image_bytes, size = desktop_vision.capture_screen()
 

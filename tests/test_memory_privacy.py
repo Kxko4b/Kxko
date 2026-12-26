@@ -1,5 +1,6 @@
 ﻿import hashlib
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,29 +115,68 @@ class MemoryPrivacyTests(unittest.TestCase):
 
 class MigrationTests(unittest.TestCase):
     def test_existing_database_copy_migrates_without_losing_records_or_diary(self):
-        original_db = Path(kxko.DB)
-        self.assertTrue(original_db.is_file(), "Expected the existing Kxko database for copy-based migration test")
-        original_hash = hashlib.sha256(original_db.read_bytes()).hexdigest()
-        diary_path = kxko.WORKSPACE / "diary.txt"
-        diary_before = diary_path.read_bytes() if diary_path.exists() else None
-
+        # Build a small pre-migration database instead of depending on the
+        # developer's real memory/kxko.db. This keeps the test hermetic while
+        # still exercising the copy, migration and preservation guarantees.
         with tempfile.TemporaryDirectory() as temp:
-            copied_db = Path(temp) / "existing-copy.db"
+            root = Path(temp)
+            original_db = root / "legacy-source.db"
+            with sqlite3.connect(original_db) as con:
+                con.execute(
+                    "CREATE TABLE events (id INTEGER PRIMARY KEY, time TEXT, category TEXT, content TEXT)"
+                )
+                con.execute(
+                    "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, description TEXT, status TEXT)"
+                )
+                con.execute(
+                    "CREATE TABLE projects (id INTEGER PRIMARY KEY, created TEXT, name TEXT, description TEXT, status TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                    (kxko.now(), "identity", "existing identity"),
+                )
+                con.execute(
+                    "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                    (kxko.now(), "result", "existing result"),
+                )
+                con.execute(
+                    "INSERT INTO goals(created, description, status) VALUES (?, ?, ?)",
+                    (kxko.now(), "existing goal", "active"),
+                )
+                con.execute(
+                    "INSERT INTO projects(created, name, description, status) VALUES (?, ?, ?, ?)",
+                    (kxko.now(), "existing project", "existing project data", "active"),
+                )
+
+            workspace = root / "workspace"
+            workspace.mkdir()
+            diary_path = workspace / "diary.txt"
+            diary_path.write_text("Existing diary entry.\\n", encoding="utf-8")
+            diary_before = diary_path.read_bytes()
+            original_hash = hashlib.sha256(original_db.read_bytes()).hexdigest()
+
+            copied_db = root / "existing-copy.db"
             shutil.copy2(original_db, copied_db)
             config = {"memory": {"max_events": 100000, "max_age_days": 36500}}
-            with patch.object(kxko, "DB", copied_db), patch.object(kxko, "CONFIG", config):
+            with (
+                patch.object(kxko, "DB", copied_db),
+                patch.object(kxko, "WORKSPACE", workspace),
+                patch.object(kxko, "CONFIG", config),
+            ):
+                # The shared connection boundary performs the migration for
+                # callers that enter before the normal application startup.
                 with kxko.database_connection() as con:
                     con.execute(
                         "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
-                        (kxko.now(), "identity", "migration identity")
+                        (kxko.now(), "identity", "migration identity"),
                     )
                     con.execute(
                         "INSERT INTO goals(created, description, status) VALUES (?, ?, ?)",
-                        (kxko.now(), "migration goal", "active")
+                        (kxko.now(), "migration goal", "active"),
                     )
                     con.execute(
                         "INSERT INTO projects(created, name, description, status) VALUES (?, ?, ?, ?)",
-                        (kxko.now(), "migration project", "project data", "active")
+                        (kxko.now(), "migration project", "project data", "active"),
                     )
                     events_before = con.execute(
                         "SELECT id, time, category, content FROM events ORDER BY id"
@@ -161,32 +201,41 @@ class MigrationTests(unittest.TestCase):
                         "SELECT id, created, name, description, status FROM projects ORDER BY id"
                     ).fetchall()
                     migrated_identity = con.execute(
-                        "SELECT protected FROM events WHERE category='identity' AND content='migration identity'"
+                        "SELECT protected FROM events WHERE category='identity' AND content='existing identity'"
                     ).fetchone()[0]
                     migrated_updated = con.execute(
-                        "SELECT updated FROM goals WHERE description='migration goal'"
+                        "SELECT updated FROM goals WHERE description='existing goal'"
                     ).fetchone()[0]
-                    versions = con.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+                    versions = con.execute(
+                        "SELECT version FROM schema_migrations ORDER BY version"
+                    ).fetchall()
                     phone_tables = {
                         row[0] for row in con.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('phone_outbox','phone_inbox')"
+                            "SELECT name FROM sqlite_master WHERE type='table' "
+                            "AND name IN ('phone_outbox','phone_inbox')"
                         ).fetchall()
                     }
+
                 self.assertEqual(events_after, events_before)
                 self.assertEqual(goals_after, goals_before)
                 self.assertEqual(projects_after, projects_before)
                 self.assertEqual(migrated_identity, 1)
-                self.assertEqual(migrated_updated, goals_before[-1][1])
+                self.assertEqual(migrated_updated, goals_before[0][1])
                 self.assertEqual(versions, [(1,), (2,), (3,)])
                 self.assertEqual(phone_tables, {"phone_outbox", "phone_inbox"})
 
-                # Migration is idempotent and retains the same data on a second pass.
+                # Migration is idempotent and preserves the same rows.
                 kxko.database()
                 with kxko.database_connection() as con:
-                    self.assertEqual(con.execute("SELECT COUNT(*) FROM events").fetchone()[0], len(events_before))
+                    self.assertEqual(
+                        con.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                        len(events_before),
+                    )
 
-        self.assertEqual(hashlib.sha256(original_db.read_bytes()).hexdigest(), original_hash)
-        if diary_before is not None:
+            self.assertEqual(
+                hashlib.sha256(original_db.read_bytes()).hexdigest(),
+                original_hash,
+            )
             self.assertEqual(diary_path.read_bytes(), diary_before)
 
 

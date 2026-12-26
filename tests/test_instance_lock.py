@@ -20,9 +20,23 @@ class InstanceLockTests(unittest.TestCase):
         name = "KxkoTestLock-" + uuid.uuid4().hex[:12]
         command = [sys.executable, "-c", SCRIPT.format(root=str(ROOT), name=name)]
         holder = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
         )
-        self.addCleanup(lambda: holder.poll() is None and holder.terminate())
+
+        def cleanup_holder():
+            if holder.poll() is None:
+                holder.terminate()
+                try:
+                    holder.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.wait(timeout=10)
+            for stream in (holder.stdout, holder.stderr):
+                if stream is not None:
+                    stream.close()
+
+        self.addCleanup(cleanup_holder)
         self.assertEqual(holder.stdout.readline().strip(), "READY")
         second = subprocess.run(
             [
@@ -37,6 +51,8 @@ class InstanceLockTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20,
         )
         self.assertEqual(second.returncode, 3, second.stderr)
