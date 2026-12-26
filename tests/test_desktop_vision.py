@@ -55,6 +55,7 @@ class DesktopVisionTests(unittest.TestCase):
             with self.assertRaises((ValueError, TypeError)):
                 desktop_vision.parse_vision_response(content)
 
+    @unittest.skipUnless(os.name == "nt", "Application-window screenshots are only available on Windows.")
     @patch("desktop_vision.ImageGrab.grab")
     def test_screenshot_capture(self, mock_grab):
         from PIL import Image
