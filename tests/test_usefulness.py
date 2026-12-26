@@ -236,6 +236,7 @@ class UsefulnessFixesTests(unittest.TestCase):
                  patch.object(kxko, "pending_phone_messages", return_value=[]), \
                  patch.object(kxko, "receive_phone_messages", return_value=[]), \
                  patch.object(kxko, "phone_enabled", return_value=False), \
+                 patch.object(kxko, "continuous_agent_enabled", return_value=False), \
                  contextlib.redirect_stdout(io.StringIO()):
                 kxko.database()
                 ai.generate_json.side_effect = fake_generate
