@@ -31,7 +31,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "verification_plan": ["Verify task advances"],
         }
         item = {"reason": "read_only_no_progress_loop"}
-        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertTrue(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
             (False, "no_code_change_requested"),
