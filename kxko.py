@@ -3414,6 +3414,8 @@ def _run_git(args, cwd=None, timeout=30):
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
     except FileNotFoundError:
