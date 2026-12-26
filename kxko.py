@@ -973,6 +973,7 @@ ANSWER_SYSTEM = (
     'Interpret dates and times using current_time in the owner computer local timezone. '
     'Write a natural, complete answer in the language of the latest owner message. Avoid unnecessary brevity: answer all parts of the question, use readable structure for multi-part answers, and include examples when requested or genuinely helpful. '
     'Treat desktop_request_settings as request metadata only; never mistake that header for the owner\'s question or task. The exact owner text is in owner_message. Use attachment paths from the metadata only when an image is actually attached. '
+    'For a local workspace website preview, use preview_website to start the provided static server and then browser_open the exact returned loopback URL on 127.0.0.1. Never guess or reconstruct its port. '
     'Return JSON with goal (short text), summary (short text) and phone_reply (the complete user-facing answer).'
 )
 
