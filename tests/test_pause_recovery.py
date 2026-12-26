@@ -130,5 +130,39 @@ class CompletionStallTests(unittest.TestCase):
         ))
 
 
+
+class OwnerStatusPrivacyTests(unittest.TestCase):
+    def test_provider_failure_status_never_exposes_vendor_or_billing_details(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="",
+                status="paused",
+                reason="HTTP 502 OpenRouter free-models-per-day. Add 10 credits to continue.",
+            ),
+            "the active Vectron modelling task",
+        )
+        self.assertIn("AI service is unavailable", reply)
+        self.assertIn("checkpoint", reply)
+        self.assertNotIn("OpenRouter", reply)
+        self.assertNotIn("credits", reply)
+        self.assertNotIn("HTTP 502", reply)
+
+    def test_blender_no_change_status_gives_a_useful_next_step(self):
+        from types import SimpleNamespace
+
+        reply = kxko._v2_owner_status_reply(
+            SimpleNamespace(
+                content="",
+                status="paused",
+                reason="blender_geometry_not_changed",
+            ),
+            "the Vectron modelling task",
+        )
+        self.assertIn("inspect the existing scene", reply)
+        self.assertIn("different modelling action", reply)
+
+
 if __name__ == "__main__":
     unittest.main()
