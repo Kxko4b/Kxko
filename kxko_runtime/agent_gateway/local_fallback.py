@@ -156,6 +156,7 @@ class LocalFallbackMixin:
                 print("KXKO OLLAMA RECOVERY | server_started=true | url=" + self.local_url)
                 return
             except urllib.error.HTTPError as error:
+                error.close()
                 raise RuntimeError(
                     "An HTTP service is listening at the Ollama URL but /api/tags "
                     "returned HTTP " + str(error.code) + "; refusing to send model "
@@ -585,6 +586,7 @@ class LocalFallbackMixin:
                 result = self._read_ollama_stream(response)
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
+            error.close()
             raise RuntimeError(
                 "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
             ) from error
