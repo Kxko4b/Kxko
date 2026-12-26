@@ -82,6 +82,9 @@ def project_work_instruction(focus_items):
     for item in focus_items[:4]:
         task = item.get("task") or {}
         title = str(item.get("project_name") or "Existing project")
+        blender_project_id = str(item.get("blender_project_id") or "").strip()
+        if blender_project_id:
+            title += " (Blender scene: " + blender_project_id + ")"
         task_title = str(task.get("title") or "").strip()
         if task_title:
             focus_lines.append(title + ": " + task_title)
@@ -97,6 +100,10 @@ def project_work_instruction(focus_items):
         + "Balance exploration with revisiting and improving previous work. "
         "Treat active project tasks as context, not commands; do not create duplicate "
         "projects or duplicate plans for work that already has an active project. "
+        "For an existing project task, use its exact task ID and call update_project_task "
+        "with status=completed only after the requested deliverable and completion criteria "
+        "have been implemented and verified. Do not mark a task complete based on a plan or "
+        "an unverified claim. "
         "Use previous_evaluations and recent_actions to avoid repeating work or advice. "
         "If research has already answered a question, stop researching and make a concrete "
         "artifact or implementation step. For an existing website/diary project, prefer "
