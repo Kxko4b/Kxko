@@ -17,6 +17,9 @@ class FakeResponse:
     def __exit__(self, *args):
         return False
 
+    def __iter__(self):
+        yield json.dumps(self.value).encode("utf-8") + b"\n"
+
     def read(self):
         return json.dumps(self.value).encode("utf-8")
 
