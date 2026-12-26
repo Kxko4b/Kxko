@@ -263,6 +263,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             except urllib.error.HTTPError as error:
                 raw = error.read().decode("utf-8", errors="replace")
                 status = error.code
+                error.close()
                 try:
                     error_payload = json.loads(raw)
                     detail = error_payload.get("error") or error_payload.get("message") or raw[:4000]
@@ -317,6 +318,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                     except urllib.error.HTTPError as retry_error:
                         raw = retry_error.read().decode("utf-8", errors="replace")
                         status = retry_error.code
+                        retry_error.close()
                         try:
                             retry_payload = json.loads(raw)
                             detail = retry_payload.get("error") or retry_payload.get("message") or raw[:4000]
