@@ -153,7 +153,7 @@ class AgentExecutionMixin:
         best = scored[0]
         second_score = scored[1][0] if len(scored) > 1 else 0
         # Require at least two meaningful matching tokens and a clear lead.
-        if best[0] >= 2 and best[0] > second_score:
+        if best[0] >= 2 and best[0] - second_score >= 2:
             return best[2]
         return None
 
