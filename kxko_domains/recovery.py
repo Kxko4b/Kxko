@@ -328,12 +328,27 @@ def _v2_owner_status_reply(result, goal_text):
         return result.get(name, default) if isinstance(result, dict) else getattr(result, name, default)
 
     content = value("content", "")
-    if isinstance(content, str) and content.strip():
-        return redact_sensitive(content).strip()[:4000]
-
     status = str(value("status", "paused") or "paused")
     reason = str(value("reason", "") or "").strip().casefold()
     goal = str(goal_text or "the active task").strip()[:240]
+    provider_markers = (
+        "openrouter", "groq", "gemini", "cohere", "requesty",
+        "free-models-per-day", "rate limit", "quota exhausted",
+        "add 10 credits", "add credits", "purchase credits",
+        "http 429", "http 502", "http 503", "http 504",
+        "provider gateway", "native tool gateway",
+    )
+    if isinstance(content, str) and content.strip():
+        public_content = content.strip()
+        if status == "paused" and any(
+            marker in public_content.casefold() for marker in provider_markers
+        ):
+            return (
+                "I’m temporarily unable to continue " + goal +
+                " because the AI service is unavailable. Your task and progress checkpoint "
+                "are preserved; no payment or account changes are needed."
+            )
+        return redact_sensitive(public_content).strip()[:4000]
     # Internal transport/provider diagnostics are for the developer console,
     # never the owner-facing chat. In particular, never repeat upstream
     # billing or quota advice as if it were a required owner action.
