@@ -1393,17 +1393,23 @@ def activate_live_owner_task_replacement(messages):
 
 
 def should_consolidate_website_projects(owner_task_messages, goals):
-    """Run background website housekeeping only when no owner task is active."""
-    active_goal = any(
+    """Allow V2 housekeeping unless an explicit Roblox task owns the work scope."""
+    active_roblox_goal = any(
         isinstance(goal, (list, tuple))
         and len(goal) >= 3
         and str(goal[2]).casefold() == "active"
+        and "roblox" in str(goal[1] or "").casefold()
         for goal in (goals or [])
     )
-    incoming_owner_task = bool(
-        owner_task_messages and owner_message_requires_action(owner_task_messages)
+    incoming_roblox_task = bool(
+        owner_task_messages
+        and owner_message_requires_action(owner_task_messages)
+        and (
+            roblox_plugin_repair_requested(owner_task_messages, goals)
+            or roblox_game_development_requested(owner_task_messages, goals)
+        )
     )
-    return not (active_goal or incoming_owner_task)
+    return not (active_roblox_goal or incoming_roblox_task)
 
 
 def answer_owner_messages(messages):
