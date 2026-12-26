@@ -9001,10 +9001,11 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         local_model=local_fallback_model,
         local_timeout_seconds=local_fallback_timeout,
     )
-    print(
-        "KXKO V2 LOCAL FALLBACK | provider=ollama | model="
-        + local_fallback_model + " | think=true"
-    )
+    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+        print(
+            "KXKO V2 LOCAL FALLBACK | configured_model="
+            + local_fallback_model + " | think=true"
+        )
 
     def budgeted_v2_transport(messages, tools, model=None):
         # Count one logical agent decision. Provider/model fallbacks happen
