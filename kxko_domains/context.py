@@ -144,6 +144,8 @@ def compact_gateway_user_context(user, task="complex_work"):
         "instruction": str(user.get("instruction", "")),
         "cycle_number": user.get("cycle_number"),
         "preferred_blender_file": str(user.get("preferred_blender_file", ""))[:500],
+        "preferred_blender_project_id": str(user.get("preferred_blender_project_id", ""))[:120],
+        "preferred_blender_project_name": str(user.get("preferred_blender_project_name", ""))[:180],
     }
 
     messages = user.get("phone_messages")
