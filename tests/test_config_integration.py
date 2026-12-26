@@ -103,12 +103,12 @@ class ConfigurationIntegrationTests(unittest.TestCase):
             config = kxko.load_config(Path(directory) / "missing-config.json")
         provider = kxko.AIProvider(config)
         FakeConnection.requests = []
-        with patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()), \\
-             patch("kxko.http.client.HTTPConnection", FakeConnection):
-            self.assertEqual(
-                provider.generate_json("system", {"ping": "local"}),
-                {"ready": True},
-            )
+        with patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()):
+            with patch("kxko.http.client.HTTPConnection", FakeConnection):
+                self.assertEqual(
+                    provider.generate_json("system", {"ping": "local"}),
+                    {"ready": True},
+                )
         self.assertTrue(FakeConnection.requests)
         self.assertEqual(FakeConnection.requests[0][1], "/api/chat")
         self.assertEqual(provider.provider, "ollama")
