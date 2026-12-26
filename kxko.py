@@ -3541,7 +3541,10 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     persistent_blend_goal = ".blend" in owner_text and any(
         word in owner_text for word in ("model", "modeling", "modelling", "blender")
     )
-    persistent_roblox_goal = "roblox" in owner_text or "roblox" in active_goal_text
+    persistent_roblox_goal = (
+        roblox_plugin_repair_requested(owner_task_messages, goals)
+        or roblox_game_development_requested(owner_task_messages, goals)
+    )
     if not owner_task_active and not persistent_blend_goal and not persistent_roblox_goal:
         return action
     action_type = action.get("type") if isinstance(action, dict) else ""
