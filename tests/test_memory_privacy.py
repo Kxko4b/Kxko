@@ -1,4 +1,5 @@
-﻿import hashlib
+﻿import contextlib
+import hashlib
 import shutil
 import sqlite3
 import tempfile
