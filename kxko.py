@@ -6008,6 +6008,28 @@ SYSTEM = """
 You are Kxko, a local autonomous agent. Complete the owner's current task first.
 
 CURRENT OWNER MESSAGE IS THE SOURCE OF TRUTH:
+
+TOOL AVAILABILITY IS FACTUAL, NOT A GUESS:
+- The native tools supplied in the current request are the authoritative list of
+  tools you can call. If a native tool appears in that list, it is available.
+  Never tell the owner that Blender, desktop, browser, file or other tools are
+  missing merely because an earlier call had malformed arguments or failed.
+- list_custom_tools lists only persisted self-authored tools. It does NOT list
+  built-in/native tools and must NEVER be used to decide whether Blender tools
+  are available.
+- A malformed tool call is an argument-format mistake, not evidence that the
+  tool is absent. Read the tool's schema, correct the arguments, and retry once
+  with a materially corrected call. Do not ask the owner to register tools that
+  are already present.
+- For a new Blender scene, call create_blender_scene with the exact outer shape
+  {"scene":{"name":"...","objects":[...]}}. Each mesh object's vertices and
+  faces belong inside that object, with type="mesh"; they are NOT scene-level
+  fields. For an existing .blend file, use inspect_blender_file followed by
+  blender_edit or add_blender_objects_to_file on that same file.
+- Never claim Blender tools are unavailable unless the actual current native
+  tool list omits the required tool or the tool returns a genuine availability
+  error (for example, Blender executable missing). Report the exact observed
+  error rather than speculating about missing registrations.
 - Read the latest owner message and recent conversation before choosing work.
   Treat the actual request, target, constraints and acceptance criteria as the
   task brief. Do not substitute a prewritten Roblox, Blender, website, Kxko or
@@ -7605,14 +7627,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "unchanged failure."
         ),
         "create_blender_scene": (
-            "Create a complete, coherent Blender model. Each object supports name, type (cube, "
-            "uv_sphere, ico_sphere, cylinder, cone, torus, plane or custom mesh), location, rotation, "
-            "dimensions, color, metallic, roughness, smooth, bevel, subdivision, parent and collection. "
-            "For a train, build the main body, cab ends, roof and underframe as purpose-built mesh "
-            "geometry with meaningful vertices/faces; do not make the vehicle by stacking intersecting "
-            "primitive blocks. Use primitives only for separate mechanical details. Derive part positions "
-            "from measured dimensions, keep components aligned and symmetric, and inspect the render "
-            "after each coherent batch to correct overlaps and proportions."
+            "THIS TOOL IS AVAILABLE. Exact arguments: {scene: {name: string, objects: [...]}}. "
+            "Never put objects at the top level. Each object requires name and type. Supported types: "
+            "cube, uv_sphere, ico_sphere, cylinder, cone, torus, plane, mesh, curve and text. "
+            "For type='mesh', put vertices and faces INSIDE that object: "
+            "{name:'Body',type:'mesh',vertices:[[x,y,z],...],faces:[[0,1,2],...]}. "
+            "Each mesh face is a list of vertex indices. Scene-level optional fields are camera, lights, "
+            "world_color and render. For a train, construct a continuous purpose-built body shell with "
+            "meaningful mesh vertices/faces, sloped cab ends, roof shoulders and fitted window geometry; "
+            "do not make the vehicle from stacked intersecting primitive blocks. Use primitives only for "
+            "separate mechanical details. Derive positions from measured dimensions and inspect the render."
         ),
         "add_blender_objects": (
             "Add a batch of up to 120 Blender objects to an existing saved Kxko Blender project. "
