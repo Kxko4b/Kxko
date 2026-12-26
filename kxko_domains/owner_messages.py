@@ -49,6 +49,13 @@ def owner_task_replaces_active_work(messages):
     if not messages:
         return False
     body = re.sub(r"\bu\b", "you", split_desktop_request_body(messages[-1][3])[0].strip().casefold())
+    # Comprehension questions are conversational, not task replacements.
+    if re.match(
+        r"^(?:do|did|are|were|have|has|is|was)\\s+you\\s+"
+        r"(?:understand|know|remember|mean|think|agree|see)\\b",
+        body,
+    ):
+        return False
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
         return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
