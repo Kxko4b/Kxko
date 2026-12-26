@@ -3639,7 +3639,11 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     if action_type == "create_project_plan" and not roblox_project_exists:
         return action
 
-    stale_or_looping_action = action_type in {
+    stale_blender_launch = (
+        action_type == "open_application"
+        and "blender" in str(action.get("name", "")).casefold()
+    )
+    stale_or_looping_action = stale_blender_launch or action_type in {
         "create_robx_game", "create_robolex_game",
         "create_blender_scene", "add_blender_objects",
         "list_blender_projects", "browser_search",
