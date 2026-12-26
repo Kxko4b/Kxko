@@ -92,7 +92,7 @@ def find_running_application(requested):
         try:
             output = subprocess.run(
                 ["tasklist", "/FO", "CSV", "/NH"],
-                capture_output=True, text=True, timeout=5, check=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=True,
             ).stdout
             for row in csv.reader(io.StringIO(output)):
                 if len(row) >= 2 and (_compact(os.path.splitext(row[0])[0]) == key or (len(key) >= 5 and _compact(os.path.splitext(row[0])[0]).startswith(key))):
@@ -170,7 +170,7 @@ def close_owned_applications(except_name=None):
             try:
                 check = subprocess.run(
                     ["tasklist", "/FI", "PID eq " + str(pid), "/FO", "CSV", "/NH"],
-                    capture_output=True, text=True, timeout=5, check=True,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=True,
                 ).stdout
                 if any(len(row) >= 2 and row[1].replace(",", "") == str(pid)
                        for row in csv.reader(io.StringIO(check))):
