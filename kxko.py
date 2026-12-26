@@ -3670,13 +3670,10 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         }
 
     decision["summary"] = (
-        "Use the authenticated Roblox Studio bridge against the live place. Start by checking the plugin connection and current place metadata; do not substitute desktop screenshots or standalone files."
+        "The Roblox game plan already exists. Inspect the currently open Roblox Studio "
+        "window and its visible state before choosing the next concrete in-Studio action."
     )
-    return {
-        "type": "roblox_studio",
-        "operation": "status",
-        "arguments": "{}",
-    }
+    return {"type": "observe_desktop"}
 
 
 
