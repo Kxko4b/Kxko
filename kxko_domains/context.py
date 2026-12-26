@@ -461,13 +461,14 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
         # compactor would otherwise drop this key entirely.
         "self_directed_work": 900,
     }
-    for key, limit in special_limits.items():
-        if key in base_context and base_context[key] is not None:
-            compact[key] = _v2_bounded_context(
-                base_context[key],
-                string_limit=limit,
-                list_limit=16,
-            )
+    if not excludes_previous_topic:
+        for key, limit in special_limits.items():
+            if key in base_context and base_context[key] is not None:
+                compact[key] = _v2_bounded_context(
+                    base_context[key],
+                    string_limit=limit,
+                    list_limit=16,
+                )
 
     owner_messages = []
     for row in list(owner_task_messages or [])[-4:]:
