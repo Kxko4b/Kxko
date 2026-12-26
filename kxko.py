@@ -366,14 +366,31 @@ def current_time_context():
 
 @contextmanager
 def database_connection():
-    """Open one SQLite connection with transaction handling and guaranteed close."""
+    """Open a ready-to-use SQLite connection, lazily migrating older databases."""
     with _core_storage.connection(DB) as con:
+        # Desktop, phone and runtime entry points can be invoked before the
+        # command-line startup path. Ensure the shared schema at the boundary
+        # so those callers never operate against a half-created database.
+        required_tables = {
+            "events", "goals", "projects", "persistent_owner_tasks",
+            "agent_state", "phone_outbox", "phone_inbox",
+            "desktop_conversations", "desktop_messages",
+        }
+        existing_tables = {
+            row[0] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        version = int(con.execute("PRAGMA user_version").fetchone()[0])
+        if version < 3 or not required_tables.issubset(existing_tables):
+            _core_storage.bootstrap_database(con, timestamp=now, prune=_prune_events)
         yield con
 
 
 def database():
-    with database_connection() as con:
-        _core_storage.bootstrap_database(con, timestamp=now, prune=_prune_events)
+    # Keep an explicit startup hook for callers that want to force a migration.
+    with database_connection():
+        pass
 
 
 IDENTITY_MEMORY_CATEGORIES = {"identity", "identity_memory"}
@@ -1102,6 +1119,18 @@ def owner_instruction_is_continuation(message):
     ))
 
 
+def _pause_other_active_runtime_tasks(current_task_id):
+    """Pause stale runtime checkpoints when the owner replaces the active task."""
+    journal = TaskJournal(DB)
+    changed = 0
+    for task in journal.active(limit=100):
+        if not task or str(task.get("task_id")) == str(current_task_id):
+            continue
+        journal.set_status(task["task_id"], "paused", "owner_task_replaced")
+        changed += 1
+    return changed
+
+
 def activate_replacement_owner_task(messages):
     """Persist a new owner-defined task without imposing a product-specific project."""
     if not messages or not owner_message_requires_action(messages):
@@ -1227,6 +1256,9 @@ def activate_replacement_owner_task(messages):
             (state_key, timestamp),
         )
 
+    # Runtime checkpoints are separate from legacy goals/projects. Pause
+    # those too, so a resumed stale session cannot continue beside the new task.
+    _pause_other_active_runtime_tasks("")
     print(
         "OWNER TASK ACTIVATED:",
         "previous active work paused; latest owner message persisted as the active goal.",
@@ -3788,7 +3820,11 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
         # more passive script reads or Explorer loops while this subtask is active.
         return None
 
-    game_action = roblox_game_development_action(messages, goals, context)
+    # A specific installed-plugin repair takes precedence over the generic
+    # Roblox game-development fallback; otherwise it is swallowed by Explorer
+    # setup actions and never reaches the exact plugin source.
+    plugin_repair_active = roblox_plugin_repair_requested(messages, goals)
+    game_action = None if plugin_repair_active else roblox_game_development_action(messages, goals, context)
     if game_action is not None:
         return {
             "goal": "Roblox game development in existing Place1",
