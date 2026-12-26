@@ -543,6 +543,34 @@ class AgentPolicyMixin:
                 "the conversation to make one relevant implementation change or run a "
                 "meaningful test. If neither is possible, report the exact blocker."
             )
+        if isinstance(result, Mapping) and result.get("error_type") == "blend_project_selection_required":
+            projects = result.get("projects") or []
+            choices = [
+                str(item.get("name")) + " -> " + str(item.get("blend_file"))
+                for item in projects if isinstance(item, Mapping)
+            ]
+            return (
+                "The Blender tool request omitted its required path. The host already discovered "
+                "these real projects: " + "; ".join(choices[:12]) + ". Select the one that matches "
+                "the owner's requested model and retry the original tool with its exact blend_file. "
+                "Do not call Blender with empty arguments or invent a path."
+            )
+        if isinstance(result, Mapping) and result.get("error_type") in {
+            "blend_project_discovery_unavailable", "blend_project_discovery_failed",
+            "blend_project_not_found",
+        }:
+            return (
+                "The Blender edit was not run. Resolve the reported project-discovery blocker first. "
+                "If the owner requested a new model and no existing target is required, use "
+                "create_blender_scene; otherwise do not guess an existing .blend path."
+            )
+        if name in {"blender_edit", "add_blender_objects_to_file"} and failed:
+            if "workspace-relative .blend" in detail.casefold() or "requires path" in detail.casefold():
+                return (
+                    name + " requires a non-empty path containing the exact workspace-relative .blend "
+                    "filename. Call list_blender_projects, select the project matching the owner's "
+                    "target, and retry with its exact blend_file value. Do not retry with empty args."
+                )
         if name == "inspect_blender_file" and failed:
             if (
                 "only existing .blend" in detail.casefold()
