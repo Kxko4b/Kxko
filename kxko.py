@@ -7458,6 +7458,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "Use the object inventory and preview to plan careful improvements to that file."
         ),
         "add_blender_objects_to_file": (
+            "REQUIRED ARGUMENT: path must be the exact workspace-relative .blend path returned by list_blender_projects; objects must be a JSON array. "
+            "If the path is unknown, call list_blender_projects first. Never call with empty arguments. "
             "Add a coherent batch of geometry to the exact existing Blender file, with a recovery backup. "
             "Prefer custom mesh parts or blender_edit topology operations for primary forms. Do not append "
             "piles of generic primitives or large intersecting volumes. Inspect the existing object's bounds "
@@ -7465,6 +7467,8 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "The file is re-rendered so you can inspect and correct the result before continuing."
         ),
         "blender_edit": (
+            "REQUIRED ARGUMENTS: path must be the exact workspace-relative .blend path returned by list_blender_projects; operations must be a non-empty JSON array. "
+            "If the path is unknown, call list_blender_projects first. Never call with empty arguments. "
             "Edit an existing .blend file using up to 100 structured, validated operations in one batch. "
             "Available operations: move/rotate/scale/duplicate/rename/delete/join objects; move single or grouped "
             "vertices, edges and faces; merge vertices; extrude vertices/edges/faces; create faces; inset faces; "
