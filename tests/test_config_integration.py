@@ -80,7 +80,7 @@ class ConfigurationIntegrationTests(unittest.TestCase):
 
             def read(self):
                 return json.dumps({
-                    "message": {"content": "{\\"ready\\": true}"}
+                    "message": {"content": json.dumps({"ready": True})}
                 }).encode("utf-8")
 
         class FakeConnection:
