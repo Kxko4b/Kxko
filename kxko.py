@@ -7001,6 +7001,33 @@ def _v2_deliver_owner_status_reply(task_id, owner_task_messages, goal_text, stat
     return False
 
 
+def preferred_blender_project_for_goal(goal_text, discovered=None):
+    """Choose one existing Blender scene only when its name clearly matches the owner goal."""
+    goal = str(goal_text or "").casefold()
+    if not any(term in goal for term in ("blender", "vectron", "locomotive", "train")):
+        return None
+    scenes = discovered if isinstance(discovered, list) else discover_blender_projects(WORKSPACE)
+    weights = {"siemens": 5, "vectron": 5, "ns": 2, "locomotive": 1, "electric": 1}
+    goal_tokens = set(re.findall(r"[a-z0-9]+", goal))
+    scored = []
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        name = str(scene.get("name") or "").casefold()
+        tokens = set(re.findall(r"[a-z0-9]+", name))
+        score = sum(weight for token, weight in weights.items() if token in goal_tokens and token in tokens)
+        if score:
+            scored.append((score, float(scene.get("modified") or 0), scene))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    # A clear lexical winner is required. Never guess between similarly named
+    # scenes merely because one happens to have a newer modification time.
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 2:
+        return None
+    return scored[0][2]
+
+
 def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runtime_journal, runtime_task_id):
     """Run a complete owner task as one hosted model tool-use conversation."""
     # The session tool-scope guards consult the live goal list. Keep it local
@@ -7407,6 +7434,35 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "on already-known Explorer paths, verify its fresh result, then continue "
                 "the actual owner subtask. Never claim completion from a diagnosis alone."
             )
+
+    # Resolve a direct Blender owner goal to one clearly matching existing
+    # scene. This prevents the agent from repeatedly listing unrelated scenes
+    # or creating a duplicate project when the matching .blend already exists.
+    if isinstance(context, dict) and any(
+        marker in (goal_text + " " + task_instruction).casefold()
+        for marker in ("blender", "vectron", "locomotive", "train")
+    ):
+        preferred_path = str(context.get("preferred_blender_file") or "").strip()
+        preferred_valid = False
+        if preferred_path:
+            try:
+                blender_tools._existing_workspace_blend(preferred_path, WORKSPACE)
+                preferred_valid = True
+            except (OSError, ValueError, TypeError):
+                preferred_valid = False
+        if not preferred_valid:
+            candidate = preferred_blender_project_for_goal(goal_text)
+            if candidate:
+                context["preferred_blender_file"] = str(candidate.get("blend_file") or "")
+                context["preferred_blender_project_id"] = str(candidate.get("project_id") or "")
+                context["preferred_blender_project_name"] = str(candidate.get("name") or "")
+                task_instruction += (
+                    "\n\nEXISTING BLENDER TARGET: Continue editing the existing scene "
+                    + str(candidate.get("name") or "matching scene")
+                    + " at " + str(candidate.get("blend_file") or "")
+                    + ". Do not create another scene or switch to an unrelated Blender project. "
+                    "Inspect this exact file first, then make and verify a substantive geometry change."
+                )
 
     task_payload = _v2_build_task_payload(
         context,
