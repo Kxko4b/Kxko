@@ -168,6 +168,17 @@ class AgentExecutionMixin:
         path = arguments.get("path")
         if isinstance(path, str) and path.strip():
             return None
+        if getattr(self, "_task_is_new_blender_model", False):
+            return {
+                "success": False, "status": "blocked",
+                "error_type": "new_blender_asset_requires_creation",
+                "error": (
+                    "This task requests a new Blender asset, not an edit to an existing .blend. "
+                    "Do not inspect or edit an unrelated saved project. Use create_blender_scene "
+                    "to create the requested asset, then use its returned blend_file path for "
+                    "subsequent edits."
+                ),
+            }
         if "list_blender_projects" not in self.tool_specs:
             return {
                 "success": False, "status": "blocked",
