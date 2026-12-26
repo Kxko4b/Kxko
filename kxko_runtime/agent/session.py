@@ -217,6 +217,7 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
         resume_task_memory: Iterable[str] | None = None,
     ) -> AgentResult:
         started = time.monotonic()
+        self._current_task_text = " ".join(self._task_owner_texts(task))
         repo_root = Path(__file__).resolve().parents[2]
         workspace_root = repo_root / "workspace"
         named_deliverable = self._task_names_one_existing_deliverable(
