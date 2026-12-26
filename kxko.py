@@ -3909,9 +3909,12 @@ def owner_task_model_failure_fallback(messages, goals=None, context=None):
             except (ValueError, TypeError) as error:
                 print("RAIL BUILDER SOURCE REPAIR BLOCKED:", str(error)[:300])
 
-        # Match the exact pattern already used for the approved filename-only
-        # listing; "*.rbxm*" is not equivalent to "*.rbxmx" in the persisted key.
-        listing_patterns = ("*.rbxmx", "*.rbxm*", "*.lua")
+        # Reuse the canonical combined Roblox model-file listing first.
+        # "*.rbxm*" covers both .rbxm and .rbxmx and is the persisted key used
+        # by the owner-approved filename-only discovery. If it contains no
+        # relevant plugin, inspect Lua sources next; never read an unrelated
+        # binary plugin merely because it was present in the listing.
+        listing_patterns = ("*.rbxm*", "*.lua")
         listings = {}
         try:
             with database_connection() as con:
