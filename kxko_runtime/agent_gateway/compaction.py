@@ -409,7 +409,9 @@ class CompactionMixin:
                     position if position < drop_position else position - 1
                     for position in essential_positions if position != drop_position
                 }
-            kept = SupabaseToolTransport._ollama_compatible_messages(kept)
+            # This payload is a JSON transcript, not a native Ollama request.
+            # Keep tool results and their evidence; the Ollama adapter can
+            # discard unmatched tool messages when native protocol is required.
         if len(render()) > max_chars:
             for index, item in enumerate(kept):
                 content = item.get("content")
