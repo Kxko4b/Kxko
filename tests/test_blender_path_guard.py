@@ -38,6 +38,34 @@ class BlenderPathGuardTests(unittest.TestCase):
             {"path": "blender\\scene_74e4\\scene.blend"},
         ))
 
+    def test_missing_blender_path_selects_only_a_unique_task_match(self):
+        projects = [
+            {"name": "Siemens_Vectron_NS", "blend_file": "blender\\scene_a\\scene.blend"},
+            {"name": "BR648", "blend_file": "blender\\scene_b\\scene.blend"},
+        ]
+        selected = ContinuousToolAgent._select_blender_project_path(
+            projects, "Edit the Siemens Vectron NS locomotive model"
+        )
+        self.assertEqual(selected["blend_file"], projects[0]["blend_file"])
+
+    def test_missing_blender_path_does_not_guess_between_similar_projects(self):
+        projects = [
+            {"name": "ns_vectron_locomotive", "blend_file": "blender\\scene_a\\scene.blend"},
+            {"name": "Siemens_Vectron_NS", "blend_file": "blender\\scene_b\\scene.blend"},
+        ]
+        selected = ContinuousToolAgent._select_blender_project_path(
+            projects, "Continue the NS Vectron locomotive model"
+        )
+        self.assertIsNone(selected)
+
+    def test_blender_edit_tool_guidance_requires_discovery_and_exact_path(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "blender_edit",
+            {"success": False, "error": "blender_edit requires path to an existing workspace-relative .blend file."},
+        )
+        self.assertIn("list_blender_projects", guidance)
+        self.assertIn("exact", guidance)
+
     def test_guidance_redirects_model_to_discover_actual_blend_file(self):
         guidance = ContinuousToolAgent._tool_result_guidance(
             "inspect_blender_file",
