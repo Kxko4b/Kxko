@@ -45,10 +45,15 @@ class BlenderToolSchemaTests(unittest.TestCase):
 
     def test_unrelated_top_level_fields_are_not_silently_discarded(self):
         validated = []
+        def validate(action):
+            if set(action) - {"type", "scene"}:
+                raise ValueError("unsupported fields")
+            validated.append(dict(action))
+
         adapter = ActionToolAdapter(
             action_fields={"create_blender_scene": {"scene"}},
             required_fields={"create_blender_scene": {"scene"}},
-            validate_action=lambda action: validated.append(dict(action)),
+            validate_action=validate,
             execute_action=lambda action: {"success": True},
         )
         with self.assertRaises(Exception):
