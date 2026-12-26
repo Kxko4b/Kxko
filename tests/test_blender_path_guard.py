@@ -54,7 +54,7 @@ class BlenderPathGuardTests(unittest.TestCase):
             {"name": "Siemens_Vectron_NS", "blend_file": "blender\\scene_b\\scene.blend"},
         ]
         selected = ContinuousToolAgent._select_blender_project_path(
-            projects, "Continue the NS Vectron locomotive model"
+            projects, "Continue the NS Vectron model"
         )
         self.assertIsNone(selected)
 
