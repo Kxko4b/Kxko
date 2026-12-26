@@ -169,8 +169,18 @@ def validate_operations(operations):
         raise ValueError(f"operations must contain 1 to {MAX_OPERATIONS} entries.")
     clean = []
     for n, raw in enumerate(operations):
+        # Accept the common "type" spelling only for an exact supported op.
+        # Never guess topology or turn an unsupported action into a different edit.
+        if isinstance(raw, dict) and "op" not in raw and raw.get("type") in ALLOWED_OPERATIONS:
+            raw = dict(raw)
+            raw["op"] = raw.pop("type")
         if not isinstance(raw, dict) or raw.get("op") not in ALLOWED_OPERATIONS:
-            raise ValueError(f"operations[{n}] has an unsupported operation.")
+            raise ValueError(
+                f"operations[{n}] has an unsupported operation. Use 'op' with one of: "
+                + ", ".join(sorted(ALLOWED_OPERATIONS))
+                + ". For extrusion use extrude_faces, extrude_edges or extrude_vertices "
+                  "with object, indices and offset (a 3-number vector)."
+            )
         op = raw["op"]
         if set(raw) - (FIELDS[op] | {"op"}):
             raise ValueError(f"operations[{n}] contains unsupported fields.")
