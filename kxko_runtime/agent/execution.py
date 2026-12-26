@@ -93,10 +93,148 @@ class AgentExecutionMixin:
             calls.append({"id": call_id, "name": name, "arguments": parsed})
         return calls
 
+    @staticmethod
+    def _parse_blender_project_inventory(value: Any) -> list[dict[str, Any]]:
+        """Decode list_blender_projects output into validated project records."""
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return []
+        if isinstance(value, Mapping):
+            value = value.get("projects", value.get("items", []))
+        if not isinstance(value, list):
+            return []
+        projects = []
+        for item in value:
+            if not isinstance(item, Mapping):
+                continue
+            path = item.get("blend_file")
+            if not isinstance(path, str) or not path.strip() or not path.casefold().endswith(".blend"):
+                continue
+            projects.append({
+                "name": str(item.get("name") or item.get("project_id") or Path(path).parent.name),
+                "project_id": str(item.get("project_id") or ""),
+                "blend_file": path,
+                "modified": item.get("modified"),
+            })
+        return projects
+
+    @staticmethod
+    def _select_blender_project_path(projects: list[dict[str, Any]], task_text: str) -> dict[str, Any] | None:
+        """Choose only a uniquely supported target; never guess between similar scenes."""
+        if len(projects) == 1:
+            return projects[0]
+        task_normalized = re.sub(r"[^a-z0-9]+", " ", str(task_text or "").casefold()).strip()
+        task_tokens = set(task_normalized.split())
+        stop_words = {
+            "the", "and", "for", "with", "from", "into", "make", "build", "create",
+            "model", "modeling", "modelling", "edit", "modify", "improve", "continue",
+            "existing", "project", "scene", "file", "blender", "train", "locomotive",
+            "please", "this", "that", "work", "task", "current", "new",
+        }
+        task_tokens -= stop_words
+        scored: list[tuple[int, int, dict[str, Any]]] = []
+        for project in projects:
+            name = re.sub(
+                r"[^a-z0-9]+", " ",
+                (str(project.get("name") or "") + " " + str(project.get("project_id") or "")).casefold(),
+            ).strip()
+            normalized_name = " ".join(name.split())
+            if normalized_name and normalized_name in task_normalized:
+                return project
+            project_tokens = set(normalized_name.split()) - stop_words
+            overlap = len(task_tokens & project_tokens)
+            if overlap:
+                scored.append((overlap, len(project_tokens), project))
+        if not scored:
+            return None
+        scored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+        best = scored[0]
+        second_score = scored[1][0] if len(scored) > 1 else 0
+        # Require at least two meaningful matching tokens and a clear lead.
+        if best[0] >= 2 and best[0] > second_score:
+            return best[2]
+        return None
+
+    def _recover_missing_blender_path(self, call: dict[str, Any]) -> dict[str, Any] | None:
+        """Recover omitted .blend paths from live project discovery, without guessing."""
+        name = str(call.get("name") or "")
+        if name not in {"inspect_blender_file", "blender_edit", "add_blender_objects_to_file"}:
+            return None
+        arguments = call.get("arguments")
+        if not isinstance(arguments, Mapping):
+            return None
+        path = arguments.get("path")
+        if isinstance(path, str) and path.strip():
+            return None
+        if "list_blender_projects" not in self.tool_specs:
+            return {
+                "success": False, "status": "blocked",
+                "error_type": "blend_project_discovery_unavailable",
+                "error": "The Blender tool call omitted its required path and list_blender_projects is not registered. No Blender operation was executed.",
+            }
+        self._publish_progress(
+            "Discovering saved Blender projects because the edit request omitted its .blend path",
+            action="tool_recovery", outcome="started",
+        )
+        try:
+            inventory_result = self.execute_tool("list_blender_projects", {})
+            projects = self._parse_blender_project_inventory(inventory_result)
+        except Exception as error:
+            return {
+                "success": False, "status": "blocked",
+                "error_type": "blend_project_discovery_failed",
+                "error": "Could not discover Blender projects before the edit: "
+                         + type(error).__name__ + ": " + str(error)[:700],
+            }
+        if not projects:
+            return {
+                "success": False, "status": "blocked",
+                "error_type": "blend_project_not_found",
+                "error": (
+                    "The model omitted the required .blend path and project discovery found no "
+                    "existing saved Blender projects. If the owner requested a new model, use "
+                    "create_blender_scene; otherwise report that no existing target was found. "
+                    "No Blender operation was executed."
+                ),
+            }
+        selected = self._select_blender_project_path(
+            projects, getattr(self, "_current_task_text", ""),
+        )
+        if selected is None:
+            return {
+                "success": False, "status": "needs_selection",
+                "error_type": "blend_project_selection_required",
+                "requested_tool": name,
+                "projects": projects,
+                "error": (
+                    "The model omitted the required .blend path. Project discovery succeeded, "
+                    "but more than one project is plausible. Choose the project matching the "
+                    "owner's requested target, then retry the original tool with that project's "
+                    "exact blend_file value. Do not invent a path. No Blender operation was executed."
+                ),
+            }
+        repaired = dict(arguments)
+        repaired["path"] = selected["blend_file"]
+        call["arguments"] = repaired
+        call["path_recovery"] = {
+            "project_name": selected["name"],
+            "blend_file": selected["blend_file"],
+            "method": "unique_task_match" if len(projects) > 1 else "only_saved_project",
+        }
+        self._publish_progress(
+            "Resolved the missing Blender target to " + selected["name"],
+            action="tool_recovery", outcome="completed",
+        )
+        return None
+
     def _execute_one(self, call: dict[str, Any]) -> tuple[dict[str, Any], Any]:
         name = call["name"]
         arguments = call.get("arguments")
-        preflight_error = self._preflight_tool_arguments(name, arguments)
+        path_recovery_result = self._recover_missing_blender_path(call)
+        arguments = call.get("arguments")
+        preflight_error = path_recovery_result or self._preflight_tool_arguments(name, arguments)
         spec = self.tool_specs.get(name)
         cache_key = None
         operation = arguments.get("operation") if name == "roblox_studio" and isinstance(arguments, Mapping) else None
@@ -298,11 +436,20 @@ class AgentExecutionMixin:
             isinstance(result, Mapping)
             and result.get("error_type") == "new_blender_asset_requires_creation"
         )
-        control_flow_blocked = guard_blocked or task_guidance_blocked
+        control_flow_blocked = guard_blocked or task_guidance_blocked or (
+            isinstance(result, Mapping)
+            and result.get("error_type") in {
+                "blend_project_selection_required", "blend_project_discovery_unavailable",
+                "blend_project_discovery_failed", "blend_project_not_found",
+            }
+        )
         if guard_blocked:
             self._repeat_guard_streak += 1
         else:
             self._repeat_guard_streak = 0
+        if call.get("path_recovery") and isinstance(result, Mapping):
+            result = dict(result)
+            result["blender_target_resolution"] = call["path_recovery"]
         try:
             failed = bool(self.is_tool_failure(result))
         except Exception:
