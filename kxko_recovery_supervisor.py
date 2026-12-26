@@ -224,6 +224,19 @@ def diagnosis_is_safe_to_resume(analysis: Any, item: dict[str, Any] | None = Non
     a concrete non-code recovery plan. The task-side resume path still starts a
     fresh conversation and is bounded by the per-task loop-resume counter.
     """
+    reason = str((item or {}).get("reason") or "").casefold()
+    if reason in {
+        "read_only_no_progress_loop",
+        "repeated_identical_tool_failure",
+    } and not (
+        isinstance(analysis, dict)
+        and analysis.get("code_change_required") is True
+    ):
+        # A diagnosis-only handoff cannot repair a loop whose defining problem
+        # is that the agent keeps repeating the same operation. Require a real
+        # code change or a separately verified repair before resuming it.
+        return False
+
     return (
         isinstance(analysis, dict)
         and str(analysis.get("confidence") or "").casefold() == "high"
