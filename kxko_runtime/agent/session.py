@@ -255,6 +255,19 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": task},
         ])
+        # Recovery nudges live in the durable transcript. Restore their count
+        # across process/session restarts so a stalled Blender task does not
+        # append the same two instructions on every scheduler dispatch.
+        if self._requires_blender_geometry:
+            self._concrete_progress_nudges = min(
+                2,
+                sum(
+                    1 for message in messages
+                    if isinstance(message, Mapping)
+                    and message.get("role") == "system"
+                    and "The owner requested Blender modeling, but no successful Blender geometry" in str(message.get("content") or "")
+                ),
+            )
         # Public work updates are short action summaries, not private reasoning.
         if messages and messages[0].get("role") == "system":
             messages[0] = {
