@@ -204,13 +204,11 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                     result["fallback_reason"] = "native_gateway_cooldown"
                     return result
                 except Exception as hosted_error:
-                    print(
-                        "KXKO HOSTED FALLBACK FAILED; switching to local Ollama:",
-                        str(hosted_error)[:700],
-                    )
+                    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                        print("KXKO HOSTED FALLBACK FAILED; switching to local Ollama:", str(hosted_error)[:700])
                     result = self._local_ollama_decision(messages, tools)
                     result["fallback_from"] = "hosted_ai_assist"
-                    result["fallback_reason"] = str(hosted_error)[:700]
+                    result["fallback_reason"] = "hosted_provider_unavailable"
                     result["local_fallback"] = True
                     return result
             primary = self.model
@@ -422,13 +420,11 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                     or "HTTP 403" in hosted_message
                 ):
                     raise
-                print(
-                    "KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:",
-                    str(hosted_error)[:700],
-                )
+                if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                    print("KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:", str(hosted_error)[:700])
                 result = self._local_ollama_decision(messages, tools)
                 result["fallback_from"] = "hosted_ai_assist"
-                result["fallback_reason"] = str(hosted_error)[:700]
+                result["fallback_reason"] = "hosted_providers_unavailable"
                 result["local_fallback"] = True
                 self._assist_only = True
                 self._fallback_turns = 0
