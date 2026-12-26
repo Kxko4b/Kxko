@@ -4,6 +4,7 @@ Tool success is a small execution signal, never proof of task quality. Human
 feedback and independent evaluators can add stronger, explicitly labelled
 signals later. This module deliberately does not train models automatically.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import sqlite3
@@ -60,13 +61,18 @@ class LearningStore:
     def __init__(self, database_path):
         self.database_path = str(database_path)
 
+    @contextmanager
     def _connect(self):
         from pathlib import Path
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(self.database_path, timeout=10)
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA)
-        return con
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.executescript(SCHEMA)
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def record_tool_result(self, action, result, task_id=None):
         action = action if isinstance(action, dict) else {}
