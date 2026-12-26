@@ -420,6 +420,37 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
             if isinstance(item, dict)
         ]
 
+    # A new owner request can explicitly exclude the topic of the previous
+    # conversation. In that case, old project state and integration snapshots
+    # are actively misleading, so retain only the latest owner instruction.
+    latest_owner_text = ""
+    if owner_task_messages and isinstance(owner_task_messages[-1], (list, tuple)) and len(owner_task_messages[-1]) > 3:
+        latest_owner_text = str(owner_task_messages[-1][3]).casefold()
+    excludes_previous_topic = bool(re.search(
+        r"\b(?:not|no|never|shouldn't|should not|doesn't|does not|isn't|is not)\b"
+        r".{0,100}\b(?:trains?|blender|roblox|rail builder|previous project|old task)\b",
+        latest_owner_text,
+    ))
+    if excludes_previous_topic:
+        for key in (
+            "previous_file_read", "previous_blender_inspection",
+            "previous_roblox_explorer", "previous_roblox_script_read",
+            "previous_roblox_action", "projects", "active_project_focus",
+            "active_and_previous_goals", "workspace", "recent_history",
+            "recent_actions", "previous_evaluations", "recently_failed_actions",
+        ):
+            compact.pop(key, None)
+        # Keep the latest owner statement but not stale assistant replies or
+        # earlier instructions from the conversation being replaced.
+        if isinstance(conversation, list):
+            compact["recent_phone_conversation"] = [
+                {
+                    "speaker": str(conversation[-1].get("speaker", ""))[:30],
+                    "time": str(conversation[-1].get("time", ""))[:60],
+                    "text": str(conversation[-1].get("text", ""))[:1000],
+                }
+            ] if conversation and isinstance(conversation[-1], dict) else []
+
     # These integration-specific snapshots carry information that is not
     # present in the generic project/goal summary.
     special_limits = {
