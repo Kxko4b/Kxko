@@ -1271,6 +1271,16 @@ def owner_message_requires_action(messages):
         return False
     body = split_desktop_request_body(messages[-1][3])[0].strip().casefold()
     body = re.sub(r"\bu\b", "you", body)
+    # Short plugin-status reports are actionable even without an imperative.
+    if rail_builder_plugin_visibility_issue(messages):
+        return True
+    # Keep ordinary comprehension questions in the conversational handler.
+    if re.match(
+        r"^(?:do|did|are|were|have|has|is|was)\s+you\s+"
+        r"(?:understand|know|remember|mean|think|agree|see)\b",
+        body,
+    ):
+        return False
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_task":
         return True
     if len(messages[-1]) >= 3 and messages[-1][2] == "desktop_chat" and desktop_message_requests_execution(body):
