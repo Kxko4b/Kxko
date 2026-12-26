@@ -1792,11 +1792,12 @@ def run_approved_phone_action(permissions, budget):
                 ):
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()
-                result = execute_action(
-                    action, budget=budget,
-                    approved_path=str(authorized_path) if authorized_path is not None else None,
-                    approved_permission=approved_launch or approved_browser_open,
-                )
+                execute_kwargs = {"budget": budget}
+                if authorized_path is not None:
+                    execute_kwargs["approved_path"] = str(authorized_path)
+                if approved_launch or approved_browser_open:
+                    execute_kwargs["approved_permission"] = True
+                result = execute_action(action, **execute_kwargs)
                 outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
             result = "Action failed: " + str(error)
@@ -1820,7 +1821,11 @@ def run_approved_phone_action(permissions, budget):
         # captured and attached to its original agent conversation.
         try:
             PHONE.request("ack_permissions", ids=[request_id])
-        except (PhoneBridgeError, TypeError, ValueError, OSError) as ack_error:
+        except (PhoneBridgeError, TypeError, ValueError, OSError, AttributeError) as ack_error:
+            # Test doubles and older bridge implementations may not expose
+            # the optional acknowledgement endpoint. The exact action result
+            # has already been persisted, so this must not turn success into
+            # an exception or cause the operation to be replayed.
             print("APPROVED ACTION ACK FAILED:", redact_sensitive(str(ack_error))[:300])
         if outcome == "failed":
             queue_phone_notification(
