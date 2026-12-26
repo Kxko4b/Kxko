@@ -52,7 +52,7 @@ def owner_task_replaces_active_work(messages):
     # Comprehension questions are conversational, not task replacements.
     if re.match(
         r"^(?:do|did|are|were|have|has|is|was)\s+you\s+"
-        r"(?:understand|know|remember|mean|think|agree|see)\\b",
+        r"(?:understand|know|remember|mean|think|agree|see)\b",
         body,
     ):
         return False
