@@ -10301,21 +10301,24 @@ def autonomous_cycle(run_deadline=None):
     print("  Workspace files discovered:", len(files))
     if memory:
         print("  Latest activity:", str(memory[0][1]), "-", str(memory[0][2])[:140])
-    print("-" * 58)
-    print("INTERNAL DIAGNOSTICS")
-    diagnostic_snapshot = {
-        "workspace_file_count": len(files),
-        "workspace_sample": [str(item) for item in files[:8]],
-        "active_goal_count": len(goals),
-        "active_project_count": len(projects),
-        "project_task_counts": {str(project.get("name", "Unnamed project")): len(project.get("tasks", [])) for project in projects[:5]},
-        "recent_activity_categories": [str(item[1]) for item in memory[:5]],
-        "previous_evaluations": [str(item[0])[:180] for item in previous_evaluations[:2]],
-    }
-    print(json.dumps(diagnostic_snapshot, ensure_ascii=True, indent=2))
-    print("-" * 58)
-    print("MODEL ROUTING")
-    print("Every MODEL ATTEMPT line shows provider, model, credential label, outcome, status, duration and reason.")
+    # Detailed runtime internals belong in the developer console, not the
+    # normal owner-facing activity stream. Opt in explicitly when debugging.
+    if os.environ.get("KXKO_DEBUG_DIAGNOSTICS", "").strip().casefold() in {"1", "true", "yes", "on"}:
+        print("-" * 58)
+        print("INTERNAL DIAGNOSTICS")
+        diagnostic_snapshot = {
+            "workspace_file_count": len(files),
+            "workspace_sample": [str(item) for item in files[:8]],
+            "active_goal_count": len(goals),
+            "active_project_count": len(projects),
+            "project_task_counts": {str(project.get("name", "Unnamed project")): len(project.get("tasks", [])) for project in projects[:5]},
+            "recent_activity_categories": [str(item[1]) for item in memory[:5]],
+            "previous_evaluations": [str(item[0])[:180] for item in previous_evaluations[:2]],
+        }
+        print(json.dumps(diagnostic_snapshot, ensure_ascii=True, indent=2))
+        print("-" * 58)
+        print("MODEL ROUTING")
+        print("Detailed provider attempts are available in the developer diagnostics log.")
     # Do not re-enter the continuous model session every one-second scheduler
     # tick while this exact owner goal is paused for owner review. A new owner
     # inbox message is allowed through so an explicit decision can resume it.
