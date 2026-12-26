@@ -1799,11 +1799,12 @@ def run_approved_phone_action(permissions, budget):
                 ):
                     raise ValueError("This permission is not for an eligible one-time action.")
                 budget.begin_selected_action()
-                execute_kwargs = {"budget": budget}
+                execute_kwargs = {
+                    "budget": budget,
+                    "approved_permission": approved_launch or approved_browser_open,
+                }
                 if authorized_path is not None:
                     execute_kwargs["approved_path"] = str(authorized_path)
-                if approved_launch or approved_browser_open:
-                    execute_kwargs["approved_permission"] = True
                 result = execute_action(action, **execute_kwargs)
                 outcome = "failed" if action_result_failed(result) else "succeeded"
         except Exception as error:
