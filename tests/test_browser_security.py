@@ -1,5 +1,7 @@
 ﻿import socket
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import browser_tools
@@ -100,7 +102,9 @@ class BrowserSecurityTests(unittest.TestCase):
         self.assertIn(b"403 Network Request Blocked", response)
 
     def test_config_defaults_keep_browser_limits_bounded(self):
-        config = kxko.load_config()
+        # Do not let a developer's real config.json change the test defaults.
+        with tempfile.TemporaryDirectory() as directory:
+            config = kxko.load_config(Path(directory) / "missing-config.json")
         browser = kxko.browser_settings(config)
         self.assertEqual(browser["max_response_bytes"], 2000000)
         self.assertLessEqual(browser["max_requests_per_action"], 500)
