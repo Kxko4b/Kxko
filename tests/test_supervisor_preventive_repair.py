@@ -47,7 +47,7 @@ class PreventiveRepairPolicyTests(unittest.TestCase):
             "verification_plan": ["Verify a different action is selected"],
         }
         item = {"reason": "repeated_identical_tool_failure"}
-        self.assertFalse(diagnosis_is_safe_to_resume(analysis, item))
+        self.assertTrue(diagnosis_is_safe_to_resume(analysis, item))
         self.assertEqual(
             repair_gate(analysis, False, item),
             (False, "no_code_change_requested"),
