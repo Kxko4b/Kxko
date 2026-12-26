@@ -121,32 +121,36 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             original_db = root / "legacy-source.db"
-            with sqlite3.connect(original_db) as con:
-                con.execute(
-                    "CREATE TABLE events (id INTEGER PRIMARY KEY, time TEXT, category TEXT, content TEXT)"
-                )
-                con.execute(
-                    "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, description TEXT, status TEXT)"
-                )
-                con.execute(
-                    "CREATE TABLE projects (id INTEGER PRIMARY KEY, created TEXT, name TEXT, description TEXT, status TEXT)"
-                )
-                con.execute(
-                    "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
-                    (kxko.now(), "identity", "existing identity"),
-                )
-                con.execute(
-                    "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
-                    (kxko.now(), "result", "existing result"),
-                )
-                con.execute(
-                    "INSERT INTO goals(created, description, status) VALUES (?, ?, ?)",
-                    (kxko.now(), "existing goal", "active"),
-                )
-                con.execute(
-                    "INSERT INTO projects(created, name, description, status) VALUES (?, ?, ?, ?)",
-                    (kxko.now(), "existing project", "existing project data", "active"),
-                )
+            # sqlite3.Connection's context manager commits/rolls back but
+            # does not close the handle. Close explicitly so Windows can
+            # remove the temporary directory after the migration assertions.
+            with contextlib.closing(sqlite3.connect(original_db)) as con:
+                with con:
+                    con.execute(
+                        "CREATE TABLE events (id INTEGER PRIMARY KEY, time TEXT, category TEXT, content TEXT)"
+                    )
+                    con.execute(
+                        "CREATE TABLE goals (id INTEGER PRIMARY KEY, created TEXT, description TEXT, status TEXT)"
+                    )
+                    con.execute(
+                        "CREATE TABLE projects (id INTEGER PRIMARY KEY, created TEXT, name TEXT, description TEXT, status TEXT)"
+                    )
+                    con.execute(
+                        "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                        (kxko.now(), "identity", "existing identity"),
+                    )
+                    con.execute(
+                        "INSERT INTO events(time, category, content) VALUES (?, ?, ?)",
+                        (kxko.now(), "result", "existing result"),
+                    )
+                    con.execute(
+                        "INSERT INTO goals(created, description, status) VALUES (?, ?, ?)",
+                        (kxko.now(), "existing goal", "active"),
+                    )
+                    con.execute(
+                        "INSERT INTO projects(created, name, description, status) VALUES (?, ?, ?, ?)",
+                        (kxko.now(), "existing project", "existing project data", "active"),
+                    )
 
             workspace = root / "workspace"
             workspace.mkdir()
