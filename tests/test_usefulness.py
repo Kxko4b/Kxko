@@ -163,7 +163,10 @@ class UsefulnessFixesTests(unittest.TestCase):
                 provider.generate_json(
                     "sys",
                     {},
-                    required_fields=("assessment", "usefulness", "next_direction"),
+                    # Keep this as an ordinary generation request so the
+                    # bounded structured-decision path does not intentionally
+                    # skip retries. The retry must echo the caller's exact fields.
+                    required_fields=("assessment", "reason"),
                 )
         retry_text = captured[1]["messages"][-1]["content"]
         self.assertIn("assessment", retry_text)
