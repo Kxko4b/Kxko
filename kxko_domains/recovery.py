@@ -332,8 +332,17 @@ def _v2_owner_status_reply(result, goal_text):
         return redact_sensitive(content).strip()[:4000]
 
     status = str(value("status", "paused") or "paused")
-    reason = redact_sensitive(str(value("reason", "") or "")).strip()[:500]
+    reason = str(value("reason", "") or "").strip().casefold()
     goal = str(goal_text or "the active task").strip()[:240]
+    # Internal transport/provider diagnostics are for the developer console,
+    # never the owner-facing chat. In particular, never repeat upstream
+    # billing or quota advice as if it were a required owner action.
+    provider_unavailable = any(marker in reason for marker in (
+        "provider", "gateway", "openrouter", "groq", "gemini", "cohere",
+        "requesty", "rate limit", "quota", "http 429", "http 502",
+        "http 503", "http 504", "credit", "billing", "ollama",
+        "model_transport_failed",
+    ))
     if status == "approval_required":
         return (
             "I’m paused at an owner-permission checkpoint while I verify the live status "
@@ -341,10 +350,21 @@ def _v2_owner_status_reply(result, goal_text):
             "operation. I’ll continue once its permission state is resolved."
         )
     if status == "paused":
-        detail = "Reason: " + reason if reason else "The current work cycle reached a safe pause."
+        if provider_unavailable:
+            return (
+                "I’m temporarily unable to continue " + goal +
+                " because the AI service is unavailable. Your task and progress checkpoint "
+                "are preserved; no payment or account changes are needed."
+            )
+        if "blender_geometry_not_changed" in reason:
+            return (
+                "I couldn't verify a real geometry change in the current Blender session for "
+                + goal + ". The task is saved; the next attempt must inspect the existing scene "
+                "and diagnose the failed edit before trying a different modelling action."
+            )
         return (
-            "I had to pause " + goal + ". " + detail +
-            " The task checkpoint is saved, so I can resume without starting over."
+            "I’ve paused " + goal + " at a safe checkpoint. Your progress is preserved, "
+            "and I’ll continue from that point rather than starting over."
         )
     if status == "cancelled":
         return "I stopped the current session for " + goal + ". No further operation was started."
@@ -354,5 +374,7 @@ def _v2_owner_status_reply(result, goal_text):
             " ended, but it did not return a written summary. I’m checking the saved activity "
             "before claiming the work is complete."
         )
-    detail = "Reason: " + reason if reason else "No additional detail was returned."
-    return "The session for " + goal + " ended with status " + status + ". " + detail
+    return (
+        "The session for " + goal + " ended before completion. The saved task checkpoint "
+        "is preserved, and no completion is being claimed."
+    )
