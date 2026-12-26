@@ -381,11 +381,24 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                 # this exact conversation alive, checkpoint new messages, and
                 # re-sample resources between short waits. Other resource
                 # denials remain ordinary pause conditions.
+                # A critical-resource wait must be bounded. Keep polling the
+                # owner and allow a short recovery window, but never leave a
+                # persistent task spinning forever when memory cannot recover.
+                resource_wait_checks = 0
                 while (
                     isinstance(resource_state, Mapping)
                     and resource_state.get("allow_work") is False
                     and resource_state.get("wait_for_recovery") is True
                 ):
+                    resource_wait_checks += 1
+                    if resource_wait_checks >= 3:
+                        resource_state = dict(resource_state)
+                        resource_state["wait_for_recovery"] = False
+                        resource_state["reason"] = (
+                            str(resource_state.get("reason") or "critical resource pressure")
+                            + "; recovery was not observed after 3 consecutive samples"
+                        )
+                        break
                     messages = self._inject_live_owner_messages(
                         task_id=task_id, messages=messages, model=model,
                         turns=turns, tool_calls=tool_calls_total,
