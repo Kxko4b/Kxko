@@ -204,7 +204,7 @@ class MigrationTests(unittest.TestCase):
                         "SELECT protected FROM events WHERE category='identity' AND content='existing identity'"
                     ).fetchone()[0]
                     migrated_updated = con.execute(
-                        "SELECT updated FROM goals WHERE description='migration goal'"
+                        "SELECT updated FROM goals WHERE description='existing goal'"
                     ).fetchone()[0]
                     versions = con.execute(
                         "SELECT version FROM schema_migrations ORDER BY version"
@@ -220,7 +220,7 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(goals_after, goals_before)
                 self.assertEqual(projects_after, projects_before)
                 self.assertEqual(migrated_identity, 1)
-                self.assertEqual(migrated_updated, goals_before[-1][1])
+                self.assertEqual(migrated_updated, goals_before[0][1])
                 self.assertEqual(versions, [(1,), (2,), (3,)])
                 self.assertEqual(phone_tables, {"phone_outbox", "phone_inbox"})
 
