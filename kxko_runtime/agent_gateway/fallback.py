@@ -69,6 +69,7 @@ class FallbackMixin:
                 status = getattr(response, "status", 200)
         except urllib.error.HTTPError as error:
             raw = error.read().decode("utf-8", errors="replace")
+            error.close()
             try:
                 error_payload = json.loads(raw)
                 detail = error_payload.get("error") or error_payload.get("message") or raw[:3000]
