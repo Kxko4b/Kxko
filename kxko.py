@@ -9386,13 +9386,14 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             }
         else:
             resume_messages.insert(0, {"role": "system", "content": system_prompt})
-    print(
-        "KXKO V2 CONTINUOUS AGENT:",
-        "resuming saved conversation" if resume_messages else "starting one task conversation",
-        "| profile=" + profile + "| model=" + str(pinned_model or selected_model),
-        "| tools=" + str(len(agent_tools)),
-        "| registered_capabilities=" + str(len(capabilities)),
-    )
+    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+        print(
+            "KXKO V2 CONTINUOUS AGENT:",
+            "resuming saved conversation" if resume_messages else "starting one task conversation",
+            "| profile=" + profile + "| requested_model=" + str(pinned_model or selected_model),
+            "| tools=" + str(len(agent_tools)),
+            "| registered_capabilities=" + str(len(capabilities)),
+        )
 
     result = agent.run(
         system_prompt=system_prompt,
@@ -9446,14 +9447,15 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         "final": result.content[:4000],
     })
     _v2_record_session_diary(runtime_task_id, goal_text, result)
-    print(
-        "KXKO V2 TASK RESULT:",
-        result.status,
-        "| model=" + str(result.model),
-        "| turns=" + str(result.turns),
-        "| tool_calls=" + str(result.tool_calls),
-        "| reason=" + str(result.reason or ""),
-    )
+    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+        print(
+            "KXKO V2 TASK RESULT:",
+            result.status,
+            "| actual_model=" + str(result.model),
+            "| turns=" + str(result.turns),
+            "| tool_calls=" + str(result.tool_calls),
+            "| reason=" + str(result.reason or ""),
+        )
 
     if result.status == "approval_required" and approval_state:
         last_tool_id = None
