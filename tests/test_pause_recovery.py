@@ -131,6 +131,33 @@ class CompletionStallTests(unittest.TestCase):
 
 
 
+class BlenderToolPinningTests(unittest.TestCase):
+    def test_blender_edit_paths_are_pinned_to_selected_owner_scene(self):
+        context = {
+            "preferred_blender_file": "blender/scene_siemens/scene.blend",
+            "preferred_blender_project_id": "scene_siemens",
+        }
+        args = kxko.pin_blender_tool_arguments(
+            "blender_edit",
+            {"path": "blender/other/scene.blend", "operations": [{"op": "move_object"}]},
+            context,
+        )
+        self.assertEqual(args["path"], context["preferred_blender_file"])
+        self.assertEqual(args["operations"], [{"op": "move_object"}])
+
+    def test_incremental_blender_project_id_is_pinned(self):
+        context = {
+            "preferred_blender_file": "blender/scene_siemens/scene.blend",
+            "preferred_blender_project_id": "scene_siemens",
+        }
+        args = kxko.pin_blender_tool_arguments(
+            "add_blender_objects",
+            {"project_id": "scene_unrelated", "objects": []},
+            context,
+        )
+        self.assertEqual(args["project_id"], "scene_siemens")
+
+
 class BlenderProjectSelectionTests(unittest.TestCase):
     def test_selects_matching_siemens_vectron_scene_over_unrelated_scenes(self):
         scenes = [
