@@ -531,15 +531,17 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                         model = returned_model or model
                     except Exception as retry_error:
                         diagnostic = str(retry_error)[:2200]
-                        print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
-                        reason = "model_transport_failed_after_nvidia_escalation: " + diagnostic
+                        if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                            print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                        reason = "model_transport_failed_after_nvidia_escalation"
                         self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                          tool_calls=tool_calls_total, status="paused", reason=reason)
                         return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
                 else:
                     diagnostic = str(error)[:2200]
-                    print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
-                    reason = "model_transport_failed: " + diagnostic
+                    if os.environ.get("KXKO_DEBUG_PROVIDER_ROUTING", "").strip().casefold() in {"1", "true", "yes", "on"}:
+                        print("KXKO PROVIDER DIAGNOSTICS:", diagnostic)
+                    reason = "model_transport_failed"
                     self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
                                      tool_calls=tool_calls_total, status="paused", reason=reason)
                     return AgentResult("paused", last_content, model, turns, tool_calls_total, messages, reason)
