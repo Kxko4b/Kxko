@@ -7001,6 +7001,22 @@ def _v2_deliver_owner_status_reply(task_id, owner_task_messages, goal_text, stat
     return False
 
 
+def pin_blender_tool_arguments(tool_name, arguments, context):
+    """Keep Blender edits attached to the existing scene selected for the owner goal."""
+    args = dict(arguments) if isinstance(arguments, dict) else {}
+    if not isinstance(context, dict):
+        return args
+    preferred_path = str(context.get("preferred_blender_file") or "").strip()
+    preferred_id = str(context.get("preferred_blender_project_id") or "").strip()
+    if not preferred_path:
+        return args
+    if tool_name in {"inspect_blender_file", "blender_edit", "add_blender_objects_to_file"}:
+        args["path"] = preferred_path
+    elif tool_name == "add_blender_objects" and preferred_id:
+        args["project_id"] = preferred_id
+    return args
+
+
 def preferred_blender_project_for_goal(goal_text, discovered=None):
     """Choose one existing Blender scene only when its name clearly matches the owner goal."""
     goal = str(goal_text or "").casefold()
@@ -8033,6 +8049,10 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     agent_tools.extend(custom_tool_specs)
 
     def execute_agent_tool(name, arguments):
+        # The selected existing Blender scene is authoritative for this owner
+        # task. Ignore model-generated alternate paths/project IDs so edits do
+        # not drift between duplicate or unrelated .blend files.
+        arguments = pin_blender_tool_arguments(name, arguments, context)
         if name == "self_edit_source":
             operation = str(arguments.get("operation") or "").strip()
             path = str(arguments.get("path") or "")
