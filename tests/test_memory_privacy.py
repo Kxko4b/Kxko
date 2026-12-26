@@ -201,7 +201,7 @@ class MigrationTests(unittest.TestCase):
                         "SELECT id, created, name, description, status FROM projects ORDER BY id"
                     ).fetchall()
                     migrated_identity = con.execute(
-                        "SELECT protected FROM events WHERE category='identity' AND content='migration identity'"
+                        "SELECT protected FROM events WHERE category='identity' AND content='existing identity'"
                     ).fetchone()[0]
                     migrated_updated = con.execute(
                         "SELECT updated FROM goals WHERE description='migration goal'"
