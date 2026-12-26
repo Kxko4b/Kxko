@@ -3570,10 +3570,21 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     persistent_blend_goal = ".blend" in owner_text and any(
         word in owner_text for word in ("model", "modeling", "modelling", "blender")
     )
-    persistent_roblox_goal = (
-        roblox_plugin_repair_requested(owner_task_messages, goals)
-        or roblox_game_development_requested(owner_task_messages, goals)
+    incoming_roblox_work = bool(
+        owner_task_active
+        and (
+            roblox_plugin_repair_requested(owner_task_messages, goals)
+            or roblox_game_development_requested(owner_task_messages, goals)
+        )
     )
+    active_roblox_goal = any(
+        isinstance(goal, (list, tuple))
+        and len(goal) >= 3
+        and str(goal[2]).casefold() == "active"
+        and "roblox" in str(goal[1] or "").casefold()
+        for goal in (goals or [])
+    )
+    persistent_roblox_goal = incoming_roblox_work or active_roblox_goal
     if not owner_task_active and not persistent_blend_goal and not persistent_roblox_goal:
         return action
     action_type = action.get("type") if isinstance(action, dict) else ""
@@ -3692,8 +3703,8 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         }
 
     decision["summary"] = (
-        "The Roblox game plan already exists. Inspect the currently open Roblox Studio "
-        "window and its visible state before choosing the next concrete in-Studio action."
+        "The Roblox game plan already exists. Inspect Roblox Studio by checking the "
+        "currently open window and its visible state before choosing the next concrete action."
     )
     return {"type": "observe_desktop"}
 
@@ -6087,7 +6098,7 @@ Treat the tools as a broad capability set: research, coding, file work, planning
 AVAILABLE ACTIONS (use exact JSON fields):
 - write_file: {"type":"write_file","path":"relative/new-file","content":"..."}
 - edit_file: {"type":"edit_file","path":"relative/existing-text-file","content":"complete updated text"}
-- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html and return its URL; then open that exact URL with browser_open; no approval is needed and no shell command is executed)
+- preview_website: {"type":"preview_website"} (start a loopback-only static server for workspace/index.html on 127.0.0.1 and return its exact URL; then open that exact URL with browser_open; no approval is needed and no shell command is executed)
 - read_file: {"type":"read_file","path":"relative/path"}
 Use read_file to inspect existing source files. Use edit_file to update an existing HTML, CSS, JavaScript or other supported text file. Use write_file only for a new file. If previous_file_read is supplied, use that content instead of re-reading the same path.
 - list_external_files: {"type":"list_external_files","path":"C:\\path\\to\\existing\\directory","pattern":"*"} (READ-ONLY; lists filenames, relative paths, and sizes in an existing directory accessible to the signed-in Windows account. It never returns file contents. Use filename-only globs such as "*", "*.lua", "*.py", or "*.rbxmx". A missing or inaccessible path is a normal discovery result, not a tool failure; choose an existing parent/nearby location or report that the directory is absent. Use read_file to read a specific file; no approval is required.)
