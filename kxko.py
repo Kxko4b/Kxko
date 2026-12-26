@@ -3490,7 +3490,7 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
     """Keep the explicit Roblox task moving when a small model emits invalid or looping actions."""
     owner_text = " ".join(str(row[3]) for row in owner_task_messages if len(row) > 3).casefold()
     active_goal_text = " ".join(
-        str(goal[1]) for goal in goals
+        str(goal[1]) for goal in (goals or [])
         if isinstance(goal, (list, tuple)) and len(goal) > 2 and goal[2] == "active"
     ).casefold()
     if not owner_text:
