@@ -230,6 +230,26 @@ class ActionToolAdapter:
         if not isinstance(arguments, dict):
             return {"success": False, "error": "Tool arguments must be an object."}
         action = {"type": name, **arguments}
+        # Recover a common small-model wrapper mistake without dropping geometry:
+        # create_blender_scene requires {"scene": {...}}, while some local models
+        # put the scene's objects directly at the top level.
+        if (
+            name == "create_blender_scene"
+            and "scene" not in action
+            and isinstance(action.get("objects"), list)
+            and set(action).issubset({
+                "type", "objects", "name", "camera", "lights", "world_color", "render"
+            })
+        ):
+            action["scene"] = {
+                "name": action.pop("name", "Kxko Blender Scene"),
+                "objects": action.pop("objects"),
+                **{
+                    key: action.pop(key)
+                    for key in ("camera", "lights", "world_color", "render")
+                    if key in action
+                },
+            }
         if name == "roblox_studio":
             operation = action.get("operation")
             if operation == "execute":
