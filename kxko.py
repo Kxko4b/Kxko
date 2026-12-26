@@ -2455,6 +2455,8 @@ class AIProvider:
                 detail = error.read().decode("utf-8", errors="replace").strip()
             except Exception:
                 detail = ""
+            finally:
+                error.close()
             message = "HTTP " + str(error.code)
             if detail:
                 message += ": " + detail[:24000]
