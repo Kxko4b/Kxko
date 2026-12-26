@@ -24,7 +24,7 @@ class ConfigurationIntegrationTests(unittest.TestCase):
             self.assertEqual(config["max_tokens"], 900)
             self.assertEqual(config["memory"]["max_events"], 10000)
             self.assertEqual(config["browser"]["max_response_bytes"], 2000000)
-            self.assertEqual(config["execution_limits"]["max_cycles_per_run"], 100)
+            self.assertEqual(config["execution_limits"]["max_cycles_per_run"], kxko.DEFAULT_EXECUTION_LIMITS["max_cycles_per_run"])
             self.assertEqual(path.read_bytes(), before)
 
     def test_config_rejects_remote_provider_endpoint_and_unbounded_values(self):
@@ -75,7 +75,8 @@ class ConfigurationIntegrationTests(unittest.TestCase):
             def read(self):
                 return json.dumps({"message": {"content": "{\"ready\": true}"}}).encode("utf-8")
 
-        config = kxko.load_config()
+        with tempfile.TemporaryDirectory() as directory:
+            config = kxko.load_config(Path(directory) / "missing-config.json")
         provider = kxko.AIProvider(config)
         with patch("kxko.urllib.request.urlopen", return_value=Response()) as request:
             self.assertEqual(provider.generate_json("system", {"ping": "local"}), {"ready": True})
