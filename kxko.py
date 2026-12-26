@@ -1401,13 +1401,14 @@ def should_consolidate_website_projects(owner_task_messages, goals):
         and "roblox" in str(goal[1] or "").casefold()
         for goal in (goals or [])
     )
+    incoming_owner_text = " ".join(
+        str(row[3]) for row in (owner_task_messages or [])
+        if isinstance(row, (list, tuple)) and len(row) > 3
+    ).casefold()
     incoming_roblox_task = bool(
         owner_task_messages
         and owner_message_requires_action(owner_task_messages)
-        and (
-            roblox_plugin_repair_requested(owner_task_messages, goals)
-            or roblox_game_development_requested(owner_task_messages, goals)
-        )
+        and ("roblox" in incoming_owner_text or "rail builder" in incoming_owner_text)
     )
     return not (active_roblox_goal or incoming_roblox_task)
 
