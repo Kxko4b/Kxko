@@ -3563,7 +3563,11 @@ def apply_owner_task_action_fallback(action, decision, owner_task_active, owner_
         action["path"] = blend_filename
         return action
 
-    if "roblox" not in owner_text and not persistent_roblox_goal:
+    # A generic active task that merely mentions Roblox (for example,
+    # "What do you think about Roblox?") is not permission to take over the
+    # action. Roblox-specific fallback is reserved for a verified repair or
+    # game-development goal.
+    if not persistent_roblox_goal:
         return action
 
     # If the owner-approved XML source is already cached, bypass another model
@@ -7635,18 +7639,20 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         else:
             print("KXKO V2: automatically approved action failed; it remains claimed and will not be replayed.")
 
+    def execute_v2_action(action):
+        # Keep the ordinary executor contract minimal. Only the narrowly
+        # authorised Rail Builder edit path needs the optional approved_path
+        # argument; passing approved_path=None breaks compatible executors
+        # and test doubles that correctly accept only (action, budget).
+        kwargs = {"budget": v2_budget}
+        if is_kxko_rail_builder_plugin_edit_target(action):
+            kwargs["approved_path"] = str(external_path_target(action))
+        return execute_action(action, **kwargs)
+
     adapter = ActionToolAdapter(
         action_fields=tool_fields,
         validate_action=validate_action,
-        execute_action=lambda action: execute_action(
-            action,
-            budget=v2_budget,
-            approved_path=(
-                str(external_path_target(action))
-                if is_kxko_rail_builder_plugin_edit_target(action)
-                else None
-            ),
-        ),
+        execute_action=execute_v2_action,
         preflight=preflight,
         descriptions=descriptions,
         parallel_safe=parallel_safe,
