@@ -136,7 +136,7 @@ class UsefulnessFixesTests(unittest.TestCase):
         self.assertIn("previous_file_read", kxko.SYSTEM)
 
     def test_json_retry_mentions_actual_required_fields(self):
-        class Response:
+        class InventoryResponse:
             def __enter__(self):
                 return self
 
@@ -144,33 +144,51 @@ class UsefulnessFixesTests(unittest.TestCase):
                 return False
 
             def read(self):
-                return json.dumps({"message": {"content": "not json"}}).encode()
+                return json.dumps({"models": []}).encode("utf-8")
+
+        class ChatResponse:
+            status = 200
+
+            def read(self):
+                return json.dumps({"message": {"content": "not json"}}).encode("utf-8")
+
+        class FakeConnection:
+            requests = []
+
+            def __init__(self, host, port, timeout=None):
+                self.host = host
+                self.port = port
+
+            def request(self, method, path, body=None, headers=None):
+                self.requests.append(json.loads(body.decode("utf-8")))
+
+            def getresponse(self):
+                return ChatResponse()
+
+            def close(self):
+                pass
 
         provider = kxko.AIProvider({
             "provider": "ollama", "model": "local", "endpoint": "http://localhost:11434",
         })
-        captured = []
-
-        def fake_urlopen(request, timeout=None):
-            payload = json.loads(request.data.decode())
-            captured.append(payload)
-            return Response()
-
-        with patch("kxko.urllib.request.urlopen", side_effect=fake_urlopen), \
-             patch.object(kxko, "remember"), \
+        FakeConnection.requests = []
+        with patch("kxko.urllib.request.urlopen", return_value=InventoryResponse()), \\
+             patch("kxko.http.client.HTTPConnection", FakeConnection), \\
+             patch.object(kxko, "remember"), \\
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(ValueError):
                 provider.generate_json(
                     "sys",
                     {},
-                    # Keep this as an ordinary generation request so the
-                    # bounded structured-decision path does not intentionally
-                    # skip retries. The retry must echo the caller's exact fields.
                     required_fields=("assessment", "reason"),
                 )
-        retry_text = captured[1]["messages"][-1]["content"]
+
+        self.assertGreaterEqual(len(FakeConnection.requests), 2)
+        retry_text = FakeConnection.requests[1]["messages"][-1]["content"]
         self.assertIn("assessment", retry_text)
+        self.assertIn("reason", retry_text)
         self.assertNotIn("goal and summary", retry_text)
+
 
     def test_active_project_cycle_does_not_force_exploration(self):
         with tempfile.TemporaryDirectory() as temp:
