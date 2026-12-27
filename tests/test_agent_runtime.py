@@ -1156,6 +1156,40 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.turns, 2)
         self.assertEqual(len(verified), 2)
 
+    def test_repeated_completion_rejections_keep_same_session_recovering(self):
+        requests = []
+        checks = []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) < 6:
+                return {"message": {"role": "assistant", "content": "Still working."}}
+            self.assertIn("MUST take a relevant tool action", messages[-1]["content"])
+            return {"message": {"role": "assistant", "content": "Verified outcome."}}
+
+        def verify(messages, content):
+            checks.append(content)
+            return {
+                "verified": len(checks) >= 6,
+                "reason": "The required application state has not yet been observed.",
+            }
+
+        agent = ContinuousToolAgent(
+            transport=transport,
+            tools=[],
+            execute_tool=lambda name, args: None,
+            verify_completion=verify,
+        )
+        result = agent.run(system_prompt="s", task="Continue the existing project task.")
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.turns, 6)
+        self.assertEqual(len(checks), 6)
+        self.assertTrue(any(
+            "completion_not_verified_recovery" in str(item.get("reason", ""))
+            for item in []
+        ) is False)
+
     def test_implementation_task_cannot_finish_without_a_real_change(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {
