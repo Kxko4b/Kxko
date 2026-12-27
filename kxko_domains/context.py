@@ -383,9 +383,20 @@ def _v2_resume_needs_task_refresh(resume_messages, current_task_payload):
             latest_task_payload = payload
     if latest_task_payload is None:
         return True
+    latest_context = latest_task_payload.get("current_context", {})
+    latest_context_instruction = (
+        str(latest_context.get("instruction", ""))
+        if isinstance(latest_context, dict) else ""
+    )
+    # Older saved transcripts sometimes retained the top-level owner fields
+    # while losing the instruction inside current_context. Some model routes
+    # rely on that context field, so treat it as stale and append the complete
+    # current task payload again.
     return (
         str(latest_task_payload.get("owner_instruction", "")) != current_instruction
         or str(latest_task_payload.get("current_goal", "")) != current_goal
+        or latest_context_instruction != current_instruction
+        or str(latest_task_payload.get("task_brief", "")) != current_instruction
     )
 
 def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_text):
@@ -449,8 +460,13 @@ def _v2_build_task_payload(context, owner_task_messages, task_instruction, goal_
             "text": redact_sensitive(str(row[3])),
         })
 
+    complete_instruction = redact_sensitive(str(task_instruction or ""))
     payload = {
-        "owner_instruction": redact_sensitive(str(task_instruction or "")),
+        # Repeat the authoritative brief under an explicit, model-friendly key.
+        # This protects it from older prompt templates that only surface one
+        # of the task/context fields.
+        "task_brief": complete_instruction,
+        "owner_instruction": complete_instruction,
         "owner_messages": owner_messages,
         "current_goal": redact_sensitive(str(goal_text or ""))[:2000],
         "current_context": _v2_redact_value(compact, max_string_chars=20000),
