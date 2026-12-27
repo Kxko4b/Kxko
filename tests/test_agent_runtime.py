@@ -1185,11 +1185,12 @@ class ContinuousAgentTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.turns, 6)
         self.assertEqual(len(checks), 6)
-        self.assertTrue(any(
-            "completion_not_verified_recovery" in str(item.get("reason", ""))
-            for item in []
-        ) is False)
-
+        recovery_messages = [
+            item for item in result.messages
+            if item.get("role") == "system"
+            and "HOST VERIFICATION FAILED" in str(item.get("content", ""))
+        ]
+        self.assertEqual(len(recovery_messages), 5)
     def test_implementation_task_cannot_finish_without_a_real_change(self):
         agent = ContinuousToolAgent(
             transport=lambda *args: {
