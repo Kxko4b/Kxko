@@ -51,6 +51,36 @@ class TaskInstructionPreservationTests(unittest.TestCase):
         self.assertTrue(_v2_resume_needs_task_refresh(stale_messages, current_payload))
         self.assertFalse(_v2_resume_needs_task_refresh(fresh_messages, current_payload))
 
+    def test_resume_refreshes_when_nested_context_instruction_was_lost(self):
+        instruction = "Build the NS Vectron in Blender using the original geometry brief."
+        stale_messages = [{
+            "role": "user",
+            "content": json.dumps({
+                "owner_instruction": instruction,
+                "current_goal": "Create a recognizable NS Vectron in Blender.",
+                "task_brief": instruction,
+                "current_context": {"instruction": ""},
+            }),
+        }]
+        current_payload = {
+            "owner_instruction": instruction,
+            "task_brief": instruction,
+            "current_goal": "Create a recognizable NS Vectron in Blender.",
+            "current_context": {"instruction": instruction},
+        }
+        self.assertTrue(_v2_resume_needs_task_refresh(stale_messages, current_payload))
+
+    def test_payload_repeats_authoritative_brief_in_task_brief_field(self):
+        instruction = "Build the Siemens Vectron in NS colours with a continuous mesh."
+        payload = _v2_build_task_payload(
+            context={},
+            owner_task_messages=[],
+            task_instruction=instruction,
+            goal_text="Create a recognizable NS Vectron in Blender.",
+        )
+        self.assertEqual(payload["task_brief"], instruction)
+        self.assertEqual(payload["owner_instruction"], instruction)
+
     def test_owner_message_history_is_not_clipped_to_ten_thousand_characters(self):
         owner_text = "Complete original owner specification. " * 400
         payload = _v2_build_task_payload(
