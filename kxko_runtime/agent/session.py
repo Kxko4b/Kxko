@@ -39,6 +39,9 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
     _TASK_MEMORY_START = "<!-- KXKO TASK MEMORY START -->"
     _TASK_MEMORY_END = "<!-- KXKO TASK MEMORY END -->"
     _TASK_MEMORY_LIMIT = 40
+    # Completion checks can be noisy across providers. Give the same live
+    # conversation several recovery attempts before parking an owner task.
+    _COMPLETION_VERIFICATION_RETRY_LIMIT = 6
 
     def __init__(
         self,
@@ -835,16 +838,19 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                     )
                     if not verified:
                         self._unverified_final_streak += 1
-                        if self._unverified_final_streak >= self.repeat_failure_limit:
+                        verification_text = self._json_text(
+                            verification, self.result_char_limit
+                        )
+                        if self._unverified_final_streak >= self._COMPLETION_VERIFICATION_RETRY_LIMIT:
                             reason = "completion_not_verified_no_progress"
                             messages.append({
                                 "role": "system",
                                 "content": (
-                                    "COMPLETION CHECK STALL: the host-side completion check rejected "
+                                    "COMPLETION RECOVERY LIMIT REACHED: the host-side verifier rejected "
                                     + str(self._unverified_final_streak)
-                                    + " consecutive final answers with no intervening tool work. "
-                                    "Pausing this task instead of spinning. Verification: "
-                                    + self._json_text(verification, self.result_char_limit)
+                                    + " consecutive final answers. This task is being parked to prevent "
+                                    "an unbounded no-progress loop. Verification: "
+                                    + verification_text
                                 ),
                             })
                             self._checkpoint(
@@ -857,13 +863,23 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                             )
                         messages.append({
                             "role": "system",
-                            "content": "The host-side completion check did not verify the requested outcome. "
-                                       "Inspect this evidence and continue the task with tools. Verification: "
-                                       + self._json_text(verification, self.result_char_limit),
+                            "content": (
+                                "HOST VERIFICATION FAILED — DO NOT SEND ANOTHER FINAL ANSWER YET. "
+                                "The host-side completion check did not verify the requested outcome. "
+                                "Read the verifier evidence below, identify the specific unmet condition, "
+                                "and continue the SAME task conversation. You MUST take a relevant tool "
+                                "action before trying to finish again; inspect the real target state, make "
+                                "the missing change if needed, and verify the result. Do not merely restate "
+                                "the plan, claim progress, or start a fresh task. If the evidence is "
+                                "insufficient, use an appropriate inspection tool to gather it. "
+                                "Verification evidence: " + verification_text
+                            ),
                         })
-                        self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,
-                                         tool_calls=tool_calls_total, status="active",
-                                         reason="completion_not_verified")
+                        self._checkpoint(
+                            task_id=task_id, messages=messages, model=model, turns=turns,
+                            tool_calls=tool_calls_total, status="active",
+                            reason="completion_not_verified_recovery",
+                        )
                         continue
                 if self._cycle_workspace is not None:
                     try:
