@@ -158,6 +158,29 @@ class RobloxToolContractTests(unittest.TestCase):
 
 class ContinuousAgentTests(unittest.TestCase):
 
+    def test_blender_project_inventory_guides_directly_to_matching_ns_vectron(self):
+        projects = [
+            {"name": "UgModelScene", "blend_file": "blender\\\\scene_ug\\\\scene.blend"},
+            {"name": "ns_vectron_locomotive", "blend_file": "blender\\\\scene_ns\\\\scene.blend"},
+            {"name": "Siemens_Vectron_NS", "blend_file": "blender\\\\scene_si\\\\scene.blend"},
+            {"name": "BR648", "blend_file": "blender\\\\scene_br\\\\scene.blend"},
+        ]
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "list_blender_projects", json.dumps(projects)
+        )
+        self.assertIn("ns_vectron_locomotive", guidance)
+        self.assertIn("blender\\\\scene_ns\\\\scene.blend", guidance)
+        self.assertIn("inspect_blender_file", guidance)
+        self.assertIn("Do NOT call list_blender_projects", guidance)
+
+    def test_blender_file_inventory_is_not_repeated_for_model_task(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "list_files", ["_seg_play2048.txt", "_tet2.txt"]
+        )
+        self.assertIn("irrelevant", guidance)
+        self.assertIn("Do not call list_files again", guidance)
+
+
     def test_repeated_roblox_observation_reuses_the_successful_result(self):
         calls = []
         agent = ContinuousToolAgent(
