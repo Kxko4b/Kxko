@@ -578,6 +578,57 @@ class AgentPolicyMixin:
                 "the real behavior with an existing test or a one-off command. The rejected "
                 "path must not be retried under another name."
             )
+        if failed and name in {
+            "inspect_blender_file", "blender_edit", "add_blender_objects_to_file",
+            "create_blender_scene", "add_blender_objects",
+        }:
+            lower = detail.casefold()
+            if "escapes the approved workspace" in lower or "escapes the workspace" in lower:
+                return (
+                    "The Blender path was rejected because it resolves outside the approved workspace. "
+                    "Do not use an absolute path, parent-directory traversal, '/path/to', or a guessed "
+                    "filename. Reuse the exact workspace-relative blend_file string from the successful "
+                    "list_blender_projects result, character-for-character. For this task the existing "
+                    "NS Vectron project is ns_vectron_locomotive; inspect that exact discovered path. "
+                    "Do not create a replacement project or repeat discovery."
+                )
+            if "unsupported operation" in lower or "operations[" in lower:
+                return (
+                    "The blender_edit call was rejected: operations must be a list of operation OBJECTS, "
+                    "not strings. Each item must use the key 'op' and one exact allow-listed operation. "
+                    "Examples include {'op':'create_material','name':'NS Yellow','color':[1.0,0.8,0.0,1.0]} "
+                    "or {'op':'add_bevel_modifier','object':'Body','width':0.03,'segments':3}. "
+                    "For mesh topology edits, first use the successful inspection's actual object names "
+                    "and vertex/edge/face indices; never invent indices or placeholder operation names. "
+                    "Correct the arguments and make a real Blender edit."
+                )
+            if name == "create_blender_scene" and (
+                "scene name" in lower or "objects" in lower
+            ):
+                return (
+                    "create_blender_scene requires a scene object with a non-empty descriptive 'name' "
+                    "and at least one valid object in 'objects'; an empty objects list is invalid. "
+                    "Build a substantive first NS Vectron assembly using actual mesh objects with "
+                    "vertices and faces, dimensions in metres, named collections, and a camera. "
+                    "Do not send {'objects':[]} or omit the scene name."
+                )
+            if name == "add_blender_objects" and (
+                "project_id" in lower or "invalid blender project id" in lower
+            ):
+                return (
+                    "add_blender_objects requires 'project_id' to be the exact string identifier "
+                    "returned by list_blender_projects, such as scene_b863e2cc28b2; it is not a number. "
+                    "Use that exact NS Vectron project_id and supply a non-empty list of valid objects. "
+                    "Do not guess or convert the identifier."
+                )
+            if name in {"inspect_blender_file", "blender_edit", "add_blender_objects_to_file"}:
+                return (
+                    "The Blender action failed validation and made no change. Do not retry with "
+                    "placeholder paths such as '/path/to/file.blend' or 'expected/file.blend'. "
+                    "Use only the exact existing workspace-relative .blend path from the successful "
+                    "project inventory. For edits, use the actual supported schema and real object "
+                    "names from inspection; do not invent operations or indices."
+                )
         if name == "read_file" and not failed:
             return (
                 "The preceding read_file call succeeded. Use the returned file contents "
