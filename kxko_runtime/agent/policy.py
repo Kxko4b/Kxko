@@ -484,6 +484,65 @@ class AgentPolicyMixin:
         elif isinstance(result, str):
             detail = result[:1200]
 
+        if name == "list_blender_projects" and not failed:
+            raw_projects = result
+            if isinstance(raw_projects, Mapping):
+                raw_projects = raw_projects.get("projects") or raw_projects.get("result") or raw_projects.get("items")
+            if isinstance(raw_projects, str):
+                try:
+                    raw_projects = json.loads(raw_projects)
+                except (TypeError, ValueError):
+                    raw_projects = []
+            if isinstance(raw_projects, list):
+                candidates = [
+                    item for item in raw_projects
+                    if isinstance(item, Mapping)
+                    and item.get("blend_file")
+                    and "vectron" in str(item.get("name", "")).casefold()
+                ]
+                ns_candidates = [
+                    item for item in candidates
+                    if "ns" in str(item.get("name", "")).casefold()
+                ]
+                selected = next(
+                    (item for item in ns_candidates
+                     if str(item.get("name", "")).casefold() == "ns_vectron_locomotive"),
+                    ns_candidates[0] if len(ns_candidates) == 1 else None,
+                )
+                if selected is not None:
+                    return (
+                        "Blender project discovery succeeded. The owner's target is the NS Siemens "
+                        "Vectron, and the matching existing project is "
+                        + repr(str(selected.get("name")))
+                        + " at the exact workspace-relative path "
+                        + repr(str(selected.get("blend_file")))
+                        + ". Do NOT call list_blender_projects, list_files, git_status, or browser_search "
+                        "again. Immediately call inspect_blender_file with arguments "
+                        + json.dumps({"path": str(selected.get("blend_file"))}, ensure_ascii=False)
+                        + ". Use that inspection to decide the next concrete Blender edit; do not send "
+                        "a progress-only phone reply or claim the model is complete."
+                    )
+            return (
+                "Blender project discovery already succeeded. Do not repeat list_blender_projects "
+                "or switch to general file/Git inventory. Use the returned project names and exact "
+                "blend_file paths to select the NS Vectron project, then inspect it with "
+                "inspect_blender_file. If no Vectron project is present, create a new scene with "
+                "create_blender_scene."
+            )
+        if name == "list_files":
+            return (
+                "Workspace file inventory is irrelevant to the owner's Blender modelling task. "
+                "Do not call list_files again, with or without a path. Use the existing successful "
+                "list_blender_projects result and proceed directly to inspect_blender_file or "
+                "create_blender_scene."
+            )
+        if name == "browser_search" and not failed:
+            return (
+                "The reference search has returned results. Stop repeating browser_search. "
+                "Use the available reference information and continue with the actual Blender "
+                "project: inspect the selected .blend file, then make a concrete geometry or "
+                "material change. Research is not a substitute for modelling."
+            )
         if isinstance(result, Mapping) and result.get("error_type") == "new_blender_asset_requires_creation":
             return (
                 "The owner asked for a NEW Blender model and did not name an existing .blend file. "
