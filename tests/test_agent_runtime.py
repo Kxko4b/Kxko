@@ -158,6 +158,41 @@ class RobloxToolContractTests(unittest.TestCase):
 
 class ContinuousAgentTests(unittest.TestCase):
 
+    def test_blender_edit_validation_error_explains_real_operation_schema(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "blender_edit",
+            {"success": False, "error": "operations[0] has an unsupported operation."},
+        )
+        self.assertIn("operation OBJECTS", guidance)
+        self.assertIn("'op'", guidance)
+        self.assertIn("placeholder operation names", guidance)
+
+    def test_blender_workspace_escape_reuses_exact_discovered_relative_path(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "inspect_blender_file",
+            {"success": False, "error": "Blender file path escapes the approved workspace."},
+        )
+        self.assertIn("character-for-character", guidance)
+        self.assertIn("ns_vectron_locomotive", guidance)
+        self.assertIn("Do not use an absolute path", guidance)
+
+    def test_create_scene_empty_payload_gets_nonempty_scene_contract(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "create_blender_scene",
+            {"success": False, "error": "Scene name must be a non-empty string of at most 80 characters."},
+        )
+        self.assertIn("at least one valid object", guidance)
+        self.assertIn("vertices and faces", guidance)
+
+    def test_add_blender_objects_requires_exact_string_project_id(self):
+        guidance = ContinuousToolAgent._tool_result_guidance(
+            "add_blender_objects",
+            {"success": False, "error": "Field 'project_id' must be a string."},
+        )
+        self.assertIn("exact string identifier", guidance)
+        self.assertIn("scene_b863e2cc28b2", guidance)
+
+
     def test_blender_project_inventory_guides_directly_to_matching_ns_vectron(self):
         projects = [
             {"name": "UgModelScene", "blend_file": "blender\\\\scene_ug\\\\scene.blend"},
