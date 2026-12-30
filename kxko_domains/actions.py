@@ -65,6 +65,8 @@ def action_result_failed(result):
         "Project plan not found.",
         "Completion blocked:",
         "Goal completion blocked:",
+        "Goal completion rejected:",
+        "git_branch requires",
         "Project task completion blocked:",
     )
     return normalized.startswith(failure_prefixes)

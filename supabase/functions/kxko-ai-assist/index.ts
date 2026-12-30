@@ -1038,6 +1038,44 @@ async function requestGroqModel(
   }
 }
 
+// Shrink a tool-decision prompt structurally. Returns null when it cannot keep
+// the owner task and every tool name, so the caller skips the provider.
+function compactForGroq(prompt: string, limit: number): string | null {
+  if (prompt.length <= limit) return prompt;
+  const marker = "INPUT JSON:";
+  const at = prompt.lastIndexOf(marker);
+  if (at < 0) return null;
+  let input: any;
+  try {
+    input = JSON.parse(prompt.slice(at + marker.length).trim());
+  } catch {
+    return null;
+  }
+  const tools = (input?.available_tools ?? []).map((item: any) => {
+    const fn = item?.function ?? {};
+    const required: string[] = fn.parameters?.required ?? [];
+    const args = Object.keys(fn.parameters?.properties ?? {});
+    for (const name of required) if (!args.includes(name)) args.push(name);
+    return fn.name + "(" + args.map((a) => required.includes(a) ? a + "*" : a).join(",") + ")";
+  }).join(";");
+  const header = 'Choose the next action. Return ONLY JSON: {"kind":"tool_calls","calls":[{"name":"...","arguments":{}}]}' +
+    ' or {"kind":"final","content":"..."}. Use only listed tool names; * marks required arguments.' +
+    " Never claim success without a tool result.";
+  const conversation: any[] = input?.conversation ?? [];
+  const task = conversation.find((m) => m?.role === "user");
+  const latest = conversation.filter((m) => m !== task && m?.role !== "system").slice(-3);
+  for (const size of [1200, 700, 350]) {
+    const clip = (m: any) => {
+      const text = String(m?.content ?? JSON.stringify(m?.tool_calls ?? ""));
+      return (m?.role ?? "?") + ": " + (text.length > size ? text.slice(0, size) + " [cut]" : text);
+    };
+    const out = header + "\nTOOLS: " + tools + "\nTASK " + (task ? clip(task) : "") +
+      "\nLATEST:\n" + latest.map(clip).join("\n");
+    if (task && out.length <= limit) return out;
+  }
+  return null;
+}
+
 async function attemptGroqModelsInParallel(
   credential: { name: string; provider: string; key: string },
   models: string[],
@@ -1055,9 +1093,15 @@ async function attemptGroqModelsInParallel(
   // prompts, producing HTTP 400 "Please reduce the length of the message".
   // Keep the system/task prefix and newest tail, with a conservative chars/2
   // estimate and room for the 1,024-token completion.
-  const groqPrompt = prompt.length > 7000
-    ? prompt.slice(0, 4600) + "\n[Earlier middle context omitted to fit Groq limits.]\n" + prompt.slice(-2400)
-    : prompt;
+  const groqPrompt = compactForGroq(prompt, 7000);
+  if (groqPrompt === null) {
+    attempts.push({
+      credential: credential.name, provider: "groq", model: "",
+      status: 413, elapsed_ms: 0,
+      detail: "Skipped: task and tool catalogue cannot fit Groq limits without cutting them",
+    });
+    return null;
+  }
   const estimatedPromptTokens = Math.ceil(groqPrompt.length / 2);
   if (estimatedPromptTokens + 1024 > 5000) {
     attempts.push({

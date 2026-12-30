@@ -78,6 +78,7 @@ from kxko_runtime.self_edit import SelfEditTool
 from kxko_runtime.work_budget import resume_or_create_work_budget
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
+from kxko_domains.completion import has_work_evidence
 
 # Pure domain logic extracted from this module (re-exported for compatibility).
 from kxko_domains.owner_messages import (
@@ -264,6 +265,9 @@ OWNER_REVIEW_RETRY_SECONDS = 900
 # One notice per parked hold deadline keeps the scheduler from printing the
 # same review-hold message on every one-second idle tick.
 _V2_PARKED_HOLD_NOTICES = set()
+# Set when a dispatch only found a held task, so the host does not count it as work.
+_V2_DISPATCH_PARKED = threading.Event()
+PARKED_TASK_POLL_SECONDS = 15.0
 
 from kxko_core import budget as _core_budget
 from kxko_core import clock as _core_clock
@@ -7009,6 +7013,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 "| retry_in_seconds=" + str(provider_retry_remaining),
                 "| task=" + runtime_task_id,
             )
+            _V2_DISPATCH_PARKED.set()
             return True
         if (
             owner_task_messages
@@ -7128,6 +7133,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     attempts=int(runtime_task.get("attempts", 0)),
                     state=recovery_state,
                 )
+                _V2_DISPATCH_PARKED.set()
                 return True
             diagnosis = _v2_nvidia_safe_recovery_diagnosis(runtime_task_id, pause_reason)
             if diagnosis is None:
@@ -7191,6 +7197,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     attempts=int(runtime_task.get("attempts", 0)),
                     state=recovery_state,
                 )
+                _V2_DISPATCH_PARKED.set()
                 return True
             nvidia_recovery_diagnosis = diagnosis
 
@@ -7249,6 +7256,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     "| task=" + runtime_task_id,
                     "| reason=" + pause_reason,
                 )
+            _V2_DISPATCH_PARKED.set()
             return True
         else:
             runtime_journal.set_status(runtime_task_id, "active")
@@ -8215,6 +8223,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 ]
                 break
         if not call_ids:
+            if (
+                not active_goal
+                and not context.get("self_directed_work")
+                and not context.get("active_project_focus")
+                and owner_task_messages
+                and str(final_answer or "").strip()
+                and str(owner_task_messages[-1][3]).strip().endswith("?")
+                and not owner_message_requires_action(owner_task_messages)
+            ):
+                return {"verified": True, "reason": "Question answered; no action was requested."}
             if context.get("self_directed_work"):
                 return {
                     "verified": False,
@@ -8258,6 +8276,16 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 return {"verified": False, "reason": "The last tool group contains an unsuccessful operation."}
         # The task ledger is not complete until its durable owner goal or
         # active project task has actually been marked complete by a tool call.
+        if not has_work_evidence(messages):
+            return {
+                "verified": False,
+                "reason": (
+                    "Only bookkeeping tools succeeded. Do the work and inspect the "
+                    "result with a tool before completing the task."
+                ),
+            }
+        if persistent_commitment:
+            return {"verified": True, "reason": "Work chunk verified; the persistent commitment stays open."}
         if isinstance(active_goal, (list, tuple)) and active_goal:
             with database_connection() as con:
                 row = con.execute(
@@ -10254,6 +10282,7 @@ def autonomous_cycle(run_deadline=None):
                 "KXKO V2: owner-review hold; skipped model session and left the task paused.",
                 "| task=" + str(runtime_task_id),
             )
+        _V2_DISPATCH_PARKED.set()
         return True
 
     print("Kxko is deciding...")
@@ -11221,6 +11250,7 @@ def main():
         if STOP_EVENT.is_set() or time.monotonic() >= run_deadline:
             return RuntimeStep(reason="runtime_stopping")
 
+        _V2_DISPATCH_PARKED.clear()
         try:
             succeeded = autonomous_cycle(run_deadline=run_deadline)
         except Exception as error:
@@ -11242,6 +11272,14 @@ def main():
         if STOP_EVENT.is_set():
             print("\nOwner sent 'not today'. Kxko stopped. Use --resume to continue later.")
             return RuntimeStep(reason="owner_stop")
+
+        if _V2_DISPATCH_PARKED.is_set():
+            # Nothing ran. An owner message still wakes the runtime early.
+            return RuntimeStep(
+                worked=False,
+                blocked_until=time.monotonic() + PARKED_TASK_POLL_SECONDS,
+                reason="owner_task_parked",
+            )
 
         if succeeded and continuous_agent_enabled():
             print("KXKO V2: persistent tool session handled this dispatch.")
