@@ -7444,6 +7444,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "unchanged failure."
         ),
         "create_blender_scene": (
+            "Vehicle body: one object, type mesh, sections [[x,half_width,z_bottom,z_top],...]. "
             "Create a complete, coherent Blender model. Each object supports name, type (cube, "
             "uv_sphere, ico_sphere, cylinder, cone, torus, plane or custom mesh), location, rotation, "
             "dimensions, color, metallic, roughness, smooth, bevel, subdivision, parent and collection. "
@@ -7467,6 +7468,7 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             "Use the object inventory and preview to plan careful improvements to that file."
         ),
         "add_blender_objects_to_file": (
+            "Vehicle body: one object, type mesh, sections [[x,half_width,z_bottom,z_top],...]. "
             "REQUIRED ARGUMENT: path must be the exact workspace-relative .blend path returned by list_blender_projects; objects must be a JSON array. "
             "If the path is unknown, call list_blender_projects first. Never call with empty arguments. "
             "Add a coherent batch of geometry to the exact existing Blender file, with a recovery backup. "

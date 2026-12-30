@@ -25,6 +25,7 @@ from .types import AgentResult, ToolSpec
 from .policy import AgentPolicyMixin
 from .memory import AgentMemoryMixin
 from .execution import AgentExecutionMixin
+from blender_loft import EXAMPLE as BLENDER_LOFT_EXAMPLE
 
 
 class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixin):
@@ -749,6 +750,14 @@ class ContinuousToolAgent(AgentPolicyMixin, AgentMemoryMixin, AgentExecutionMixi
                                 "already collected to perform one concrete implementation action, then test "
                                 "it. Do not repeat reads, listings, searches, or capability discovery. If no "
                                 "authorized action is possible, state the precise blocker instead of claiming completion."
+                                + (
+                                    " For a Blender vehicle body, call create_blender_scene now with one object: "
+                                    + BLENDER_LOFT_EXAMPLE
+                                    + " (rows are x, half_width, z_bottom, z_top in metres; use more rows and "
+                                    "your best dimensions, and note they are estimates)."
+                                    if any("blender" in str(m.get("content") or "").casefold()
+                                           for m in messages if m.get("role") == "user") else ""
+                                )
                             ),
                         })
                         self._checkpoint(task_id=task_id, messages=messages, model=model, turns=turns,

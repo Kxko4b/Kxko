@@ -31,10 +31,13 @@ OBJECT_FIELDS = {
     "name", "type", "location", "rotation", "dimensions", "color",
     "metallic", "roughness", "vertices", "faces", "points", "curve_type",
     "bevel_depth", "bevel_resolution", "curve_resolution", "cyclic",
-    "text_body", "extrude", "text_bevel_depth", "align_x", "align_y",
+    "text_body", "extrude", "text_bevel_depth", "align_x", "align_y", "sections",
     # Quality and organisation controls for deliberate modelling.
     "smooth", "bevel", "bevel_segments", "subdivision", "parent", "collection",
 }
+
+
+from blender_loft import loft_sections
 
 
 def _number(value, label, low, high):
@@ -92,6 +95,10 @@ def validate_scene(scene):
         label = f"objects[{i}]"
         if not isinstance(obj, dict):
             raise ValueError(f"{label} must be an object.")
+        if isinstance(obj, dict) and obj.get("type") == "mesh" and "sections" in obj:
+            vertices, faces = loft_sections(obj["sections"])
+            obj = {key: value for key, value in obj.items() if key != "sections"}
+            obj.update(vertices=vertices, faces=faces)
         if set(obj) - OBJECT_FIELDS:
             raise ValueError(f"{label} has unsupported fields: " + ", ".join(sorted(set(obj) - OBJECT_FIELDS)) + ". Allowed fields: " + ", ".join(sorted(OBJECT_FIELDS)))
         if not isinstance(obj.get("type"), str) or obj["type"] not in OBJECT_TYPES:
