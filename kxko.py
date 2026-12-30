@@ -79,6 +79,7 @@ from kxko_runtime.work_budget import resume_or_create_work_budget
 from kxko_runtime.actions import ACTION_FIELDS, ACTION_REQUIRED_FIELDS, DANGEROUS_ACTION_FIELDS
 from kxko_extra_capabilities import register_extra_capabilities
 from kxko_domains.completion import has_work_evidence
+from kxko_domains.persistence import changed_model, current_chunk, next_chunk_message
 
 # Pure domain logic extracted from this module (re-exported for compatibility).
 from kxko_domains.owner_messages import (
@@ -8276,7 +8277,19 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 return {"verified": False, "reason": "The last tool group contains an unsuccessful operation."}
         # The task ledger is not complete until its durable owner goal or
         # active project task has actually been marked complete by a tool call.
-        if not has_work_evidence(messages):
+        evidence = current_chunk(messages) if persistent_commitment else messages
+        if persistent_commitment and (
+            context.get("preferred_blender_file")
+            or "blender" in str(persistent_commitment.get("instruction") or "").casefold()
+        ) and not changed_model(evidence):
+            return {
+                "verified": False,
+                "reason": (
+                    "No Blender change succeeded in this work chunk. Edit the model, "
+                    "then inspect it to verify the change."
+                ),
+            }
+        if not has_work_evidence(evidence):
             return {
                 "verified": False,
                 "reason": (
@@ -9161,6 +9174,12 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
     resume_failure_counts = saved_session.get("failure_counts", {}) if isinstance(saved_session, dict) else {}
     resume_recent_call_signatures = saved_session.get("recent_call_signatures", []) if isinstance(saved_session, dict) else []
     resume_in_flight_calls = saved_session.get("in_flight_calls", []) if isinstance(saved_session, dict) else []
+    if persistent_commitment and resume_messages and saved_session.get("status") == "completed":
+        resume_messages.append(next_chunk_message(context.get("preferred_blender_file") or ""))
+        resume_turns = 0
+        resume_tool_calls = 0
+        resume_failure_counts = {}
+        resume_recent_call_signatures = []
     capability_discovery_prompt = (
         "\n\nCAPABILITY DISCOVERY:\n"
         "The direct function tools are not the complete integration catalogue. "
