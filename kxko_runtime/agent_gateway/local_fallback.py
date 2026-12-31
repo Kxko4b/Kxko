@@ -388,12 +388,44 @@ class LocalFallbackMixin:
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
         }
+        # Local models perform better when unrelated capabilities are not advertised.
+        # Detect the active task from owner/system instructions and keep Blender work
+        # inside the Blender tool family instead of offering phone, Roblox and file tools.
+        task_text = "\n".join(
+            str(item.get("content") or "")
+            for item in messages
+            if isinstance(item, dict) and (
+                item.get("role") == "user"
+                or (
+                    item.get("role") == "system"
+                    and str(item.get("content") or "").startswith(
+                        ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY")
+                    )
+                )
+            )
+        ).casefold()
+        is_blender_task = any(marker in task_text for marker in (
+            "blender", ".blend", "vectron", "locomotive", "bogie", "cab front",
+        ))
+        blender_local_tools = {
+            "browser_search", "browser_open",
+            "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
+            "list_blender_projects", "create_blender_scene",
+            "add_blender_objects", "save_blender_project",
+        }
+        selected_tool_names = blender_local_tools if is_blender_task else allowed_local_tools
         local_tools = [
             json.loads(json.dumps(item)) for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
-            and item["function"].get("name") in allowed_local_tools
+            and item["function"].get("name") in selected_tool_names
         ]
+        if is_blender_task:
+            print(
+                "KXKO LOCAL TOOL SCOPE | task=blender | tools="
+                + ",".join(item["function"]["name"] for item in local_tools),
+                flush=True,
+            )
         if not local_tools:
             raise RuntimeError(
                 "Local-only task selected, but no approved local file/desktop tools are registered."
@@ -692,6 +724,28 @@ class LocalFallbackMixin:
         except (TypeError, ValueError):
             num_predict = 768
         num_predict = max(128, min(2048, num_predict))
+        decision_schema = {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["tool_call", "tool_calls", "final"]},
+                "name": {"type": "string"},
+                "arguments": {"type": "object"},
+                "calls": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "arguments": {"type": "object"},
+                        },
+                        "required": ["name", "arguments"],
+                    },
+                },
+                "content": {"type": "string"},
+                "handover": {"type": "string"},
+            },
+            "required": ["kind"],
+        }
         payload = {
             "model": self.local_model,
             "messages": local_messages,
@@ -705,6 +759,11 @@ class LocalFallbackMixin:
                 "num_predict": num_predict,
             },
         }
+        if is_blender_task:
+            # Structured output support varies across older Ollama releases. Try
+            # the constrained schema first; the HTTP 400 compatibility path below
+            # retries without it while retaining the reduced Blender-only tools.
+            payload["format"] = decision_schema
         request = urllib.request.Request(
             self.local_url + "/api/chat",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -716,9 +775,30 @@ class LocalFallbackMixin:
                 result = self._read_ollama_stream(response)
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
-            ) from error
+            if (
+                is_blender_task
+                and error.code == 400
+                and "format" in payload
+                and "format" in detail.casefold()
+            ):
+                print(
+                    "KXKO LOCAL OLLAMA | structured-output schema unsupported; "
+                    "retrying with Blender-only native tools",
+                    flush=True,
+                )
+                payload.pop("format", None)
+                request = urllib.request.Request(
+                    self.local_url + "/api/chat",
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
+                    result = self._read_ollama_stream(response)
+            else:
+                raise RuntimeError(
+                    "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
+                ) from error
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             if isinstance(error, urllib.error.URLError) and self._is_connection_refused(error):
                 self._start_ollama_server(error)

@@ -888,5 +888,112 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(result["message"]["tool_calls"][0]["id"], "call_1")
 
 
+    def test_local_blender_task_scopes_tools_and_requests_structured_decision(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                    "handover": "Checking the existing Vectron project.",
+                }),
+            },
+        }
+        def tool(name):
+            return {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Test tool",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        tools = [
+            tool("list_blender_projects"),
+            tool("blender_edit"),
+            tool("browser_search"),
+            tool("roblox_studio"),
+            tool("phone_reply"),
+            tool("write_file"),
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{
+                    "role": "user",
+                    "content": "Build the Siemens Vectron locomotive in Blender.",
+                }],
+                tools,
+            )
+
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        sent_names = [item["function"]["name"] for item in sent["tools"]]
+        self.assertIn("list_blender_projects", sent_names)
+        self.assertIn("blender_edit", sent_names)
+        self.assertIn("browser_search", sent_names)
+        self.assertNotIn("roblox_studio", sent_names)
+        self.assertNotIn("phone_reply", sent_names)
+        self.assertNotIn("write_file", sent_names)
+        self.assertEqual(sent["format"]["properties"]["kind"]["enum"],
+                         ["tool_call", "tool_calls", "final"])
+        self.assertEqual(
+            result["message"]["tool_calls"][0]["function"]["name"],
+            "list_blender_projects",
+        )
+
+    def test_local_blender_falls_back_when_older_ollama_rejects_schema_format(self):
+        import io
+        import urllib.error
+
+        unsupported = urllib.error.HTTPError(
+            "http://ollama.invalid/api/chat", 400, "bad request", {},
+            io.BytesIO(b'{"error":"unsupported field format"}'),
+        )
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                }),
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[unsupported, FakeResponse(response)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Build a Vectron in Blender."}],
+                [{
+                    "type": "function",
+                    "function": {
+                        "name": "list_blender_projects",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }],
+            )
+
+        self.assertEqual(send.call_count, 2)
+        retried = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertNotIn("format", retried)
+        self.assertEqual(
+            result["message"]["tool_calls"][0]["function"]["name"],
+            "list_blender_projects",
+        )
+
 if __name__ == "__main__":
     unittest.main()
