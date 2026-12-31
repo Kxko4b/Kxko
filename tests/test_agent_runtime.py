@@ -2041,3 +2041,61 @@ class TaskMemoryTests(unittest.TestCase):
             status="active",
         )
         self.assertEqual(checkpoints[-1]["task_memory"], ["Built the station"])
+
+
+class DesktopOwnerReplyGateTests(unittest.TestCase):
+    def make_agent(self, transport, execute_tool, owner_message_pending=None):
+        return ContinuousToolAgent(
+            transport=transport,
+            tools=[tool("phone_reply"), tool("step")],
+            execute_tool=execute_tool,
+            owner_message_pending=owner_message_pending,
+        )
+
+    def test_desktop_owner_message_does_not_block_project_tools_or_completion(self):
+        requests = []
+        executed = []
+
+        def transport(messages, tools, model):
+            requests.append(copy.deepcopy(messages))
+            if len(requests) == 1:
+                return {"message": {"role": "assistant", "tool_calls": [{
+                    "id": "desktop-step",
+                    "type": "function",
+                    "function": {"name": "step", "arguments": "{}"},
+                }]}}
+            return {"message": {"role": "assistant", "content": "The project step is complete."}}
+
+        agent = self.make_agent(
+            transport,
+            lambda name, args: executed.append(name) or {"success": True},
+            owner_message_pending=lambda message_id: True,
+        )
+        task = json.dumps({"owner_messages": [{
+            "message_id": "desktop-owner-1",
+            "conversation_id": "desktop-chat-1",
+            "type": "desktop_task",
+            "text": "Inspect and improve the Vectron project.",
+        }]})
+        result = agent.run(system_prompt="rules", task=task)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(executed, ["step"])
+        self.assertEqual(result.content, "The project step is complete.")
+
+    def test_phone_owner_message_still_requires_a_confirmed_reply(self):
+        agent = self.make_agent(
+            lambda *args: {"message": {"role": "assistant", "content": "continue"}},
+            lambda name, args: {"success": True},
+            owner_message_pending=lambda message_id: True,
+        )
+        task = json.dumps({"owner_messages": [{
+            "message_id": "phone-owner-1",
+            "conversation_id": "phone-chat-1",
+            "type": "message",
+            "text": "Please continue the project.",
+        }]})
+        pending = agent._unreplied_owner_messages([
+            {"role": "user", "content": task},
+        ])
+        self.assertEqual([row["message_id"] for row in pending], ["phone-owner-1"])

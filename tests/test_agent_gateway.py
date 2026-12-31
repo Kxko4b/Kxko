@@ -199,6 +199,47 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(arguments["operation"], "status")
 
 
+    def test_task_policy_403_uses_local_ollama_fallback(self):
+        import io
+        import urllib.error
+
+        primary_error = urllib.error.HTTPError(
+            "https://gateway.invalid/agent-v2", 502, "upstream failed", {},
+            io.BytesIO(b'{"error":"OpenRouter unavailable"}')
+        )
+        task_policy_error = urllib.error.HTTPError(
+            "https://gateway.invalid/ai-assist", 403, "task not allowed", {},
+            io.BytesIO(b'{"error":"task not allowed"}')
+        )
+        local_result = {
+            "message": {
+                "role": "assistant",
+                "content": "Continuing locally.",
+                "tool_calls": [],
+            }
+        }
+
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[primary_error, task_policy_error],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                fallback_url="https://gateway.invalid/ai-assist",
+                agent_secret="test-secret",
+                model="openrouter/free",
+            )
+            with patch.object(
+                client, "_local_ollama_decision", return_value=local_result
+            ) as local:
+                result = client([{"role": "user", "content": "Build the Vectron."}], [])
+
+        self.assertEqual(send.call_count, 2)
+        local.assert_called_once()
+        self.assertTrue(result["local_fallback"])
+        self.assertEqual(result["fallback_from"], "hosted_ai_assist")
+        self.assertEqual(result["message"]["content"], "Continuing locally.")
+
     def test_following_turn_stays_on_assist_route_after_native_gateway_failure(self):
         import io
         import urllib.error

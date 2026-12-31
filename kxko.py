@@ -841,12 +841,21 @@ def receive_phone_messages(*, include_permissions=True):
 
 
 def pending_phone_messages(limit=20):
+    """Return pending messages from channels that are currently enabled.
+
+    Desktop chat shares the durable inbox table with the phone bridge, but it
+    remains available when phone integration is disabled. Old phone-only rows
+    must not be allowed to wake or block the desktop agent.
+    """
+    query = (
+        "SELECT id, conversation_id, message_type, body FROM phone_inbox "
+        "WHERE processed_at IS NULL"
+    )
+    if not phone_enabled():
+        query += " AND message_type IN ('desktop_chat', 'desktop_task')"
+    query += " ORDER BY created_at LIMIT ?"
     with database_connection() as con:
-        return con.execute(
-            "SELECT id, conversation_id, message_type, body FROM phone_inbox "
-            "WHERE processed_at IS NULL ORDER BY created_at LIMIT ?",
-            (limit,)
-        ).fetchall()
+        return con.execute(query, (limit,)).fetchall()
 
 
 def recent_phone_conversation(conversation_id, limit=16):
@@ -8970,10 +8979,17 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
             return False
         with database_connection() as con:
             row = con.execute(
-                "SELECT 1 FROM phone_inbox WHERE id=? AND processed_at IS NULL",
+                "SELECT message_type FROM phone_inbox WHERE id=? AND processed_at IS NULL",
                 (target,),
             ).fetchone()
-        return row is not None
+        if not row:
+            return False
+        message_type = str(row[0] or "").casefold()
+        # Desktop replies are persisted directly in desktop_messages. This
+        # callback only feeds the session's phone-delivery gate.
+        if message_type in {"desktop_chat", "desktop_task"}:
+            return False
+        return phone_enabled()
 
     agent = ContinuousToolAgent(
         transport=budgeted_v2_transport,
@@ -9315,40 +9331,50 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                     )
                 except Exception:
                     pass
-        if phone_enabled():
-            conversation_id = str(owner_task_messages[-1][1]) if len(owner_task_messages[-1]) > 1 else str(uuid.uuid4())
-            reply_body = _v2_owner_status_reply(result, goal_text)
-            owner_ids = [
-                str(row[0]) for row in owner_task_messages
-                if isinstance(row, (list, tuple)) and row
-            ]
-            reply_key = hashlib.sha256(
-                (runtime_task_id + ":" + ",".join(owner_ids) + ":" + result.status +
-                 ":" + str(result.turns) + ":" + reply_body).encode("utf-8")
-            ).hexdigest()
-            event_id = "message:v2-reply:" + reply_key
-            message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, event_id))
-            queue_phone_command(
-                "message",
-                {
-                    "id": message_id,
-                    "conversation_id": conversation_id,
-                    "body": reply_body,
-                    "message_type": "message",
-                },
-                event_id=event_id,
-            )
-            sync_phone_outbox()
+        # Desktop chat is independent of the phone bridge. Persist the final
+        # task status through deliver_owner_reply for desktop conversations;
+        # use the phone outbox only when the phone integration is enabled.
+        reply_body = _v2_owner_status_reply(result, goal_text)
+        owner_groups = {}
+        for row in owner_task_messages:
+            if not isinstance(row, (list, tuple)) or len(row) < 2:
+                continue
+            conversation_id = str(row[1] or "").strip()
+            message_id = str(row[0] or "").strip()
+            if conversation_id and message_id:
+                owner_groups.setdefault(conversation_id, []).append(message_id)
+
+        for conversation_id, owner_ids in owner_groups.items():
             with database_connection() as con:
-                delivery = con.execute(
-                    "SELECT sent_at FROM phone_outbox WHERE id=?",
-                    (event_id,),
-                ).fetchone()
-            if delivery and delivery[0]:
-                mark_phone_messages_processed(owner_ids)
-            else:
+                is_desktop_conversation = con.execute(
+                    "SELECT 1 FROM desktop_conversations WHERE id=?",
+                    (conversation_id,),
+                ).fetchone() is not None
+            if not is_desktop_conversation and not phone_enabled():
                 print(
-                    "OWNER MESSAGE: reply remains queued; inbound message stays pending until delivery is confirmed.",
+                    "OWNER MESSAGE: phone reply not attempted because phone integration is disabled; "
+                    "non-desktop inbox row remains pending.",
+                    "| task=" + runtime_task_id,
+                )
+                continue
+            try:
+                delivery = deliver_owner_reply(conversation_id, owner_ids, reply_body)
+                if delivery.get("delivered") is True:
+                    print(
+                        "OWNER MESSAGE REPLY DELIVERED | channel="
+                        + str(delivery.get("channel") or "unknown")
+                        + " | messages=" + str(len(owner_ids))
+                        + " | task=" + runtime_task_id
+                    )
+                else:
+                    print(
+                        "OWNER MESSAGE: reply is not confirmed; inbound message remains pending.",
+                        "| task=" + runtime_task_id,
+                    )
+            except Exception as error:
+                print(
+                    "OWNER MESSAGE: reply delivery failed; inbound message remains pending.",
+                    redact_sensitive(str(error))[:300],
                     "| task=" + runtime_task_id,
                 )
     # A cycle time slice ending is a normal checkpoint, not a task failure.

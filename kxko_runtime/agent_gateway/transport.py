@@ -410,14 +410,22 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 return result
             except Exception as hosted_error:
                 hosted_message = str(hosted_error)
-                # Deterministic rejections must surface loudly instead of being
-                # masked by a local retry: an unregistered tool call is a hard
-                # safety rejection, and 401/403 mean bad credentials that no
-                # fallback provider can fix.
+                # Authentication failures and invalid tool names must surface
+                # loudly. A task-policy 403 is different: AI Assist may reject
+                # the requested task while local Ollama is still a valid route.
+                hosted_folded = hosted_message.casefold()
+                task_policy_rejection = (
+                    "http 403" in hosted_folded
+                    and any(marker in hosted_folded for marker in (
+                        "task not allowed",
+                        "task_not_allowed",
+                        "task is not enabled",
+                    ))
+                )
                 if (
-                    "unregistered tool" in hosted_message
-                    or "HTTP 401" in hosted_message
-                    or "HTTP 403" in hosted_message
+                    "unregistered tool" in hosted_folded
+                    or "http 401" in hosted_folded
+                    or ("http 403" in hosted_folded and not task_policy_rejection)
                 ):
                     raise
                 print(

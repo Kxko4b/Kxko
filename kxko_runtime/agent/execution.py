@@ -841,10 +841,17 @@ class AgentExecutionMixin:
                         continue
                     message_id = str(row.get("message_id") or "").strip()
                     conversation_id = str(row.get("conversation_id") or "").strip()
+                    message_type = str(row.get("type") or row.get("message_type") or "").strip().casefold()
+                    # Desktop work requests are answered by the host after the
+                    # task completes. They must not be forced through the phone
+                    # reply gate before Blender/other project tools can execute.
+                    if message_type in {"desktop_chat", "desktop_task"}:
+                        continue
                     if message_id and message_id not in pending:
                         pending[message_id] = {
                             "message_id": message_id[:100],
                             "conversation_id": conversation_id[:100],
+                            "type": message_type[:40],
                             "text": str(row.get("text") or "")[:1000],
                         }
             elif item.get("role") == "assistant":
