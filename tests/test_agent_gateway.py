@@ -20,6 +20,11 @@ class FakeResponse:
     def read(self):
         return json.dumps(self.value).encode("utf-8")
 
+    def __iter__(self):
+        # Ollama's streaming endpoint yields newline-delimited JSON chunks.
+        # Keep the fake response compatible with both streaming and non-streaming tests.
+        yield (json.dumps(self.value) + "\n").encode("utf-8")
+
 
 class ToolGatewayClientTests(unittest.TestCase):
     def test_sends_same_conversation_native_tools_and_model(self):
