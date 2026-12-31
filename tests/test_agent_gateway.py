@@ -838,7 +838,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         class Stream:
             def __iter__(self):
                 for chunk in chunks:
-                    yield (json.dumps(chunk) + "\\n").encode("utf-8")
+                    yield (json.dumps(chunk) + "\n").encode("utf-8")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             result = SupabaseToolTransport._read_ollama_stream(Stream())
