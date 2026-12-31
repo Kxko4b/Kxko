@@ -750,10 +750,6 @@ class LocalFallbackMixin:
             "model": self.local_model,
             "messages": local_messages,
             "tools": local_tools,
-            # Constrain the local model to the same small decision envelope that
-            # _adapt_local_structured_message validates. This prevents free-form
-            # "I'll do this next" text from being mistaken for executable progress.
-            "format": decision_schema,
             "stream": True,
             "keep_alive": "10m",
             "think": think_enabled,
@@ -763,6 +759,11 @@ class LocalFallbackMixin:
                 "num_predict": num_predict,
             },
         }
+        if is_blender_task:
+            # Structured output support varies across older Ollama releases. Try
+            # the constrained schema first; the HTTP 400 compatibility path below
+            # retries without it while retaining the reduced Blender-only tools.
+            payload["format"] = decision_schema
         request = urllib.request.Request(
             self.local_url + "/api/chat",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -774,9 +775,30 @@ class LocalFallbackMixin:
                 result = self._read_ollama_stream(response)
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
-            ) from error
+            if (
+                is_blender_task
+                and error.code == 400
+                and "format" in payload
+                and "format" in detail.casefold()
+            ):
+                print(
+                    "KXKO LOCAL OLLAMA | structured-output schema unsupported; "
+                    "retrying with Blender-only native tools",
+                    flush=True,
+                )
+                payload.pop("format", None)
+                request = urllib.request.Request(
+                    self.local_url + "/api/chat",
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=self.local_timeout_seconds) as response:
+                    result = self._read_ollama_stream(response)
+            else:
+                raise RuntimeError(
+                    "Local Ollama HTTP " + str(error.code) + ": " + detail[:1000]
+                ) from error
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             if isinstance(error, urllib.error.URLError) and self._is_connection_refused(error):
                 self._start_ollama_server(error)
