@@ -457,7 +457,8 @@ def delete_memory(event_id):
 
 
 def phone_enabled():
-    return PHONE.enabled and CONFIG.get("communication", {}).get("enabled", True) is True
+    """Keep the phone bridge disabled; desktop conversations remain independent."""
+    return False
 
 
 def queue_phone_command(command, payload, event_id=None, sensitive=False):
