@@ -252,6 +252,168 @@ class LocalFallbackMixin:
         result["message"] = message
         return result
 
+    @staticmethod
+    def _adapt_local_structured_message(
+        message: dict[str, Any],
+        tools: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Convert JSON-only local model decisions into validated native tool calls.
+
+        Ollama models sometimes emit the requested decision JSON as ordinary
+        assistant text instead of using Ollama's native tool_calls field. The
+        agent session only executes native calls, so adapt the narrow documented
+        decision envelope here. Unknown tools and invalid arguments fail closed.
+        """
+        if message.get("tool_calls"):
+            return message
+        raw_content = message.get("content")
+        if not isinstance(raw_content, str) or not raw_content.strip():
+            return message
+        candidate = raw_content.strip()
+        if candidate.startswith("```"):
+            candidate = candidate[3:].strip()
+            if candidate[:4].casefold() == "json":
+                candidate = candidate[4:].strip()
+            if candidate.endswith("```"):
+                candidate = candidate[:-3].strip()
+        try:
+            decision = json.loads(candidate)
+        except (TypeError, ValueError):
+            return message
+        if not isinstance(decision, dict):
+            return message
+
+        kind = decision.get("kind")
+        if kind == "final":
+            final_text = decision.get("content")
+            if not isinstance(final_text, str) or not final_text.strip():
+                raise RuntimeError("Local Ollama final decision has no message content.")
+            return {**message, "content": final_text.strip()}
+
+        if kind == "tool_call":
+            raw_calls = [{
+                "name": decision.get("name"),
+                "arguments": decision.get("arguments"),
+            }]
+        elif kind == "tool_calls":
+            raw_calls = decision.get("calls")
+        elif kind is None and (
+            isinstance(decision.get("name"), str)
+            or isinstance(decision.get("tool"), str)
+        ):
+            raw_calls = [{
+                "name": decision.get("name") or decision.get("tool"),
+                "arguments": decision.get("arguments"),
+            }]
+        else:
+            return message
+
+        if not isinstance(raw_calls, list) or not raw_calls or len(raw_calls) > 8:
+            raise RuntimeError("Local Ollama tool decision must contain 1 to 8 calls.")
+
+        registered: dict[str, dict[str, Any]] = {}
+        for item in tools:
+            if not isinstance(item, dict):
+                continue
+            function = item.get("function")
+            if isinstance(function, dict) and isinstance(function.get("name"), str):
+                registered[function["name"]] = function
+
+        def validate(value: Any, schema: Any, path: str) -> None:
+            if not isinstance(schema, dict):
+                return
+            expected = schema.get("type")
+            type_checks = {
+                "object": lambda v: isinstance(v, dict),
+                "array": lambda v: isinstance(v, list),
+                "string": lambda v: isinstance(v, str),
+                "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+                "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+                "boolean": lambda v: isinstance(v, bool),
+                "null": lambda v: v is None,
+            }
+            if isinstance(expected, str) and expected in type_checks and not type_checks[expected](value):
+                raise ValueError(path + " must be " + expected)
+            if "enum" in schema and value not in schema["enum"]:
+                raise ValueError(path + " is not an allowed enum value")
+            if isinstance(value, dict):
+                required = schema.get("required", [])
+                if isinstance(required, list):
+                    missing = [key for key in required if key not in value]
+                    if missing:
+                        raise ValueError(path + " is missing required field(s): " + ", ".join(map(str, missing)))
+                properties = schema.get("properties", {})
+                if not isinstance(properties, dict):
+                    properties = {}
+                if schema.get("additionalProperties") is False:
+                    extras = [key for key in value if key not in properties]
+                    if extras:
+                        raise ValueError(path + " contains unregistered field(s): " + ", ".join(map(str, extras)))
+                for key, child in value.items():
+                    if key in properties:
+                        validate(child, properties[key], path + "." + str(key))
+            elif isinstance(value, list):
+                if isinstance(schema.get("minItems"), int) and len(value) < schema["minItems"]:
+                    raise ValueError(path + " has too few items")
+                if isinstance(schema.get("maxItems"), int) and len(value) > schema["maxItems"]:
+                    raise ValueError(path + " has too many items")
+                if isinstance(schema.get("items"), dict):
+                    for index, child in enumerate(value):
+                        validate(child, schema["items"], path + "[" + str(index) + "]")
+            elif isinstance(value, str):
+                if isinstance(schema.get("minLength"), int) and len(value) < schema["minLength"]:
+                    raise ValueError(path + " is too short")
+                if isinstance(schema.get("maxLength"), int) and len(value) > schema["maxLength"]:
+                    raise ValueError(path + " is too long")
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                if isinstance(schema.get("minimum"), (int, float)) and value < schema["minimum"]:
+                    raise ValueError(path + " is below its minimum")
+                if isinstance(schema.get("maximum"), (int, float)) and value > schema["maximum"]:
+                    raise ValueError(path + " exceeds its maximum")
+            for branch_key in ("anyOf", "oneOf"):
+                branches = schema.get(branch_key)
+                if isinstance(branches, list) and branches:
+                    accepted = 0
+                    for branch in branches:
+                        try:
+                            validate(value, branch, path)
+                            accepted += 1
+                        except ValueError:
+                            pass
+                    if accepted < 1 or (branch_key == "oneOf" and accepted != 1):
+                        raise ValueError(path + " does not match " + branch_key)
+
+        normalized = []
+        for index, item in enumerate(raw_calls):
+            if not isinstance(item, dict):
+                raise RuntimeError("Local Ollama tool call " + str(index + 1) + " is not an object.")
+            name = item.get("name")
+            arguments = item.get("arguments")
+            if not isinstance(name, str) or name not in registered:
+                raise RuntimeError("Local Ollama selected an unregistered tool: " + repr(name))
+            if not isinstance(arguments, dict):
+                raise RuntimeError("Local Ollama arguments for " + name + " must be a JSON object.")
+            schema = registered[name].get("parameters") or {"type": "object"}
+            try:
+                validate(arguments, schema, name)
+            except ValueError as error:
+                raise RuntimeError("Local Ollama tool arguments rejected: " + str(error)) from error
+            normalized.append({
+                "id": "call_" + uuid.uuid4().hex,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            })
+
+        handover = decision.get("handover")
+        return {
+            **message,
+            "content": handover.strip()[:900] if isinstance(handover, str) and handover.strip() else None,
+            "tool_calls": normalized,
+        }
+
     def _local_ollama_decision(
         self,
         messages: list[dict[str, Any]],
@@ -633,6 +795,7 @@ class LocalFallbackMixin:
         message = result.get("message") if isinstance(result, dict) else None
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
+        message = self._adapt_local_structured_message(dict(message), local_tools)
         returned_model = str(result.get("model") or self.local_model)
         print(
             "KXKO LOCAL-ONLY ROUTE | provider=ollama | model=" + returned_model
