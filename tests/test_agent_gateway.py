@@ -651,5 +651,153 @@ class ToolGatewayClientTests(unittest.TestCase):
                 client([], [])
 
 
+    def test_local_ollama_converts_structured_text_into_registered_native_tool_call(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                    "handover": "Checking existing Blender projects.",
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "list_blender_projects",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Inspect existing Blender projects."}],
+                [tool],
+            )
+
+        call = result["message"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "list_blender_projects")
+        self.assertEqual(json.loads(call["function"]["arguments"]), {})
+        self.assertTrue(call["id"].startswith("call_"))
+        self.assertEqual(result["message"]["content"], "Checking existing Blender projects.")
+
+    def test_local_ollama_rejects_unregistered_structured_tool(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "run_arbitrary_command",
+                    "arguments": {"command": "echo unsafe"},
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "list_blender_projects",
+                "parameters": {"type": "object"},
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            with self.assertRaisesRegex(RuntimeError, "unregistered tool"):
+                client._local_ollama_decision(
+                    [{"role": "user", "content": "Inspect Blender."}],
+                    [tool],
+                )
+
+    def test_local_ollama_rejects_invalid_structured_tool_arguments(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "blender_edit",
+                    "arguments": {"operations": []},
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "blender_edit",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "operations": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["path", "operations"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            with self.assertRaisesRegex(RuntimeError, "missing required field"):
+                client._local_ollama_decision(
+                    [{"role": "user", "content": "Edit the Blender model."}],
+                    [tool],
+                )
+
+    def test_local_ollama_converts_structured_final_text(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "final",
+                    "content": "The project inspection is complete.",
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {"name": "list_blender_projects", "parameters": {"type": "object"}},
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Inspect Blender."}],
+                [tool],
+            )
+        self.assertEqual(result["message"]["content"], "The project inspection is complete.")
+        self.assertNotIn("tool_calls", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
