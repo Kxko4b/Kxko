@@ -949,5 +949,51 @@ class ToolGatewayClientTests(unittest.TestCase):
             "list_blender_projects",
         )
 
+    def test_local_blender_falls_back_when_older_ollama_rejects_schema_format(self):
+        import io
+        import urllib.error
+
+        unsupported = urllib.error.HTTPError(
+            "http://ollama.invalid/api/chat", 400, "bad request", {},
+            io.BytesIO(b'{"error":"unsupported field format"}'),
+        )
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                }),
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[unsupported, FakeResponse(response)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Build a Vectron in Blender."}],
+                [{
+                    "type": "function",
+                    "function": {
+                        "name": "list_blender_projects",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }],
+            )
+
+        self.assertEqual(send.call_count, 2)
+        retried = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertNotIn("format", retried)
+        self.assertEqual(
+            result["message"]["tool_calls"][0]["function"]["name"],
+            "list_blender_projects",
+        )
+
 if __name__ == "__main__":
     unittest.main()
