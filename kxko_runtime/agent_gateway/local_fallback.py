@@ -388,12 +388,36 @@ class LocalFallbackMixin:
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
         }
+        # Local models perform better when unrelated capabilities are not advertised.
+        # Detect the active task from owner/system instructions and keep Blender work
+        # inside the Blender tool family instead of offering phone, Roblox and file tools.
+        task_text = "\\n".join(
+            str(item.get("content") or "")
+            for item in messages
+            if isinstance(item, dict) and item.get("role") in {"system", "user"}
+        ).casefold()
+        is_blender_task = any(marker in task_text for marker in (
+            "blender", ".blend", "vectron", "locomotive", "bogie", "cab front",
+        ))
+        blender_local_tools = {
+            "browser_search", "browser_open",
+            "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
+            "list_blender_projects", "create_blender_scene",
+            "add_blender_objects", "save_blender_project",
+        }
+        selected_tool_names = blender_local_tools if is_blender_task else allowed_local_tools
         local_tools = [
             json.loads(json.dumps(item)) for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
-            and item["function"].get("name") in allowed_local_tools
+            and item["function"].get("name") in selected_tool_names
         ]
+        if is_blender_task:
+            print(
+                "KXKO LOCAL TOOL SCOPE | task=blender | tools="
+                + ",".join(item["function"]["name"] for item in local_tools),
+                flush=True,
+            )
         if not local_tools:
             raise RuntimeError(
                 "Local-only task selected, but no approved local file/desktop tools are registered."
@@ -692,10 +716,36 @@ class LocalFallbackMixin:
         except (TypeError, ValueError):
             num_predict = 768
         num_predict = max(128, min(2048, num_predict))
+        decision_schema = {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["tool_call", "tool_calls", "final"]},
+                "name": {"type": "string"},
+                "arguments": {"type": "object"},
+                "calls": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "arguments": {"type": "object"},
+                        },
+                        "required": ["name", "arguments"],
+                    },
+                },
+                "content": {"type": "string"},
+                "handover": {"type": "string"},
+            },
+            "required": ["kind"],
+        }
         payload = {
             "model": self.local_model,
             "messages": local_messages,
             "tools": local_tools,
+            # Constrain the local model to the same small decision envelope that
+            # _adapt_local_structured_message validates. This prevents free-form
+            # "I'll do this next" text from being mistaken for executable progress.
+            "format": decision_schema,
             "stream": True,
             "keep_alive": "10m",
             "think": think_enabled,
