@@ -804,5 +804,48 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertNotIn("tool_calls", result["message"])
 
 
+    def test_local_ollama_defaults_to_bounded_non_thinking_generation(self):
+        response = {"model": "qwen3:0.6b", "message": {"role": "assistant", "content": "OK"}}
+        tool = {"type": "function", "function": {"name": "list_blender_projects", "parameters": {"type": "object"}}}
+        with patch.dict("os.environ", {}, clear=False), patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as open_url:
+            import os
+            os.environ.pop("KXKO_LOCAL_OLLAMA_THINK", None)
+            os.environ.pop("KXKO_LOCAL_OLLAMA_NUM_PREDICT", None)
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            client._local_ollama_decision(
+                [{"role": "user", "content": "Inspect existing Blender projects."}], [tool]
+            )
+        sent = json.loads(open_url.call_args.args[0].data.decode("utf-8"))
+        self.assertFalse(sent["think"])
+        self.assertEqual(sent["options"]["num_predict"], 768)
+
+    def test_local_ollama_stream_discards_private_thinking_but_keeps_tool_calls(self):
+        import io
+        import contextlib
+        chunks = [
+            {"message": {"role": "assistant", "thinking": "private reasoning must not surface"}},
+            {"message": {"role": "assistant", "content": "Working."}},
+            {"message": {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "list_blender_projects", "arguments": {}}}]}},
+            {"done": True, "done_reason": "stop"},
+        ]
+        class Stream:
+            def __iter__(self):
+                for chunk in chunks:
+                    yield (json.dumps(chunk) + "\n").encode("utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = SupabaseToolTransport._read_ollama_stream(Stream())
+        self.assertNotIn("private reasoning", output.getvalue())
+        self.assertEqual(result["message"]["content"], "Working.")
+        self.assertEqual(result["message"]["tool_calls"][0]["id"], "call_1")
+
+
 if __name__ == "__main__":
     unittest.main()
