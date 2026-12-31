@@ -1605,5 +1605,86 @@ class V2HostIntegrationTests(unittest.TestCase):
         self.assertIsNone(result)
 
 
+    def test_disabled_phone_bridge_keeps_desktop_inbox_messages_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "inbox.sqlite3"
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "CREATE TABLE phone_inbox (id TEXT PRIMARY KEY, conversation_id TEXT, "
+                    "message_type TEXT, body TEXT, processed_at TEXT, created_at TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, NULL, ?)",
+                    ("old-phone", "phone-thread", "message", "old phone message", "1"),
+                )
+                con.execute(
+                    "INSERT INTO phone_inbox VALUES (?, ?, ?, ?, NULL, ?)",
+                    ("desktop-task", "desktop-thread", "desktop_task", "Build the Vectron", "2"),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=False),
+            ):
+                rows = kxko.pending_phone_messages()
+
+        self.assertEqual(
+            [(row[0], row[2]) for row in rows],
+            [("desktop-task", "desktop_task")],
+        )
+
+    def test_desktop_owner_reply_persists_and_acknowledges_with_phone_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "desktop-reply.sqlite3"
+            with closing(sqlite3.connect(database_path)) as con, con:
+                con.execute(
+                    "CREATE TABLE desktop_conversations (id TEXT PRIMARY KEY, updated_at TEXT)"
+                )
+                con.execute(
+                    "CREATE TABLE desktop_messages (id TEXT PRIMARY KEY, conversation_id TEXT, "
+                    "role TEXT, body TEXT, created_at TEXT)"
+                )
+                con.execute(
+                    "CREATE TABLE phone_inbox (id TEXT PRIMARY KEY, conversation_id TEXT, "
+                    "message_type TEXT, body TEXT, processed_at TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO desktop_conversations(id, updated_at) VALUES (?, ?)",
+                    ("desktop-thread", "before"),
+                )
+                con.execute(
+                    "INSERT INTO phone_inbox(id, conversation_id, message_type, body) "
+                    "VALUES (?, ?, ?, ?)",
+                    ("desktop-owner-1", "desktop-thread", "desktop_task", "Build the Vectron"),
+                )
+
+            with (
+                patch.object(kxko, "DB", database_path),
+                patch.object(kxko, "phone_enabled", return_value=False),
+            ):
+                result = kxko.deliver_owner_reply(
+                    "desktop-thread",
+                    ["desktop-owner-1"],
+                    "I inspected the Vectron project and am continuing the model.",
+                )
+                with kxko.database_connection() as con:
+                    persisted = con.execute(
+                        "SELECT body FROM desktop_messages "
+                        "WHERE conversation_id=? AND role='assistant'",
+                        ("desktop-thread",),
+                    ).fetchone()
+                    processed = con.execute(
+                        "SELECT processed_at FROM phone_inbox WHERE id=?",
+                        ("desktop-owner-1",),
+                    ).fetchone()
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["delivered"])
+        self.assertEqual(result["channel"], "desktop")
+        self.assertIsNotNone(persisted)
+        self.assertTrue(persisted[0])
+        self.assertIsNotNone(processed[0])
+
+
 if __name__ == "__main__":
     unittest.main()
