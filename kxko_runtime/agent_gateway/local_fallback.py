@@ -391,10 +391,18 @@ class LocalFallbackMixin:
         # Local models perform better when unrelated capabilities are not advertised.
         # Detect the active task from owner/system instructions and keep Blender work
         # inside the Blender tool family instead of offering phone, Roblox and file tools.
-        task_text = "\\n".join(
+        task_text = "\n".join(
             str(item.get("content") or "")
             for item in messages
-            if isinstance(item, dict) and item.get("role") in {"system", "user"}
+            if isinstance(item, dict) and (
+                item.get("role") == "user"
+                or (
+                    item.get("role") == "system"
+                    and str(item.get("content") or "").startswith(
+                        ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY")
+                    )
+                )
+            )
         ).casefold()
         is_blender_task = any(marker in task_text for marker in (
             "blender", ".blend", "vectron", "locomotive", "bogie", "cab front",
