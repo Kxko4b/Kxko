@@ -177,78 +177,36 @@ class LocalFallbackMixin:
 
     @staticmethod
     def _read_ollama_stream(response) -> dict[str, Any]:
-        """Display the local Ollama thinking channel in the terminal as it arrives.
+        """Collect the final assistant response without exposing private reasoning.
 
-        Only the final content and tool calls are returned to the agent; the
-        thinking channel is not added to task memory or sent to hosted APIs.
+        Ollama's optional thinking channel is intentionally discarded. Kxko can
+        show safe task progress and completed tool results, not raw chain-of-thought.
         """
         result: dict[str, Any] = {}
         message: dict[str, Any] = {"role": "assistant", "content": ""}
-        thinking_started = False
-        thinking_buffer = ""
-        event_path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "KxkoControlDeck" / "agent_runtime.jsonl"
-        event_id = str(uuid.uuid4())
-
-        def publish_thinking(force: bool = False) -> None:
-            nonlocal thinking_buffer
-            while thinking_buffer and (force or len(thinking_buffer) >= 180 or "\n" in thinking_buffer):
-                if "\n" in thinking_buffer:
-                    part, thinking_buffer = thinking_buffer.split("\n", 1)
-                else:
-                    part, thinking_buffer = thinking_buffer[:180], thinking_buffer[180:]
-                part = part.strip()
-                if not part:
-                    continue
-                event = {
-                    "id": event_id + "-" + str(time.time_ns()),
-                    "kind": "plan",
-                    "action": "local_thinking",
-                    "summary": part[:700],
-                    "time": datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"),
-                    "outcome": "started",
-                }
-                try:
-                    event_path.parent.mkdir(parents=True, exist_ok=True)
-                    with event_path.open("a", encoding="utf-8") as stream:
-                        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
-                except OSError as error:
-                    print("KXKO LOCAL THINKING UI EVENT FAILED:", str(error)[:250], flush=True)
-
-        print("KXKO LOCAL OLLAMA | streaming model response", flush=True)
-        try:
-            for raw_line in response:
-                if not raw_line.strip():
-                    continue
-                chunk = json.loads(raw_line.decode("utf-8", errors="replace"))
-                if not isinstance(chunk, dict):
-                    continue
-                if chunk.get("error"):
-                    raise RuntimeError("Local Ollama stream error: " + str(chunk["error"])[:1000])
-                part = chunk.get("message")
-                if isinstance(part, dict):
-                    thinking = part.get("thinking")
-                    if isinstance(thinking, str) and thinking:
-                        if not thinking_started:
-                            print("KXKO LOCAL THINKING | ", end="", flush=True)
-                            thinking_started = True
-                        print(thinking, end="", flush=True)
-                        thinking_buffer += thinking
-                        publish_thinking()
-                    content = part.get("content")
-                    if isinstance(content, str):
-                        message["content"] += content
-                    if isinstance(part.get("tool_calls"), list):
-                        message.setdefault("tool_calls", []).extend(part["tool_calls"])
-                    if isinstance(part.get("role"), str):
-                        message["role"] = part["role"]
-                for key in ("model", "done", "done_reason", "total_duration", "load_duration",
-                            "prompt_eval_count", "eval_count", "eval_duration"):
-                    if key in chunk:
-                        result[key] = chunk[key]
-        finally:
-            if thinking_started:
-                publish_thinking(force=True)
-                print("\nKXKO LOCAL THINKING | end", flush=True)
+        print("KXKO LOCAL OLLAMA | receiving model response", flush=True)
+        for raw_line in response:
+            if not raw_line.strip():
+                continue
+            chunk = json.loads(raw_line.decode("utf-8", errors="replace"))
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                raise RuntimeError("Local Ollama stream error: " + str(chunk["error"])[:1000])
+            part = chunk.get("message")
+            if isinstance(part, dict):
+                # Deliberately ignore part["thinking"].
+                content = part.get("content")
+                if isinstance(content, str):
+                    message["content"] += content
+                if isinstance(part.get("tool_calls"), list):
+                    message.setdefault("tool_calls", []).extend(part["tool_calls"])
+                if isinstance(part.get("role"), str):
+                    message["role"] = part["role"]
+            for key in ("model", "done", "done_reason", "total_duration", "load_duration",
+                        "prompt_eval_count", "eval_count", "eval_duration"):
+                if key in chunk:
+                    result[key] = chunk[key]
         result["message"] = message
         return result
 
@@ -723,17 +681,28 @@ class LocalFallbackMixin:
             if isinstance(function, dict):
                 function["description"] = str(function.get("description") or "")[:180]
                 function["parameters"] = compact_local_schema(function.get("parameters") or {})
+        # Tiny CPU models can spend minutes generating private reasoning before
+        # returning a tool decision. Honour an explicit opt-in, but default to
+        # concise final/tool output and a bounded generation budget.
+        think_enabled = os.environ.get("KXKO_LOCAL_OLLAMA_THINK", "false").strip().casefold() in {
+            "1", "true", "yes", "on"
+        }
+        try:
+            num_predict = int(os.environ.get("KXKO_LOCAL_OLLAMA_NUM_PREDICT", "768"))
+        except (TypeError, ValueError):
+            num_predict = 768
+        num_predict = max(128, min(2048, num_predict))
         payload = {
             "model": self.local_model,
             "messages": local_messages,
             "tools": local_tools,
             "stream": True,
-            "keep_alive": "2m",
-            "think": True,
+            "keep_alive": "10m",
+            "think": think_enabled,
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 8192,
-                "num_predict": 30000,
+                "num_predict": num_predict,
             },
         }
         request = urllib.request.Request(
