@@ -4261,6 +4261,13 @@ def validate_action(action):
     if not isinstance(kind, str) or kind not in ACTION_FIELDS:
         raise ValueError("Unknown or missing action type.")
 
+    if kind == "run_shell":
+        # These safe defaults keep incomplete model decisions usable without
+        # weakening shell validation or the normal permission/preflight gates.
+        action.setdefault("shell", "powershell")
+        action.setdefault("cwd", str(WORKSPACE))
+        action.setdefault("timeout_seconds", 60)
+
     allowed = ACTION_FIELDS[kind] | {"type"}
     required = ACTION_REQUIRED_FIELDS[kind] | {"type"}
     actual = set(action)
