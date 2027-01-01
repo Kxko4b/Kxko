@@ -222,9 +222,33 @@ class LocalFallbackMixin:
         agent session only executes native calls, so adapt the narrow documented
         decision envelope here. Unknown tools and invalid arguments fail closed.
         """
-        if message.get("tool_calls"):
-            return message
-        raw_content = message.get("content")
+        native_calls = message.get("tool_calls")
+        if isinstance(native_calls, list) and native_calls:
+            raw_calls = []
+            for call in native_calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    raise RuntimeError("Local Ollama returned a malformed native tool call.")
+                arguments = function.get("arguments", {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except (TypeError, ValueError) as error:
+                        raise RuntimeError(
+                            "Local Ollama returned invalid JSON arguments for "
+                            + str(function.get("name") or "unknown tool")
+                        ) from error
+                raw_calls.append({
+                    "name": function.get("name"),
+                    "arguments": arguments,
+                })
+            decision = {
+                "kind": "tool_calls",
+                "calls": raw_calls,
+                "handover": message.get("content"),
+            }
+        else:
+            raw_content = message.get("content")
         if not isinstance(raw_content, str) or not raw_content.strip():
             return message
         candidate = raw_content.strip()
@@ -234,12 +258,12 @@ class LocalFallbackMixin:
                 candidate = candidate[4:].strip()
             if candidate.endswith("```"):
                 candidate = candidate[:-3].strip()
-        try:
-            decision = json.loads(candidate)
-        except (TypeError, ValueError):
-            return message
-        if not isinstance(decision, dict):
-            return message
+            try:
+                decision = json.loads(candidate)
+            except (TypeError, ValueError):
+                return message
+            if not isinstance(decision, dict):
+                return message
 
         kind = decision.get("kind")
         if kind == "final":
@@ -382,7 +406,6 @@ class LocalFallbackMixin:
             "list_files", "read_file", "write_file", "edit_file",
             "list_applications", "get_active_window", "observe_desktop",
             "open_application", "roblox_studio",
-            "phone_reply", "phone_question", "phone_notification", "phone_thought",
             "browser_search", "browser_open",
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
@@ -855,7 +878,58 @@ class LocalFallbackMixin:
         message = result.get("message") if isinstance(result, dict) else None
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
-        message = self._adapt_local_structured_message(dict(message), local_tools)
+        try:
+            message = self._adapt_local_structured_message(dict(message), local_tools)
+        except RuntimeError as first_decision_error:
+            # Tiny local models occasionally invent a custom tool name or omit a
+            # required field. Treat that as a recoverable decision error, not a
+            # transport failure that pauses the entire owner task.
+            available = [
+                str(item.get("function", {}).get("name"))
+                for item in local_tools
+                if isinstance(item, dict) and isinstance(item.get("function"), dict)
+            ]
+            retry_messages = list(local_messages) + [
+                {
+                    "role": "assistant",
+                    "content": str(message.get("content") or "")[:1200],
+                },
+                {
+                    "role": "system",
+                    "content": (
+                        "Your previous tool decision was rejected by host validation: "
+                        + str(first_decision_error)[:900]
+                        + ". Make ONE corrected decision using only these exact registered "
+                        "tool names: " + ", ".join(available)
+                        + ". Do not invent custom tool names. Follow the supplied argument "
+                        "schema exactly. If no valid tool is appropriate, return kind=final "
+                        "with a truthful explanation."
+                    ),
+                },
+            ]
+            retry_payload = dict(payload)
+            retry_payload["messages"] = retry_messages
+            retry_request = urllib.request.Request(
+                self.local_url + "/api/chat",
+                data=json.dumps(retry_payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            print(
+                "KXKO LOCAL OLLAMA | rejected invalid tool decision; requesting one schema-corrected decision",
+                flush=True,
+            )
+            with urllib.request.urlopen(
+                retry_request, timeout=self.local_timeout_seconds
+            ) as retry_response:
+                retry_result = self._read_ollama_stream(retry_response)
+            retry_message = retry_result.get("message") if isinstance(retry_result, dict) else None
+            if not isinstance(retry_message, dict):
+                raise RuntimeError("Local Ollama correction retry returned no assistant message.")
+            message = self._adapt_local_structured_message(
+                dict(retry_message), local_tools
+            )
+            result = retry_result
         returned_model = str(result.get("model") or self.local_model)
         print(
             "KXKO LOCAL-ONLY ROUTE | provider=ollama | model=" + returned_model
