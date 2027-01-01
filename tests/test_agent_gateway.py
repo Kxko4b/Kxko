@@ -1071,7 +1071,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"list_blender_projects", "create_blender_scene", "blender_edit"},
         )
  
-    def test_blender_scope_exposes_custom_tool_forge_and_self_edit(self):
+    def test_blender_scope_hides_custom_tool_forge_and_self_edit(self):
         tools = [
             {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
             for name in (
@@ -1086,10 +1086,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         )
         self.assertIsNone(pinned)
         names = {item["function"]["name"] for item in scoped}
-        self.assertTrue({
-            "browser_search", "create_tool", "list_custom_tools",
-            "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
-        }.issubset(names))
+        self.assertEqual(names, {"browser_search"})
         self.assertNotIn("phone_reply", names)
         self.assertNotIn("roblox_studio", names)
 
@@ -1110,11 +1107,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             tools,
         )
         scoped_names = {item["function"]["name"] for item in scoped}
-        self.assertEqual(scoped_names, {
-            "blender_edit", "create_tool", "custom_mesh_audit",
-            "custom_custom_fn_extract", "custom_custom_repo_insert_before",
-            "custom_py_compile_check", "custom_run_unittests",
-        })
+        self.assertEqual(scoped_names, {"blender_edit"})
         self.assertNotIn("custom_html_game_audit", scoped_names)
         self.assertNotIn("custom_roblox_scenery_builder", scoped_names)
         self.assertNotIn("custom_timer_audit", scoped_names)
