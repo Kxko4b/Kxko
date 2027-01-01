@@ -1331,6 +1331,95 @@ class ToolGatewayClientTests(unittest.TestCase):
         retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
         self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
         self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
+    def test_local_blender_actions_use_host_pinned_path_not_model_path(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        pinned_id = "scene_f0c765308065"
+        expected_path = "blender\\scene_f0c765308065\\scene.blend"
+        for name in (
+            "inspect_blender_file",
+            "add_blender_objects_to_file",
+            "blender_edit",
+        ):
+            with self.subTest(tool=name):
+                tool = {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"],
+                        },
+                    },
+                }
+                message = {
+                    "role": "assistant",
+                    "content": json.dumps({
+                        "kind": "tool_call",
+                        "name": name,
+                        "arguments": {"path": "scene_871bcf7902f3"},
+                    }),
+                }
+                adapted = LocalFallbackMixin._adapt_local_structured_message(
+                    message, [tool], pinned_id
+                )
+                actual = json.loads(
+                    adapted["tool_calls"][0]["function"]["arguments"]
+                )
+                self.assertEqual(actual["path"], expected_path)
+
+    def test_local_ollama_uses_authoritative_pin_to_correct_model_path(self):
+        response = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "inspect_blender_file",
+                    "arguments": {"path": "scene_871bcf7902f3"},
+                }),
+            },
+        }
+        inspect_tool = {
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "system",
+                "content": (
+                    "PINNED BLENDER PROJECT: "
+                    "blender\\scene_f0c765308065\\scene.blend. "
+                    "Continue editing this exact project."
+                ),
+            },
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ):
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="secret",
+                local_url="http://ollama.invalid",
+                local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(messages, [inspect_tool])
+
+        self.assertEqual(
+            json.loads(result["message"]["tool_calls"][0]["function"]["arguments"]),
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
+        )
+
     def test_invalid_corrected_blender_decision_recovers_with_one_pinned_inspection(self):
         invalid_first = {
             "model": "qwen3:0.6b",
