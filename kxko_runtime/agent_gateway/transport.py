@@ -158,16 +158,56 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         )
 
     @staticmethod
+    def _active_task_context_text(messages: list[dict[str, Any]]) -> str:
+        """Read the newest owner request and durable task memory, not stale history."""
+        latest_user = ""
+        for item in reversed(messages):
+            if isinstance(item, dict) and item.get("role") == "user":
+                latest_user = str(item.get("content") or "")
+                break
+        memories = [
+            str(item.get("content") or "")
+            for item in messages
+            if isinstance(item, dict)
+            and item.get("role") == "system"
+            and str(item.get("content") or "").startswith(
+                ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY")
+            )
+        ]
+        return "\n".join([latest_user, *memories[-2:]])
+
+    @staticmethod
+    def _custom_tool_is_relevant(name: str, task_kind: str) -> bool:
+        """Allow task-specific custom tools plus narrowly scoped source-maintenance tools."""
+        if not name.startswith("custom_"):
+            return False
+        normalized = name.casefold()[len("custom_"):]
+        while normalized.startswith("custom_"):
+            normalized = normalized[len("custom_"):]
+        if task_kind == "blender":
+            import re
+            if re.search(
+                r"(?:^|_)(?:blender|mesh|geometry|scene|vertex|vertices|face|faces|"
+                r"material|render|camera|object|locomotive|bogie|pantograph|livery)(?:_|$)",
+                normalized,
+            ):
+                return True
+            # These tools inspect or safely test Kxko source when self-repair is
+            # genuinely required. Generic game, Roblox, and timer tools stay hidden.
+            return normalized in {
+                "ctx_extract", "file_grep", "fn_extract", "fn_slice",
+                "repo_read_lines", "repo_insert_before",
+                "py_compile_check", "run_unittests",
+            }
+        return False
+
+    @staticmethod
     def _scope_tools_for_task(
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Keep desktop Blender decisions focused and pin an already discovered project."""
-        task_text = "\n".join(
-            str(item.get("content") or "")
-            for item in messages
-            if isinstance(item, dict) and item.get("role") in {"user", "tool", "system"}
-        )
+        task_text = SupabaseToolTransport._active_task_context_text(messages)
         folded = task_text.casefold()
         is_blender = any(term in folded for term in (
             "blender", ".blend", "vectron", "locomotive", "bogie", "cab front",
@@ -175,37 +215,35 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         if not is_blender:
             return tools, None
 
-        # Use the most recently evidenced .blend path. Never invent or hardcode a
-        # project ID; this is only a pin when the conversation actually contains it.
-        import re
+        # A project path must be evidenced by the active request or recent tool
+        # results, not by an unrelated old conversation turn.
+        recent_evidence = "\n".join(
+            str(item.get("content") or "")
+            for item in messages[-14:]
+            if isinstance(item, dict) and item.get("role") in {"tool", "user"}
+        )
         paths = re.findall(
             r'(?i)(?:[a-z]:[\\/]+)?[^\r\n\"<>]*?scene_[a-z0-9]{12}[\\/]+scene\.blend',
-            task_text,
+            task_text + "\n" + recent_evidence,
         )
         target_path = paths[-1].strip().rstrip(" ,;") if paths else None
         allowed = {
             "browser_search", "browser_open", "inspect_blender_file",
             "add_blender_objects_to_file", "blender_edit", "list_blender_projects",
             "create_blender_scene", "add_blender_objects", "save_blender_project",
-            # Self-authored tools and verified self-maintenance are part of the
-            # agent's recovery toolkit, not unrelated desktop capabilities.
             "create_tool", "list_custom_tools", "delete_custom_tool",
             "self_edit_source",
         }
         if target_path:
-            # Once an existing project is evidenced, creation/discovery is no
-            # longer a valid next step. Edits and inspection must use that path.
             allowed.discard("list_blender_projects")
             allowed.discard("create_blender_scene")
-        scoped = [
-            item for item in tools
-            if isinstance(item, dict)
-            and isinstance(item.get("function"), dict)
-            and (
-                item["function"].get("name") in allowed
-                or str(item["function"].get("name") or "").startswith("custom_")
-            )
-        ]
+        scoped = []
+        for item in tools:
+            if not isinstance(item, dict) or not isinstance(item.get("function"), dict):
+                continue
+            name = str(item["function"].get("name") or "")
+            if name in allowed or SupabaseToolTransport._custom_tool_is_relevant(name, "blender"):
+                scoped.append(item)
         return scoped, target_path
 
     def __call__(
