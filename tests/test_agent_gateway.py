@@ -929,6 +929,61 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertNotIn("self_edit_source", rendered)
         self.assertEqual(sent["options"]["num_ctx"], 8192)
 
+    def test_local_fallback_supplies_only_unambiguous_pinned_blender_project_id(self):
+        project_id = "scene_f0c765308065"
+        messages = [
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps({
+                    "projects": [{
+                        "project_id": project_id,
+                        "name": "NS Vectron MS 193 759 - local",
+                        "blend_file": "blender/" + project_id + "/scene.blend",
+                    }]
+                }),
+            }
+        ]
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "save_blender_project",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"blender_project_id": {"type": "string"}},
+                    "required": ["blender_project_id"],
+                },
+            },
+        }]
+        pinned = SupabaseToolTransport._pinned_blender_project_id(messages)
+        adapted = SupabaseToolTransport._adapt_local_structured_message(
+            {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "save_blender_project",
+                    "arguments": {},
+                }),
+            },
+            tools,
+            pinned,
+        )
+        arguments = json.loads(adapted["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(arguments["blender_project_id"], project_id)
+
+    def test_local_fallback_does_not_guess_between_multiple_blender_projects(self):
+        messages = [{
+            "role": "tool",
+            "name": "list_blender_projects",
+            "content": json.dumps({
+                "projects": [
+                    {"project_id": "scene_f0c765308065", "name": "NS Vectron A"},
+                    {"project_id": "scene_0123456789ab", "name": "NS Vectron B"},
+                ]
+            }),
+        }]
+        self.assertIsNone(SupabaseToolTransport._pinned_blender_project_id(messages))
+
     def test_local_ollama_stream_discards_private_thinking_but_keeps_tool_calls(self):
         import io
         import contextlib
