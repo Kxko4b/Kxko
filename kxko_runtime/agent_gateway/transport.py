@@ -217,6 +217,34 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         return False
 
     @staticmethod
+    def _strip_disabled_phone_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Remove stale phone-only tool exchanges from desktop conversations."""
+        disabled = {"phone_reply", "phone_question", "phone_notification", "phone_thought"}
+        blocked_call_ids: set[str] = set()
+        cleaned: list[dict[str, Any]] = []
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            if item.get("role") == "assistant" and isinstance(item.get("tool_calls"), list):
+                kept_calls = []
+                for call in item["tool_calls"]:
+                    function = call.get("function") if isinstance(call, dict) else None
+                    name = str(function.get("name") or "") if isinstance(function, dict) else ""
+                    if name in disabled:
+                        call_id = call.get("id")
+                        if isinstance(call_id, str) and call_id:
+                            blocked_call_ids.add(call_id)
+                        continue
+                    kept_calls.append(call)
+                if not kept_calls and not str(item.get("content") or "").strip():
+                    continue
+                cleaned.append({**item, "tool_calls": kept_calls})
+                continue
+            if item.get("role") == "tool" and str(item.get("tool_call_id") or "") in blocked_call_ids:
+                continue
+            cleaned.append(item)
+        return cleaned
+    @staticmethod
     def _scope_tools_for_task(
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
@@ -324,6 +352,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 and item["function"].get("name") in disabled_phone_tools
             )
         ]
+        messages = self._strip_disabled_phone_history(messages)
         routed_tools, pinned_blend_path = self._scope_tools_for_task(messages, tools)
         is_blender_task = routed_tools is not tools
         if is_blender_task:
