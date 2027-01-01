@@ -106,3 +106,63 @@ class ResourcePolicy:
         if snapshot.memory_percent >= 68:
             return ResourcePlan(min(2, self.max_parallel_tasks), True, "moderate memory pressure")
         return ResourcePlan(self.max_parallel_tasks, True, "resources available; allow bounded parallel work")
+
+
+class ResourceRecoveryGuard:
+    """Keep resource recovery state across persistent-runtime dispatches.
+
+    A task may be paused several times while Windows memory is under pressure.
+    This guard deliberately survives those dispatches so recovery requires two
+    healthy samples instead of resetting its sample counter on every retry.
+    """
+
+    def __init__(
+        self,
+        *,
+        critical_memory_percent: float = 98.0,
+        minimum_available_memory_mb: int = 500,
+        healthy_samples_required: int = 2,
+    ) -> None:
+        self.critical_memory_percent = float(critical_memory_percent)
+        self.minimum_available_memory_mb = max(1, int(minimum_available_memory_mb))
+        self.healthy_samples_required = max(1, int(healthy_samples_required))
+        self.waiting = False
+        self.healthy_samples = 0
+
+    def check(self, snapshot: ResourceSnapshot) -> dict[str, object]:
+        """Return whether work may proceed and retain recovery state between calls."""
+        critically_low = snapshot.memory_percent >= self.critical_memory_percent or (
+            snapshot.available_memory_mb > 0
+            and snapshot.available_memory_mb < self.minimum_available_memory_mb
+        )
+        if critically_low:
+            was_waiting = self.waiting
+            self.waiting = True
+            self.healthy_samples = 0
+            return {
+                "allow_work": False,
+                "reason": "critical_windows_memory_pressure",
+                "waiting": True,
+                "was_waiting": was_waiting,
+                "healthy_samples": 0,
+            }
+
+        if self.waiting:
+            self.healthy_samples += 1
+            if self.healthy_samples < self.healthy_samples_required:
+                return {
+                    "allow_work": False,
+                    "reason": "confirming_windows_memory_recovery",
+                    "waiting": True,
+                    "was_waiting": True,
+                    "healthy_samples": self.healthy_samples,
+                }
+            self.waiting = False
+            self.healthy_samples = 0
+            return {
+                "allow_work": True,
+                "recovered": True,
+                "healthy_samples": self.healthy_samples_required,
+            }
+
+        return {"allow_work": True, "recovered": False, "healthy_samples": 0}
