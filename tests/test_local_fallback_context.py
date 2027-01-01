@@ -127,6 +127,8 @@ class LocalFallbackContextTests(unittest.TestCase):
         names = [
             "browser_search", "create_tool", "list_custom_tools",
             "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
+            "custom_html_game_audit", "custom_roblox_scenery_builder",
+            "custom_timer_audit", "custom_custom_fn_extract", "custom_py_compile_check",
             "phone_reply", "roblox_studio",
         ]
         tools = [
@@ -166,6 +168,11 @@ class LocalFallbackContextTests(unittest.TestCase):
         }.issubset(sent_names))
         self.assertNotIn("phone_reply", sent_names)
         self.assertNotIn("roblox_studio", sent_names)
+        self.assertNotIn("custom_html_game_audit", sent_names)
+        self.assertNotIn("custom_roblox_scenery_builder", sent_names)
+        self.assertNotIn("custom_timer_audit", sent_names)
+        self.assertIn("custom_custom_fn_extract", sent_names)
+        self.assertIn("custom_py_compile_check", sent_names)
         guidance = "\n".join(
             item.get("content", "") for item in payload["messages"]
             if item.get("role") == "system"
