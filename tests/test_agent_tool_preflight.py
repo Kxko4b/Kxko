@@ -32,6 +32,12 @@ class ToolPreflightValidationTests(unittest.TestCase):
         )
         self.assertEqual(result["error_type"], "file_content_must_be_string")
 
+    def test_run_shell_allows_omitted_optional_fields_for_safe_defaults(self):
+        self.assertIsNone(
+            ContinuousToolAgent._preflight_tool_arguments(
+                "run_shell", {"command": "Write-Output test"}
+            )
+        )
     def test_run_shell_rejects_ui_label_instead_of_canonical_shell(self):
         result = ContinuousToolAgent._preflight_tool_arguments(
             "run_shell", {"shell": "PowerShell Console", "command": "Write-Output test"}
