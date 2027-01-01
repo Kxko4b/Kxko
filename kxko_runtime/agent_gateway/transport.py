@@ -217,6 +217,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
 
         # A project path must be evidenced by the active request or recent tool
         # results, not by an unrelated old conversation turn.
+        import re
         recent_evidence = "\n".join(
             str(item.get("content") or "")
             for item in messages[-14:]
