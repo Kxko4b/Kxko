@@ -964,9 +964,25 @@ class LocalFallbackMixin:
                     + str(error)[:700]
                 ) from error
         message = result.get("message") if isinstance(result, dict) else None
-        if not isinstance(message, dict):
-            raise RuntimeError("Local Ollama returned no assistant message.")
         pinned_project_id = self._pinned_blender_project_id(messages) if is_blender_task else None
+        if not isinstance(message, dict):
+            fallback_call = (
+                self._pinned_blender_inspection_call(
+                    messages, local_tools, pinned_project_id
+                )
+                if is_blender_task else None
+            )
+            if fallback_call is None:
+                raise RuntimeError(
+                    "Local Ollama returned no assistant message, and the pinned Blender project "
+                    "cannot be safely inspected. No Blender mutation was attempted."
+                )
+            print(
+                "KXKO LOCAL OLLAMA | initial response had no assistant message; "
+                "recovering with one read-only inspection of the pinned project",
+                flush=True,
+            )
+            message = fallback_call
 
         def recover_missing_blender_decision(candidate: dict[str, Any]) -> dict[str, Any]:
             if not is_blender_task or candidate.get("tool_calls"):
