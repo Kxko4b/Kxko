@@ -1154,5 +1154,57 @@ class ToolGatewayClientTests(unittest.TestCase):
         names = {item["function"]["name"] for item in payload["tools"]}
         self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
 
+    def test_local_ollama_retries_once_when_it_invents_an_unregistered_tool(self):
+        invalid = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "custom_file_grep",
+                    "arguments": {"pattern": "Vectron"},
+                }),
+            },
+        }
+        corrected = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                    "handover": "Using the registered Blender discovery tool.",
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "list_blender_projects",
+                "description": "List existing Blender projects.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[FakeResponse(invalid), FakeResponse(corrected)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Build the Siemens Vectron in Blender."}],
+                [tool],
+            )
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(
+            result["message"]["tool_calls"][0]["function"]["name"],
+            "list_blender_projects",
+        )
+        retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
+        self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
 if __name__ == "__main__":
     unittest.main()
