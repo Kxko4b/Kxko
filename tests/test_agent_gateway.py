@@ -310,6 +310,31 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(send.call_args_list[2].args[0].full_url, "https://gateway.invalid/ai-assist")
         self.assertTrue(second["multi_provider_fallback"])
 
+    def test_exhausted_hosted_providers_stay_local_for_the_active_session(self):
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid",
+            agent_secret="secret",
+            local_url="http://ollama.invalid",
+            local_model="qwen3:0.6b",
+        )
+        client._local_only_session = True
+        local_result = {"message": {"role": "assistant", "content": "Continue."}}
+        with patch.object(client, "_local_ollama_decision", return_value=local_result) as local, patch.object(
+            client,
+            "_multi_provider_fallback",
+            side_effect=AssertionError("hosted providers must not be retried in local-only session"),
+        ):
+            result = client._call_provider(
+                [{"role": "user", "content": "Continue the existing Vectron Blender project."}],
+                [],
+            )
+        local.assert_called_once()
+        self.assertTrue(result["local_fallback"])
+        self.assertEqual(
+            result["fallback_reason"],
+            "hosted providers exhausted for this transport session",
+        )
+
     def test_multi_provider_fallback_can_return_final_assistant_message(self):
         import io
         import urllib.error
