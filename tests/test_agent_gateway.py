@@ -901,6 +901,34 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertFalse(sent["think"])
         self.assertEqual(sent["options"]["num_predict"], 768)
 
+    def test_local_fallback_bounds_large_handover_and_uses_blender_only_guidance(self):
+        response = {"model": "qwen3:0.6b", "message": {"role": "assistant", "content": "Continue."}}
+        tool = {"type": "function", "function": {"name": "blender_edit", "parameters": {"type": "object"}}}
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            client._handover_note = "Large stale transcript. " * 3000
+            client._local_ollama_decision(
+                [
+                    {"role": "system", "content": "System rules."},
+                    {"role": "user", "content": "Continue the existing Vectron Blender project."},
+                ],
+                [tool],
+            )
+
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        rendered = json.dumps(sent["messages"], ensure_ascii=False)
+        self.assertLess(len(rendered), 7000)
+        self.assertIn("registered native Blender tools", rendered)
+        self.assertNotIn("create_tool", rendered)
+        self.assertNotIn("self_edit_source", rendered)
+        self.assertEqual(sent["options"]["num_ctx"], 8192)
+
     def test_local_ollama_stream_discards_private_thinking_but_keeps_tool_calls(self):
         import io
         import contextlib
