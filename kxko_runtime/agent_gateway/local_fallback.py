@@ -257,7 +257,11 @@ class LocalFallbackMixin:
             final_text = decision.get("content")
             if not isinstance(final_text, str) or not final_text.strip():
                 raise RuntimeError("Local Ollama final decision has no message content.")
-            return {**message, "content": final_text.strip(), "tool_calls": []}
+            final_message = {**message, "content": final_text.strip()}
+            # A final response is not a tool decision; omit the field entirely
+            # rather than returning an empty native tool-call list.
+            final_message.pop("tool_calls", None)
+            return final_message
         if kind == "tool_call":
             raw_calls = [{"name": decision.get("name"), "arguments": decision.get("arguments")}]
         elif kind == "tool_calls":
@@ -380,8 +384,6 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
-            "create_tool", "list_custom_tools", "delete_custom_tool",
-            "self_edit_source",
         }
         # Local models perform better when unrelated capabilities are not advertised.
         # Detect the active task from owner/system instructions and keep Blender work
@@ -395,9 +397,6 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
-            # Keep recovery tools available even when a tiny local model is used.
-            "create_tool", "list_custom_tools", "delete_custom_tool",
-            "self_edit_source",
         }
         selected_tool_names = blender_local_tools if is_blender_task else allowed_local_tools
         local_tools = [
@@ -406,12 +405,6 @@ class LocalFallbackMixin:
             and isinstance(item.get("function"), dict)
             and (
                 item["function"].get("name") in selected_tool_names
-                or (
-                    is_blender_task
-                    and self._custom_tool_is_relevant(
-                        str(item["function"].get("name") or ""), "blender"
-                    )
-                )
             )
         ]
         if is_blender_task:

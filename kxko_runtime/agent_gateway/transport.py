@@ -200,20 +200,10 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         while normalized.startswith("custom_"):
             normalized = normalized[len("custom_"):]
         if task_kind == "blender":
-            import re
-            if re.search(
-                r"(?:^|_)(?:blender|mesh|geometry|scene|vertex|vertices|face|faces|"
-                r"material|render|camera|object|locomotive|bogie|pantograph|livery)(?:_|$)",
-                normalized,
-            ):
-                return True
-            # These tools inspect or safely test Kxko source when self-repair is
-            # genuinely required. Generic game, Roblox, and timer tools stay hidden.
-            return normalized in {
-                "ctx_extract", "file_grep", "fn_extract", "fn_slice",
-                "repo_read_lines", "repo_insert_before",
-                "py_compile_check", "run_unittests",
-            }
+            # Blender work must use typed host tools. Custom tools can target
+            # arbitrary files or unrelated projects; even file_grep success is
+            # not modelling progress.
+            return False
         return False
 
     @staticmethod
@@ -317,8 +307,6 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             "browser_search", "browser_open", "inspect_blender_file",
             "add_blender_objects_to_file", "blender_edit", "list_blender_projects",
             "create_blender_scene", "add_blender_objects", "save_blender_project",
-            "create_tool", "list_custom_tools", "delete_custom_tool",
-            "self_edit_source",
         }
         if target_path:
             allowed.discard("list_blender_projects")
@@ -387,28 +375,21 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 "queries only when research is needed; open useful result pages and record "
                 "the source URL and the concrete fact or visible feature it supports. Do not "
                 "treat search-result snippets as verified dimensions.\n"
-                "2. You have persistent self-authored tool creation. If a capability is "
-                "missing, or a non-trivial operation must be repeated, call create_tool with "
-                "a focused reusable Python implementation, provide test_arguments, run its "
-                "smoke test, then invoke custom_<name> and verify its output. Check "
-                "list_custom_tools first to avoid duplicates. Do not merely describe a tool "
-                "you could create.\n"
-                "3. You can maintain your own Python source. If the blocker is a defect or "
-                "missing capability in Kxko itself, first inspect the relevant source and "
-                "error, then use self_edit_source with a minimal patch and a focused "
-                "test_module where possible. The edit is backed up and automatically rolled "
-                "back if compilation/tests fail. Run the focused test and verify the actual "
-                "result; a running process does not hot-reload edited code, so report when a "
-                "restart is required. Never edit blindly or claim a fix without verification.\n"
-                "4. RECOVERY: classify the exact failure (bad arguments/schema, wrong path, "
+                "2. Do not use custom tools, source-editing tools, repository grep/read/insert "
+                "tools, or test-running tools for this modelling task. They are outside the "
+                "locomotive deliverable and cannot count as progress. If a native Blender "
+                "capability is missing, report the exact missing operation instead of "
+                "substituting unrelated file work.\n"
+                "3. RECOVERY: classify the exact failure (bad arguments/schema, wrong path, "
                 "missing capability, provider/network, dependency, or application error). "
                 "Correct the cause and retry once with materially changed inputs. If it is a "
-                "Kxko code defect, self-edit and test; if it is a missing repeatable operation, "
-                "forge a custom tool. If the same failure persists, switch to a different "
-                "verified method and continue the owner task. Do not loop identical calls, "
+                "native Blender tool defect or limitation, report the exact error and use "
+                "another registered Blender operation only when it can achieve the same "
+                "verified result. If the same failure persists, stop repeating it and state "
+                "the precise blocker. Do not loop identical calls, "
                 "silently abandon the task, or report a generic blocker without the exact "
                 "error and the recovery attempted.\n"
-                "5. COMPLETION: for a requested build or edit, do not choose a final answer merely "
+                "4. COMPLETION: for a requested build or edit, do not choose a final answer merely "
                 "because you have described a plan. Continue until the requested changes have "
                 "actually been applied, the correct project has been saved, and a fresh inspection "
                 "confirms the result. If the task is only a question or research request, answer "

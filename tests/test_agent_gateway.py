@@ -952,6 +952,9 @@ class ToolGatewayClientTests(unittest.TestCase):
             tool("roblox_studio"),
             tool("phone_reply"),
             tool("write_file"),
+            tool("custom_file_grep"),
+            tool("custom_mesh_audit"),
+            tool("self_edit_source"),
         ]
         with patch(
             "kxko_runtime.agent_gateway.urllib.request.urlopen",
@@ -977,6 +980,9 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertNotIn("roblox_studio", sent_names)
         self.assertNotIn("phone_reply", sent_names)
         self.assertNotIn("write_file", sent_names)
+        self.assertNotIn("custom_file_grep", sent_names)
+        self.assertNotIn("custom_mesh_audit", sent_names)
+        self.assertNotIn("self_edit_source", sent_names)
         self.assertEqual(sent["format"]["properties"]["kind"]["enum"],
                          ["tool_call", "tool_calls", "final"])
         self.assertEqual(
@@ -1071,7 +1077,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"list_blender_projects", "create_blender_scene", "blender_edit"},
         )
  
-    def test_blender_scope_exposes_custom_tool_forge_and_self_edit(self):
+    def test_blender_scope_hides_custom_tool_forge_and_self_edit(self):
         tools = [
             {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
             for name in (
@@ -1086,10 +1092,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         )
         self.assertIsNone(pinned)
         names = {item["function"]["name"] for item in scoped}
-        self.assertTrue({
-            "browser_search", "create_tool", "list_custom_tools",
-            "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
-        }.issubset(names))
+        self.assertEqual(names, {"browser_search"})
         self.assertNotIn("phone_reply", names)
         self.assertNotIn("roblox_studio", names)
 
@@ -1110,11 +1113,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             tools,
         )
         scoped_names = {item["function"]["name"] for item in scoped}
-        self.assertEqual(scoped_names, {
-            "blender_edit", "create_tool", "custom_mesh_audit",
-            "custom_custom_fn_extract", "custom_custom_repo_insert_before",
-            "custom_py_compile_check", "custom_run_unittests",
-        })
+        self.assertEqual(scoped_names, {"blender_edit"})
         self.assertNotIn("custom_html_game_audit", scoped_names)
         self.assertNotIn("custom_roblox_scenery_builder", scoped_names)
         self.assertNotIn("custom_timer_audit", scoped_names)
@@ -1164,12 +1163,13 @@ class ToolGatewayClientTests(unittest.TestCase):
         guidance = payload["messages"][0]["content"]
         self.assertIn("Never submit abstract searches", guidance)
         self.assertIn("Siemens Vectron MS 193 759 Nederlandse Spoorwegen side view", guidance)
-        self.assertIn("call create_tool", guidance)
-        self.assertIn("self_edit_source", guidance)
+        self.assertIn("Do not use custom tools", guidance)
+        self.assertNotIn("call create_tool", guidance)
+        self.assertNotIn("self_edit_source", guidance)
         self.assertIn("RECOVERY", guidance)
         self.assertIn("fresh inspection", guidance)
         names = {item["function"]["name"] for item in payload["tools"]}
-        self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
+        self.assertEqual(names, {"browser_search"})
 
     def test_local_ollama_retries_once_when_it_invents_an_unregistered_tool(self):
         invalid = {
