@@ -4066,14 +4066,18 @@ def resolve_task_pinned_blender_project(task_text, workspace=None):
         and isinstance(item.get("project_id"), str)
         and blender_tools.PROJECT_ID_PATTERN.fullmatch(item["project_id"])
     ]
-    # Prefer the exact locomotive number when it is present in the task brief.
-    number_match = re.search(r"193[ _-]*759", text_value, re.IGNORECASE)
-    if number_match:
-        numbered = [
-            item for item in candidates
-            if re.search(r"193[ _-]*759", str(item.get("name") or ""), re.IGNORECASE)
-        ]
-        if numbered:
+    # The canonical owner target is the named 193 759 project. Prefer
+    # that explicit saved-scene identity even when a short/recovered task
+    # message omitted the locomotive number and other Vectron scenes exist.
+    numbered = [
+        item for item in candidates
+        if re.search(r"193[ _-]*759", str(item.get("name") or ""), re.IGNORECASE)
+    ]
+    if len(numbered) == 1:
+        candidates = numbered
+    else:
+        number_match = re.search(r"193[ _-]*759", text_value, re.IGNORECASE)
+        if number_match and numbered:
             candidates = numbered
     if len(candidates) != 1:
         if candidates:
