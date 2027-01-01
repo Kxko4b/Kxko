@@ -697,7 +697,17 @@ class LocalFallbackMixin:
                 "a three-number array in degrees. Use actual returned file paths, never "
                 "template placeholders. For blender_edit use path and operations. "
                 "Only use known indices and respect dependencies. Include a brief "
-                "public progress update with what changed and the next action."
+                "public progress update with what changed and the next action. "
+                "For web research, use specific searches that combine the exact subject "
+                "with the required view/detail; never search vague terms like train, "
+                "locomotive, Vectron or NS train. Open useful sources and record what "
+                "each source actually supports. If a capability is missing or a complex "
+                "operation must be reused, use create_tool, run test_arguments, then invoke "
+                "the resulting custom_<name> tool. If Kxko itself is broken, inspect the "
+                "relevant Python source and use self_edit_source with a minimal patch and "
+                "focused test. On any failure, diagnose the exact returned error, change "
+                "the method or arguments, verify the repair, and continue; never repeat "
+                "the same failed call or stop at a generic blocker."
             ),
         })
         print(
