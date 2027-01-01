@@ -1021,6 +1021,8 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
             {"role": "tool", "name": "list_blender_projects",
              "content": '[{"project_id":"scene_b863e2cc28b2","name":"ns_vectron_locomotive","blend_file":"blender\\\\scene_b863e2cc28b2\\\\scene.blend"},{"project_id":"scene_f0c765308065","name":"NS Vectron MS 193 759 - local","blend_file":"blender\\\\scene_f0c765308065\\\\scene.blend"}]'},
+            {"role": "tool", "name": "inspect_blender_file",
+             "content": "Inspected blender\\\\scene_b863e2cc28b2\\\\scene.blend"},
         ]
         names = [
             "phone_reply", "roblox_studio", "list_files", "list_blender_projects",
