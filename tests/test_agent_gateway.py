@@ -1056,6 +1056,50 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertNotIn("phone_reply", names)
         self.assertNotIn("roblox_studio", names)
 
+    def test_blender_scope_filters_unrelated_custom_tools_but_keeps_repair_helpers(self):
+        names = [
+            "blender_edit", "create_tool", "custom_mesh_audit",
+            "custom_html_game_audit", "custom_roblox_scenery_builder",
+            "custom_timer_audit", "custom_custom_fn_extract",
+            "custom_custom_repo_insert_before", "custom_py_compile_check",
+            "custom_run_unittests",
+        ]
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name in names
+        ]
+        scoped, _ = SupabaseToolTransport._scope_tools_for_task(
+            [{"role": "user", "content": "Continue modelling the Vectron in Blender."}],
+            tools,
+        )
+        scoped_names = {item["function"]["name"] for item in scoped}
+        self.assertEqual(scoped_names, {
+            "blender_edit", "create_tool", "custom_mesh_audit",
+            "custom_custom_fn_extract", "custom_custom_repo_insert_before",
+            "custom_py_compile_check", "custom_run_unittests",
+        })
+        self.assertNotIn("custom_html_game_audit", scoped_names)
+        self.assertNotIn("custom_roblox_scenery_builder", scoped_names)
+        self.assertNotIn("custom_timer_audit", scoped_names)
+
+    def test_old_blender_history_does_not_override_new_active_task(self):
+        tools = [{
+            "type": "function",
+            "function": {"name": "custom_mesh_audit", "parameters": {"type": "object"}},
+        }]
+        scoped, pinned = SupabaseToolTransport._scope_tools_for_task(
+            [
+                {"role": "user", "content": "Build the Vectron in Blender."},
+                {"role": "tool", "name": "inspect_blender_file",
+                 "content": "blender\\\\scene_123456789abc\\\\scene.blend"},
+                {"role": "system", "content": "TASK MEMORY\\nPrevious goal: build the Vectron in Blender."},
+                {"role": "user", "content": "Write a short email to my teacher."},
+            ],
+            tools,
+        )
+        self.assertIsNone(pinned)
+        self.assertIs(scoped, tools)
+
     def test_blender_research_and_recovery_guidance_reaches_provider(self):
         response = {
             "message": {"role": "assistant", "content": "Continuing the model."},
@@ -1086,6 +1130,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertIn("call create_tool", guidance)
         self.assertIn("self_edit_source", guidance)
         self.assertIn("RECOVERY", guidance)
+        self.assertIn("fresh inspection", guidance)
         names = {item["function"]["name"] for item in payload["tools"]}
         self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
 
