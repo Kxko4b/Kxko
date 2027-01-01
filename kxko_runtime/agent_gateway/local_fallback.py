@@ -212,7 +212,6 @@ class LocalFallbackMixin:
         return result
 
     @staticmethod
-    @staticmethod
     def _pinned_blender_project_id(messages: list[dict[str, Any]]) -> str | None:
         """Resolve a project ID only from unambiguous recent Blender evidence."""
         import re
