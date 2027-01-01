@@ -299,7 +299,7 @@ class LocalFallbackMixin:
                         arguments = json.loads(arguments)
                     except (TypeError, ValueError):
                         continue
-                if isinstance(arguments, dict) and str(arguments.get("path", "")).replace("/", "\\\\") == expected_path:
+                if isinstance(arguments, dict) and str(arguments.get("path", "")).replace("/", "\\") == expected_path:
                     return None
         return {
             "role": "assistant",
