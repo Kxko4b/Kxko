@@ -75,7 +75,7 @@ class BlenderPathGuardTests(unittest.TestCase):
             )
             self.assertEqual(
                 redirected["path"],
-                "blender" + chr(92) + project_id + chr(92) + "scene.blend",
+                str(Path("blender") / project_id / "scene.blend"),
             )
 
     def test_pinned_project_overwrites_wrong_save_id(self):
