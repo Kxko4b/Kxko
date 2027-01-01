@@ -255,6 +255,66 @@ class LocalFallbackMixin:
         return next(iter(selected)) if len(selected) == 1 else None
 
     @staticmethod
+    def _pinned_blender_inspection_call(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        project_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Build one deterministic safe inspection call when a tiny model cannot decide.
+
+        This is deliberately limited to the already-pinned project and is only
+        available before that project has been successfully inspected in this
+        conversation. It never guesses a project or performs a mutation.
+        """
+        if not isinstance(project_id, str) or not re.fullmatch(
+            r"scene_[a-z0-9]{12}", project_id, re.IGNORECASE
+        ):
+            return None
+        inspect_tool = next(
+            (
+                item for item in tools
+                if isinstance(item, dict)
+                and isinstance(item.get("function"), dict)
+                and item["function"].get("name") == "inspect_blender_file"
+            ),
+            None,
+        )
+        if inspect_tool is None:
+            return None
+        expected_path = "blender\\" + project_id + "\\scene.blend"
+        # Do not repeat the fallback once this exact project has been inspected.
+        for item in messages:
+            if not isinstance(item, dict) or item.get("role") != "assistant":
+                continue
+            calls = item.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict) or function.get("name") != "inspect_blender_file":
+                    continue
+                arguments = function.get("arguments", {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except (TypeError, ValueError):
+                        continue
+                if isinstance(arguments, dict) and str(arguments.get("path", "")).replace("/", "\\\\") == expected_path:
+                    return None
+        return {
+            "role": "assistant",
+            "content": "The local model did not return a valid action; inspecting the pinned Vectron project safely.",
+            "tool_calls": [{
+                "id": "call_" + uuid.uuid4().hex,
+                "type": "function",
+                "function": {
+                    "name": "inspect_blender_file",
+                    "arguments": json.dumps({"path": expected_path}),
+                },
+            }],
+        }
+
+    @staticmethod
     def _adapt_local_structured_message(
         message: dict[str, Any],
         tools: list[dict[str, Any]],
@@ -904,10 +964,39 @@ class LocalFallbackMixin:
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
         pinned_project_id = self._pinned_blender_project_id(messages) if is_blender_task else None
+
+        def recover_missing_blender_decision(candidate: dict[str, Any]) -> dict[str, Any]:
+            if not is_blender_task or candidate.get("tool_calls"):
+                return candidate
+            raw_content = candidate.get("content")
+            explicit_final = False
+            if isinstance(raw_content, str):
+                try:
+                    parsed_content = json.loads(raw_content.strip())
+                    explicit_final = isinstance(parsed_content, dict) and parsed_content.get("kind") == "final"
+                except (TypeError, ValueError):
+                    pass
+            if explicit_final:
+                return candidate
+            fallback_call = self._pinned_blender_inspection_call(
+                messages, local_tools, pinned_project_id
+            )
+            if fallback_call is not None:
+                print(
+                    "KXKO LOCAL OLLAMA | invalid/no action decision; using one safe inspection of the pinned Blender project",
+                    flush=True,
+                )
+                return fallback_call
+            raise RuntimeError(
+                "Local Ollama did not return a valid Blender tool decision, and the pinned project "
+                "has already been inspected or cannot be resolved. No Blender mutation was attempted."
+            )
+
         try:
             message = self._adapt_local_structured_message(
                 dict(message), local_tools, pinned_project_id
             )
+            message = recover_missing_blender_decision(message)
         except RuntimeError as first_decision_error:
             # Tiny local models occasionally invent a custom tool name or omit a
             # required field. Treat that as a recoverable decision error, not a
@@ -957,6 +1046,7 @@ class LocalFallbackMixin:
             message = self._adapt_local_structured_message(
                 dict(retry_message), local_tools, pinned_project_id
             )
+            message = recover_missing_blender_decision(message)
             result = retry_result
         returned_model = str(result.get("model") or self.local_model)
         print(
