@@ -1149,7 +1149,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         messages = [
             {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
             {"role": "tool", "name": "list_blender_projects",
-             "content": '[{"project_id":"scene_b863e2cc28b2","name":"ns_vectron_locomotive","blend_file":"blender\\\\scene_b863e2cc28b2\\\\scene.blend"},{"project_id":"scene_f0c765308065","name":"NS Vectron MS 193 759 - local","blend_file":"blender\\\\scene_f0c765308065\\\\scene.blend"}]'},
+             "content": '[{"project_id":"scene_b863e2cc28b2","name":"ns_vectron_locomotive","blend_file":"blender\\\\scene_b863e2cc28b2\\\\scene.blend"},{"project_id":"scene_f0c765308065","name":"NS Vectron MS 193 759 - local","blend_file":"blender\\scene_f0c765308065\\scene.blend"}]'},
             {"role": "tool", "name": "inspect_blender_file",
              "content": "Inspected blender\\\\scene_b863e2cc28b2\\\\scene.blend"},
         ]
@@ -1355,7 +1355,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(call["function"]["name"], "inspect_blender_file")
         self.assertEqual(
             json.loads(call["function"]["arguments"]),
-            {"path": "blender\\\\scene_f0c765308065\\\\scene.blend"},
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
         )
 
     def test_pinned_blender_inspection_fallback_does_not_repeat(self):
@@ -1367,7 +1367,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                 "type": "function",
                 "function": {
                     "name": "inspect_blender_file",
-                    "arguments": {"path": "blender\\\\scene_f0c765308065\\\\scene.blend"},
+                    "arguments": {"path": "blender\\scene_f0c765308065\\scene.blend"},
                 },
             }],
         }]
