@@ -1163,12 +1163,13 @@ class ToolGatewayClientTests(unittest.TestCase):
         guidance = payload["messages"][0]["content"]
         self.assertIn("Never submit abstract searches", guidance)
         self.assertIn("Siemens Vectron MS 193 759 Nederlandse Spoorwegen side view", guidance)
-        self.assertIn("call create_tool", guidance)
-        self.assertIn("self_edit_source", guidance)
+        self.assertIn("Do not use custom tools", guidance)
+        self.assertNotIn("call create_tool", guidance)
+        self.assertNotIn("self_edit_source", guidance)
         self.assertIn("RECOVERY", guidance)
         self.assertIn("fresh inspection", guidance)
         names = {item["function"]["name"] for item in payload["tools"]}
-        self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
+        self.assertEqual(names, {"browser_search"})
 
     def test_local_ollama_retries_once_when_it_invents_an_unregistered_tool(self):
         invalid = {
