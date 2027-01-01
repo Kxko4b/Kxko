@@ -1129,6 +1129,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertIn("call create_tool", guidance)
         self.assertIn("self_edit_source", guidance)
         self.assertIn("RECOVERY", guidance)
+        self.assertIn("fresh inspection", guidance)
         names = {item["function"]["name"] for item in payload["tools"]}
         self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
 
