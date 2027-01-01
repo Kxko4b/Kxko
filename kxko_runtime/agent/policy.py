@@ -504,11 +504,27 @@ class AgentPolicyMixin:
                     item for item in candidates
                     if "ns" in str(item.get("name", "")).casefold()
                 ]
-                selected = next(
-                    (item for item in ns_candidates
-                     if str(item.get("name", "")).casefold() == "ns_vectron_locomotive"),
-                    ns_candidates[0] if len(ns_candidates) == 1 else None,
-                )
+                # Prefer the explicitly named NS Vectron 193 759 project. The
+                # generic ns_vectron_locomotive scene is a known placeholder and
+                # must never outrank the already-developed 449-object project.
+                def project_rank(item):
+                    name = str(item.get("name", "")).casefold()
+                    score = 0
+                    if "vectron" in name:
+                        score += 10
+                    if "ns" in name:
+                        score += 10
+                    if "193 759" in name or "193_759" in name:
+                        score += 100
+                    if "ms 193 759" in name:
+                        score += 50
+                    if "local" in name:
+                        score += 5
+                    if name == "ns_vectron_locomotive":
+                        score -= 100
+                    return score
+
+                selected = max(ns_candidates, key=project_rank) if ns_candidates else None
                 if selected is not None:
                     return (
                         "Blender project discovery succeeded. The owner's target is the NS Siemens "
