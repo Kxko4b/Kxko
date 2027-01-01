@@ -257,7 +257,11 @@ class LocalFallbackMixin:
             final_text = decision.get("content")
             if not isinstance(final_text, str) or not final_text.strip():
                 raise RuntimeError("Local Ollama final decision has no message content.")
-            return {**message, "content": final_text.strip(), "tool_calls": []}
+            final_message = {**message, "content": final_text.strip()}
+            # A final response is not a tool decision; omit the field entirely
+            # rather than returning an empty native tool-call list.
+            final_message.pop("tool_calls", None)
+            return final_message
         if kind == "tool_call":
             raw_calls = [{"name": decision.get("name"), "arguments": decision.get("arguments")}]
         elif kind == "tool_calls":
