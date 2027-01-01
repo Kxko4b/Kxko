@@ -1043,10 +1043,30 @@ class LocalFallbackMixin:
             retry_message = retry_result.get("message") if isinstance(retry_result, dict) else None
             if not isinstance(retry_message, dict):
                 raise RuntimeError("Local Ollama correction retry returned no assistant message.")
-            message = self._adapt_local_structured_message(
-                dict(retry_message), local_tools, pinned_project_id
-            )
-            message = recover_missing_blender_decision(message)
+            try:
+                message = self._adapt_local_structured_message(
+                    dict(retry_message), local_tools, pinned_project_id
+                )
+                message = recover_missing_blender_decision(message)
+            except RuntimeError as retry_decision_error:
+                # The correction retry can itself return a missing/unknown tool
+                # (notably "None"). Do not let that escape as a transport failure
+                # when a safe pinned-project inspection is available.
+                fallback_call = self._pinned_blender_inspection_call(
+                    messages, local_tools, pinned_project_id
+                ) if is_blender_task else None
+                if fallback_call is None:
+                    raise RuntimeError(
+                        "Local Ollama's corrected decision was invalid and no safe "
+                        "pinned-project inspection is available: "
+                        + str(retry_decision_error)[:700]
+                    ) from retry_decision_error
+                print(
+                    "KXKO LOCAL OLLAMA | corrected decision still invalid; "
+                    "recovering with one read-only inspection of the pinned project",
+                    flush=True,
+                )
+                message = fallback_call
             result = retry_result
         returned_model = str(result.get("model") or self.local_model)
         print(
