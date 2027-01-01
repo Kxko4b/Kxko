@@ -25,7 +25,7 @@ class VectronGeometryQualityGateTests(unittest.TestCase):
         objects = [
             {
                 "type": "MESH",
-                "location": [float(i % 2), 0.0, 1.5],
+                "location": [0.0, 0.0, 1.5],
                 "dimensions": [18.3 if i == 0 else 1.0, 3.0 if i == 0 else 0.5, 3.0 if i == 0 else 0.5],
             }
             for i in range(24)
