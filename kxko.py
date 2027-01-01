@@ -7611,6 +7611,30 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if STOP_EVENT.is_set():
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
+            pinned = context.get("pinned_blender_project")
+            if isinstance(pinned, dict):
+                project_id = pinned.get("project_id")
+                kind = action.get("type") if isinstance(action, dict) else None
+                if kind in {
+                    "inspect_blender_file",
+                    "add_blender_objects_to_file",
+                    "blender_edit",
+                    "save_blender_project",
+                    "create_blender_scene",
+                }:
+                    original_path = action.get("path") if isinstance(action, dict) else None
+                    action = blender_tools.pin_action_to_existing_project(
+                        action, project_id, WORKSPACE
+                    )
+                    if original_path and action.get("path") != original_path:
+                        print(
+                            "BLENDER PROJECT PIN: redirected",
+                            kind,
+                            "from",
+                            str(original_path)[:180],
+                            "to",
+                            action.get("path") or project_id,
+                        )
             validate_action(action)
             return {"proceed": True, "action": action}
         except Exception as error:
