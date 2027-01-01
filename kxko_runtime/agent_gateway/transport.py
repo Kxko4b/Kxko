@@ -187,6 +187,10 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             "browser_search", "browser_open", "inspect_blender_file",
             "add_blender_objects_to_file", "blender_edit", "list_blender_projects",
             "create_blender_scene", "add_blender_objects", "save_blender_project",
+            # Self-authored tools and verified self-maintenance are part of the
+            # agent's recovery toolkit, not unrelated desktop capabilities.
+            "create_tool", "list_custom_tools", "delete_custom_tool",
+            "self_edit_source",
         }
         if target_path:
             # Once an existing project is evidenced, creation/discovery is no
@@ -197,7 +201,10 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             item for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
-            and item["function"].get("name") in allowed
+            and (
+                item["function"].get("name") in allowed
+                or str(item["function"].get("name") or "").startswith("custom_")
+            )
         ]
         return scoped, target_path
 
@@ -225,13 +232,53 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 + ". Continue editing and saving this exact project. Do not list projects "
                 "or create a replacement scene unless the owner explicitly changes target."
             )
-        # Native providers and AI Assist receive the same task-scoped catalogue.
-        # Do not mutate the agent's authoritative conversation history.
+        # Native providers, hosted fallback and local Ollama receive the same
+        # concrete research and self-repair instructions.
         routed_messages = [dict(item) for item in messages]
-        if self._handover_note and routed_messages and routed_messages[0].get("role") == "system":
-            routed_messages[0]["content"] = str(routed_messages[0].get("content") or "") + (
-                "\n\n" + self._handover_note
+        guidance = ""
+        if is_blender_task:
+            guidance = (
+                "BLENDER RESEARCH AND SELF-REPAIR RULES:\n"
+                "1. Browser research must use specific, evidence-seeking queries. Never submit "
+                "abstract searches such as 'train', 'locomotive', 'Vectron' or 'NS train'. "
+                "For this task, compose searches from the exact subject plus a visual/detail "
+                "target, e.g. 'Siemens Vectron MS 193 759 Nederlandse Spoorwegen side view', "
+                "'NS yellow blue Siemens Vectron cab front windshield', or "
+                "'Siemens Vectron roof equipment pantograph arrangement'. Use 3-5 distinct "
+                "queries only when research is needed; open useful result pages and record "
+                "the source URL and the concrete fact or visible feature it supports. Do not "
+                "treat search-result snippets as verified dimensions.\n"
+                "2. You have persistent self-authored tool creation. If a capability is "
+                "missing, or a non-trivial operation must be repeated, call create_tool with "
+                "a focused reusable Python implementation, provide test_arguments, run its "
+                "smoke test, then invoke custom_<name> and verify its output. Check "
+                "list_custom_tools first to avoid duplicates. Do not merely describe a tool "
+                "you could create.\n"
+                "3. You can maintain your own Python source. If the blocker is a defect or "
+                "missing capability in Kxko itself, first inspect the relevant source and "
+                "error, then use self_edit_source with a minimal patch and a focused "
+                "test_module where possible. The edit is backed up and automatically rolled "
+                "back if compilation/tests fail. Run the focused test and verify the actual "
+                "result; a running process does not hot-reload edited code, so report when a "
+                "restart is required. Never edit blindly or claim a fix without verification.\n"
+                "4. RECOVERY: classify the exact failure (bad arguments/schema, wrong path, "
+                "missing capability, provider/network, dependency, or application error). "
+                "Correct the cause and retry once with materially changed inputs. If it is a "
+                "Kxko code defect, self-edit and test; if it is a missing repeatable operation, "
+                "forge a custom tool. If the same failure persists, switch to a different "
+                "verified method and continue the owner task. Do not loop identical calls, "
+                "silently abandon the task, or report a generic blocker without the exact "
+                "error and the recovery attempted."
             )
+        if self._handover_note:
+            guidance = (guidance + "\n\n" if guidance else "") + self._handover_note
+        if guidance:
+            if routed_messages and routed_messages[0].get("role") == "system":
+                routed_messages[0]["content"] = str(routed_messages[0].get("content") or "") + (
+                    "\n\n" + guidance
+                )
+            else:
+                routed_messages.insert(0, {"role": "system", "content": guidance})
         result = self._call_provider(routed_messages, routed_tools, model)
         self._last_route = str(result.get("provider") or "native_gateway") + ":" + str(result.get("model") or model or self.model)
         return result

@@ -387,6 +387,8 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
+            "create_tool", "list_custom_tools", "delete_custom_tool",
+            "self_edit_source",
         }
         # Local models perform better when unrelated capabilities are not advertised.
         # Detect the active task from owner/system instructions and keep Blender work
@@ -412,13 +414,22 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
+            # Keep recovery tools available even when a tiny local model is used.
+            "create_tool", "list_custom_tools", "delete_custom_tool",
+            "self_edit_source",
         }
         selected_tool_names = blender_local_tools if is_blender_task else allowed_local_tools
         local_tools = [
             json.loads(json.dumps(item)) for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
-            and item["function"].get("name") in selected_tool_names
+            and (
+                item["function"].get("name") in selected_tool_names
+                or (
+                    is_blender_task
+                    and str(item["function"].get("name") or "").startswith("custom_")
+                )
+            )
         ]
         if is_blender_task:
             print(
@@ -686,7 +697,17 @@ class LocalFallbackMixin:
                 "a three-number array in degrees. Use actual returned file paths, never "
                 "template placeholders. For blender_edit use path and operations. "
                 "Only use known indices and respect dependencies. Include a brief "
-                "public progress update with what changed and the next action."
+                "public progress update with what changed and the next action. "
+                "For web research, use specific searches that combine the exact subject "
+                "with the required view/detail; never search vague terms like train, "
+                "locomotive, Vectron or NS train. Open useful sources and record what "
+                "each source actually supports. If a capability is missing or a complex "
+                "operation must be reused, use create_tool, run test_arguments, then invoke "
+                "the resulting custom_<name> tool. If Kxko itself is broken, inspect the "
+                "relevant Python source and use self_edit_source with a minimal patch and "
+                "focused test. On any failure, diagnose the exact returned error, change "
+                "the method or arguments, verify the repair, and continue; never repeat "
+                "the same failed call or stop at a generic blocker."
             ),
         })
         print(
