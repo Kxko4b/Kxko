@@ -1055,7 +1055,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"blender_edit", "add_blender_objects_to_file",
              "inspect_blender_file", "save_blender_project", "browser_search"},
         )
-        self.assertEqual(pinned, "blender\\\\scene_f0c765308065\\\\scene.blend")
+        self.assertEqual(pinned, "blender\\scene_f0c765308065\\scene.blend")
 
     def test_blender_task_without_project_evidence_keeps_discovery_available(self):
         tools = [
