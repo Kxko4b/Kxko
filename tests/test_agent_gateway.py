@@ -952,6 +952,9 @@ class ToolGatewayClientTests(unittest.TestCase):
             tool("roblox_studio"),
             tool("phone_reply"),
             tool("write_file"),
+            tool("custom_file_grep"),
+            tool("custom_mesh_audit"),
+            tool("self_edit_source"),
         ]
         with patch(
             "kxko_runtime.agent_gateway.urllib.request.urlopen",
@@ -977,6 +980,9 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertNotIn("roblox_studio", sent_names)
         self.assertNotIn("phone_reply", sent_names)
         self.assertNotIn("write_file", sent_names)
+        self.assertNotIn("custom_file_grep", sent_names)
+        self.assertNotIn("custom_mesh_audit", sent_names)
+        self.assertNotIn("self_edit_source", sent_names)
         self.assertEqual(sent["format"]["properties"]["kind"]["enum"],
                          ["tool_call", "tool_calls", "final"])
         self.assertEqual(
