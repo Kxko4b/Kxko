@@ -1526,6 +1526,29 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"path": "blender\\scene_f0c765308065\\scene.blend"},
         )
 
+    def test_pinned_blender_project_id_prefers_authoritative_system_pin(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        messages = [
+            {
+                "role": "tool",
+                "name": "inspect_blender_file",
+                "content": "Previous unrelated inspection: blender\\\\scene_12379bcde009\\\\scene.blend",
+            },
+            {
+                "role": "system",
+                "content": (
+                    "BLENDER GUIDANCE\\nPINNED BLENDER PROJECT: "
+                    "blender\\\\scene_f0c765308065\\\\scene.blend. "
+                    "Continue editing this exact project."
+                ),
+            },
+        ]
+        self.assertEqual(
+            LocalFallbackMixin._pinned_blender_project_id(messages),
+            "scene_f0c765308065",
+        )
+
     def test_pinned_blender_inspection_fallback_does_not_repeat(self):
         from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
 
