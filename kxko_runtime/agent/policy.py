@@ -443,7 +443,12 @@ class AgentPolicyMixin:
 
         if tool_name == "run_shell":
             shell = payload.get("shell")
-            if not isinstance(shell, str) or shell.casefold() not in {"powershell", "cmd", "python"}:
+            # An omitted shell is normalized to PowerShell by validate_action;
+            # only an explicitly supplied unsupported value is rejected here.
+            if shell is not None and (
+                not isinstance(shell, str)
+                or shell.casefold() not in {"powershell", "cmd", "python"}
+            ):
                 return {"success": False, "status": "invalid_arguments",
                         "error_type": "unsupported_shell",
                         "error": "run_shell shell must be exactly powershell, cmd, or python. No command was executed."}
