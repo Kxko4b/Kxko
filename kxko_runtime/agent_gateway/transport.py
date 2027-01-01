@@ -170,8 +170,10 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             for item in messages
             if isinstance(item, dict)
             and item.get("role") == "system"
-            and str(item.get("content") or "").startswith(
-                ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY")
+            and (
+                str(item.get("content") or "").startswith(
+                    ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY", "CURRENT TASK:", "OWNER TASK:")
+                )
             )
         ]
         return "\n".join([latest_user, *memories[-2:]])
@@ -307,7 +309,12 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 "forge a custom tool. If the same failure persists, switch to a different "
                 "verified method and continue the owner task. Do not loop identical calls, "
                 "silently abandon the task, or report a generic blocker without the exact "
-                "error and the recovery attempted."
+                "error and the recovery attempted.\\n"
+                "5. COMPLETION: for a requested build or edit, do not choose a final answer merely "
+                "because you have described a plan. Continue until the requested changes have "
+                "actually been applied, the correct project has been saved, and a fresh inspection "
+                "confirms the result. If the task is only a question or research request, answer "
+                "normally without inventing a build requirement."
             )
         if self._handover_note:
             guidance = (guidance + "\n\n" if guidance else "") + self._handover_note
