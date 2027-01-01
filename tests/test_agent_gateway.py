@@ -1331,6 +1331,174 @@ class ToolGatewayClientTests(unittest.TestCase):
         retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
         self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
         self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
+    def test_invalid_corrected_blender_decision_recovers_with_one_pinned_inspection(self):
+        invalid_first = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "custom_file_grep",
+                    "arguments": {"pattern": "Vectron"},
+                }),
+            },
+        }
+        invalid_corrected = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "arguments": {},
+                }),
+            },
+        }
+        inspect_tool = {
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "description": "Inspect the exact saved Blender project.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+        project_path = "blender\\scene_f0c765308065\\scene.blend"
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps([{
+                    "project_id": "scene_f0c765308065",
+                    "name": "NS Vectron MS 193 759 - local",
+                    "blend_file": project_path,
+                }]),
+            },
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[FakeResponse(invalid_first), FakeResponse(invalid_corrected)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="secret",
+                local_url="http://ollama.invalid",
+                local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(messages, [inspect_tool])
+
+        self.assertEqual(send.call_count, 2)
+        call = result["message"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "inspect_blender_file")
+        self.assertEqual(
+            json.loads(call["function"]["arguments"]),
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
+        )
+
+    def test_empty_initial_blender_response_recovers_with_one_pinned_inspection(self):
+        empty_initial = {"model": "qwen3:0.6b", "message": None}
+        inspect_tool = {
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps([{
+                    "project_id": "scene_f0c765308065",
+                    "name": "NS Vectron MS 193 759 - local",
+                    "blend_file": "blender\\scene_f0c765308065\\scene.blend",
+                }]),
+            },
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(empty_initial),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="secret",
+                local_url="http://ollama.invalid",
+                local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(messages, [inspect_tool])
+
+        self.assertEqual(send.call_count, 1)
+        call = result["message"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "inspect_blender_file")
+        self.assertEqual(
+            json.loads(call["function"]["arguments"]),
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
+        )
+
+    def test_empty_corrected_blender_response_recovers_with_one_pinned_inspection(self):
+        invalid_first = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "custom_file_grep",
+                    "arguments": {"pattern": "Vectron"},
+                }),
+            },
+        }
+        empty_corrected = {"model": "qwen3:0.6b", "message": None}
+        inspect_tool = {
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps([{
+                    "project_id": "scene_f0c765308065",
+                    "name": "NS Vectron MS 193 759 - local",
+                    "blend_file": "blender\\scene_f0c765308065\\scene.blend",
+                }]),
+            },
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[FakeResponse(invalid_first), FakeResponse(empty_corrected)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="secret",
+                local_url="http://ollama.invalid",
+                local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(messages, [inspect_tool])
+
+        self.assertEqual(send.call_count, 2)
+        call = result["message"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "inspect_blender_file")
+        self.assertEqual(
+            json.loads(call["function"]["arguments"]),
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
+        )
+
     def test_invalid_local_blender_decision_can_inspect_only_the_pinned_project(self):
         from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
 
