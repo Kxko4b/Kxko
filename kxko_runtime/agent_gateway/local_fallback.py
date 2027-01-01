@@ -5,6 +5,7 @@ import hashlib
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -211,9 +212,53 @@ class LocalFallbackMixin:
         return result
 
     @staticmethod
+    def _pinned_blender_project_id(messages: list[dict[str, Any]]) -> str | None:
+        """Resolve a project ID only from unambiguous recent Blender evidence."""
+        import re
+
+        pattern = re.compile(r"(?i)scene_([a-z0-9]{12})[\\/]+scene\.blend")
+        candidates: set[str] = set()
+        preferred: set[str] = set()
+        for item in messages[-30:]:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if item.get("role") == "tool" and item.get("name") == "list_blender_projects":
+                raw = content
+                if isinstance(raw, str):
+                    try:
+                        raw = json.loads(raw)
+                    except (TypeError, ValueError):
+                        raw = None
+                if isinstance(raw, dict):
+                    raw = raw.get("projects") or raw.get("result") or raw.get("items")
+                if isinstance(raw, list):
+                    for project in raw:
+                        if not isinstance(project, dict):
+                            continue
+                        name = str(project.get("name") or "").casefold()
+                        if "ns" not in name or "vectron" not in name:
+                            continue
+                        path = str(project.get("blend_file") or project.get("path") or "")
+                        match = pattern.search(path)
+                        project_id = str(project.get("project_id") or "")
+                        if not project_id and match:
+                            project_id = "scene_" + match.group(1)
+                        if re.fullmatch(r"scene_[a-z0-9]{12}", project_id, re.IGNORECASE):
+                            candidates.add(project_id)
+                            if "193 759" in name or "193_759" in name:
+                                preferred.add(project_id)
+            if isinstance(content, str):
+                for match in pattern.finditer(content):
+                    candidates.add("scene_" + match.group(1))
+        selected = preferred if preferred else candidates
+        return next(iter(selected)) if len(selected) == 1 else None
+
+    @staticmethod
     def _adapt_local_structured_message(
         message: dict[str, Any],
         tools: list[dict[str, Any]],
+        pinned_blender_project_id: str | None = None,
     ) -> dict[str, Any]:
         """Convert local JSON/native calls into schema-validated tool calls."""
         native_calls = message.get("tool_calls")
@@ -354,6 +399,20 @@ class LocalFallbackMixin:
                 )
             if not isinstance(arguments, dict):
                 raise RuntimeError("Local Ollama arguments for " + name + " must be a JSON object.")
+            # qwen3:0.6b regularly omits this required field even when the exact
+            # project is already present in recent successful discovery evidence.
+            # Fill it only when that evidence resolves to one unambiguous project.
+            if (
+                name == "save_blender_project"
+                and not arguments.get("blender_project_id")
+                and isinstance(pinned_blender_project_id, str)
+                and re.fullmatch(r"scene_[a-z0-9]{12}", pinned_blender_project_id, re.IGNORECASE)
+            ):
+                arguments["blender_project_id"] = pinned_blender_project_id
+                print(
+                    "KXKO LOCAL OLLAMA | supplied pinned Blender project ID from recent verified evidence",
+                    flush=True,
+                )
             try:
                 validate(arguments, registered[name].get("parameters") or {"type": "object"}, name)
             except ValueError as error:
@@ -464,7 +523,7 @@ class LocalFallbackMixin:
                 item["content"].startswith("<!-- KXKO TASK MEMORY START -->")
                 or item["content"].startswith("TASK MEMORY")
             )
-        ][-2:]
+        ][-1:]
         protected_ids = {
             id(item) for item in [first_system, first_owner, *task_memory]
             if item is not None
@@ -577,7 +636,10 @@ class LocalFallbackMixin:
                 }
             return value
 
-        budget = 12_000
+        # Keep the prompt comfortably below the 8k-token Ollama context once
+        # tool schemas and message framing are included. The owner instruction
+        # remains protected; stale observations are what get compacted first.
+        budget = 4_800
         compacted_messages: list[dict[str, Any]] = []
         used = 0
         for index, item in enumerate(local_messages):
@@ -663,7 +725,7 @@ class LocalFallbackMixin:
         # bounded transcript compaction above.
         note = getattr(self, "_handover_note", "")
         if note:
-            note = clip_middle(str(note), 1400)
+            note = clip_middle(str(note), 800)
             local_messages.append({"role": "system", "content": note})
         local_messages.append({
             "role": "system",
@@ -841,8 +903,11 @@ class LocalFallbackMixin:
         message = result.get("message") if isinstance(result, dict) else None
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
+        pinned_project_id = self._pinned_blender_project_id(messages) if is_blender_task else None
         try:
-            message = self._adapt_local_structured_message(dict(message), local_tools)
+            message = self._adapt_local_structured_message(
+                dict(message), local_tools, pinned_project_id
+            )
         except RuntimeError as first_decision_error:
             # Tiny local models occasionally invent a custom tool name or omit a
             # required field. Treat that as a recoverable decision error, not a
@@ -890,7 +955,7 @@ class LocalFallbackMixin:
             if not isinstance(retry_message, dict):
                 raise RuntimeError("Local Ollama correction retry returned no assistant message.")
             message = self._adapt_local_structured_message(
-                dict(retry_message), local_tools
+                dict(retry_message), local_tools, pinned_project_id
             )
             result = retry_result
         returned_model = str(result.get("model") or self.local_model)

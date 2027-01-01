@@ -84,6 +84,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                 local_timeout_seconds = 300
         self.local_timeout_seconds = max(10, min(1800, int(local_timeout_seconds)))
         self._assist_only = False
+        self._local_only_session = False
         self._fallback_turns = 0
         self._last_route = 'none'
         self._handover_note = ''
@@ -419,6 +420,15 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
             # If Ollama is unavailable, pause with a visible error instead of
             # silently sending private filesystem work to a cloud provider.
             return self._local_ollama_decision(messages, tools)
+        if self._local_only_session:
+            # Once every hosted provider has failed for this continuous task,
+            # keep subsequent tool decisions local instead of paying the latency
+            # and quota cost to rediscover the same outage on every turn.
+            result = self._local_ollama_decision(messages, tools)
+            result["fallback_from"] = "hosted_ai_assist"
+            result["fallback_reason"] = "hosted providers exhausted for this transport session"
+            result["local_fallback"] = True
+            return result
         if not self.url:
             raise RuntimeError("KXKO_AGENT_V2_URL is not configured.")
         if not self.agent_secret:
@@ -441,6 +451,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                         "KXKO HOSTED FALLBACK FAILED; switching to local Ollama:",
                         str(hosted_error)[:700],
                     )
+                    self._local_only_session = True
                     result = self._local_ollama_decision(messages, tools)
                     result["fallback_from"] = "hosted_ai_assist"
                     result["fallback_reason"] = str(hosted_error)[:700]
@@ -665,6 +676,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                     "KXKO HOSTED PROVIDERS EXHAUSTED; continuing with local Ollama:",
                     str(hosted_error)[:700],
                 )
+                self._local_only_session = True
                 result = self._local_ollama_decision(messages, tools)
                 result["fallback_from"] = "hosted_ai_assist"
                 result["fallback_reason"] = str(hosted_error)[:700]
