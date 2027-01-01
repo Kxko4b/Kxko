@@ -157,6 +157,107 @@ class AgentExecutionMixin:
             return best[2]
         return None
 
+    @staticmethod
+    def _assess_vectron_geometry(inspection: Mapping[str, Any]) -> dict[str, Any]:
+        """Reject obvious placeholder geometry for the NS Vectron task."""
+        objects = inspection.get("objects")
+        if not isinstance(objects, list):
+            return {"passed": False, "reasons": ["Inspection did not include an object inventory."]}
+        meshes = [item for item in objects if isinstance(item, Mapping) and item.get("type") == "MESH"]
+        quality = inspection.get("geometry_quality")
+        quality = quality if isinstance(quality, Mapping) else {}
+        reasons = []
+        if len(meshes) < 12:
+            reasons.append(f"Only {len(meshes)} mesh objects; a locomotive needs a developed assembly, not a few placeholders.")
+        total_vertices = int(quality.get("total_vertices") or sum(
+            int((item.get("mesh") or {}).get("vertex_count") or 0)
+            for item in meshes if isinstance(item.get("mesh"), Mapping)
+        ))
+        total_faces = int(quality.get("total_faces") or sum(
+            int((item.get("mesh") or {}).get("face_count") or 0)
+            for item in meshes if isinstance(item.get("mesh"), Mapping)
+        ))
+        if total_vertices < 500 or total_faces < 300:
+            reasons.append(f"Insufficient mesh topology ({total_vertices} vertices, {total_faces} faces).")
+        bounds = []
+        for item in meshes:
+            location = item.get("location")
+            dimensions = item.get("dimensions")
+            if not isinstance(location, list) or not isinstance(dimensions, list) or len(location) < 3 or len(dimensions) < 3:
+                continue
+            try:
+                bounds.append((
+                    [float(location[i]) - abs(float(dimensions[i])) / 2 for i in range(3)],
+                    [float(location[i]) + abs(float(dimensions[i])) / 2 for i in range(3)],
+                ))
+            except (TypeError, ValueError):
+                continue
+        if bounds:
+            extent = [
+                max(pair[1][axis] for pair in bounds) - min(pair[0][axis] for pair in bounds)
+                for axis in range(3)
+            ]
+            if not 15.0 <= extent[0] <= 23.0:
+                reasons.append(f"Overall X length {extent[0]:.2f} m is outside the expected 15–23 m locomotive range.")
+            if not 2.4 <= extent[1] <= 4.0:
+                reasons.append(f"Overall Y width {extent[1]:.2f} m is outside the expected 2.4–4.0 m range.")
+            if not 2.0 <= extent[2] <= 5.0:
+                reasons.append(f"Overall Z height {extent[2]:.2f} m is outside the expected 2–5 m range.")
+        else:
+            reasons.append("Could not calculate the model's overall dimensions.")
+        primitive_ratio = quality.get("primitive_like_ratio")
+        if isinstance(primitive_ratio, (int, float)) and primitive_ratio >= 0.75 and len(meshes) >= 12:
+            reasons.append("At least 75% of mesh objects are primitive-like; the model needs designed locomotive geometry.")
+        return {
+            "passed": not reasons,
+            "mesh_object_count": len(meshes),
+            "total_vertices": total_vertices,
+            "total_faces": total_faces,
+            "overall_dimensions": [round(value, 3) for value in extent] if bounds else None,
+            "reasons": reasons,
+        }
+
+    def _verify_vectron_after_mutation(self, name: str, arguments: Mapping[str, Any], result: Any) -> Any:
+        task_text = str(getattr(self, "_current_task_text", "") or "")
+        if "vectron" not in task_text.casefold():
+            return result
+        if name not in {"blender_edit", "add_blender_objects_to_file"}:
+            return result
+        path = arguments.get("path")
+        if not isinstance(path, str) or not path:
+            return result
+        try:
+            inspection = self.execute_tool("inspect_blender_file", {"path": path})
+            if isinstance(inspection, Mapping) and isinstance(inspection.get("result"), Mapping):
+                inspection = inspection["result"]
+            assessment = self._assess_vectron_geometry(
+                inspection if isinstance(inspection, Mapping) else {}
+            )
+        except Exception as error:
+            assessment = {
+                "passed": False,
+                "reasons": ["Post-edit inspection failed: " + type(error).__name__ + ": " + str(error)[:300]],
+            }
+            inspection = None
+        if not assessment["passed"]:
+            return {
+                "success": False,
+                "status": "quality_gate_failed",
+                "error_type": "blender_quality_gate_failed",
+                "error": (
+                    "The Blender operation ran, but the Vectron geometry quality gate rejected "
+                    "the result. Do not report this step as complete. Correct the actual locomotive "
+                    "geometry, then inspect again. Problems: " + "; ".join(assessment["reasons"])
+                ),
+                "mutation_result": result,
+                "quality_assessment": assessment,
+                "inspection": inspection,
+            }
+        if isinstance(result, Mapping):
+            result = dict(result)
+            result["quality_assessment"] = assessment
+        return result
+
     def _recover_missing_blender_path(self, call: dict[str, Any]) -> dict[str, Any] | None:
         """Recover omitted .blend paths from live project discovery, without guessing."""
         name = str(call.get("name") or "")
@@ -443,6 +544,9 @@ class AgentExecutionMixin:
                     "error": type(error).__name__ + ": " + str(error),
                     "error_type": "tool_exception",
                 }
+
+        if not (isinstance(result, Mapping) and result.get("success") is False):
+            result = self._verify_vectron_after_mutation(name, arguments, result)
 
         guard_blocked = (
             isinstance(result, Mapping)
