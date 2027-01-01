@@ -159,24 +159,37 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
 
     @staticmethod
     def _active_task_context_text(messages: list[dict[str, Any]]) -> str:
-        """Read the newest owner request and durable task memory, not stale history."""
+        """Read the newest owner request and only relevant durable task memory."""
         latest_user = ""
         for item in reversed(messages):
             if isinstance(item, dict) and item.get("role") == "user":
                 latest_user = str(item.get("content") or "")
                 break
-        memories = [
+        explicit_task = [
             str(item.get("content") or "")
             for item in messages
             if isinstance(item, dict)
             and item.get("role") == "system"
-            and (
-                str(item.get("content") or "").startswith(
-                    ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY", "CURRENT TASK:", "OWNER TASK:")
-                )
-            )
+            and str(item.get("content") or "").startswith(("CURRENT TASK:", "OWNER TASK:"))
         ]
-        return "\n".join([latest_user, *memories[-2:]])
+        # Generic continuation turns inherit task memory; a new substantive owner
+        # request takes precedence over the previous task memory.
+        follow_up = latest_user.strip().casefold() in {
+            "", "continue", "continue.", "go on", "go on.", "keep going",
+            "proceed", "proceed.", "do it", "do it.", "carry on", "carry on.",
+        }
+        memories = []
+        if follow_up:
+            memories = [
+                str(item.get("content") or "")
+                for item in messages
+                if isinstance(item, dict)
+                and item.get("role") == "system"
+                and str(item.get("content") or "").startswith(
+                    ("<!-- KXKO TASK MEMORY START -->", "TASK MEMORY")
+                )
+            ][-2:]
+        return "\\n".join([latest_user, *explicit_task, *memories])
 
     @staticmethod
     def _custom_tool_is_relevant(name: str, task_kind: str) -> bool:
