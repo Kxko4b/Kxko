@@ -1331,5 +1331,63 @@ class ToolGatewayClientTests(unittest.TestCase):
         retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
         self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
         self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
+    def test_invalid_local_blender_decision_can_inspect_only_the_pinned_project(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }]
+        result = LocalFallbackMixin._pinned_blender_inspection_call(
+            [],
+            tools,
+            "scene_f0c765308065",
+        )
+        self.assertIsNotNone(result)
+        call = result["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "inspect_blender_file")
+        self.assertEqual(
+            json.loads(call["function"]["arguments"]),
+            {"path": "blender\\\\scene_f0c765308065\\\\scene.blend"},
+        )
+
+    def test_pinned_blender_inspection_fallback_does_not_repeat(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        messages = [{
+            "role": "assistant",
+            "tool_calls": [{
+                "type": "function",
+                "function": {
+                    "name": "inspect_blender_file",
+                    "arguments": {"path": "blender\\\\scene_f0c765308065\\\\scene.blend"},
+                },
+            }],
+        }]
+        tools = [{
+            "type": "function",
+            "function": {"name": "inspect_blender_file", "parameters": {"type": "object"}},
+        }]
+        self.assertIsNone(LocalFallbackMixin._pinned_blender_inspection_call(
+            messages, tools, "scene_f0c765308065"
+        ))
+
+    def test_pinned_blender_inspection_fallback_refuses_ambiguous_or_missing_pin(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        tools = [{
+            "type": "function",
+            "function": {"name": "inspect_blender_file", "parameters": {"type": "object"}},
+        }]
+        self.assertIsNone(LocalFallbackMixin._pinned_blender_inspection_call([], tools, None))
+        self.assertIsNone(LocalFallbackMixin._pinned_blender_inspection_call([], tools, "scene_bad"))
+
 if __name__ == "__main__":
     unittest.main()
