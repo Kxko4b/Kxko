@@ -27,6 +27,26 @@ class FakeResponse:
 
 
 class ToolGatewayClientTests(unittest.TestCase):
+    def test_disabled_phone_tools_are_never_advertised_to_desktop_models(self):
+        response = {
+            "model": "test-model",
+            "message": {"role": "assistant", "content": "Ready."},
+        }
+        tools = [
+            {"type": "function", "function": {"name": "phone_reply", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "browser_search", "parameters": {"type": "object"}}},
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2", agent_secret="secret",
+            )
+            client([{ "role": "user", "content": "Search the web for a reference." }], tools)
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        names = [item["function"]["name"] for item in sent["tools"]]
+        self.assertEqual(names, ["browser_search"])
     def test_sends_same_conversation_native_tools_and_model(self):
         response = {
             "model": "qwen/model:free",
