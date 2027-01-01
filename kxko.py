@@ -4056,13 +4056,13 @@ def link_existing_blender_projects(projects, workspace=None):
 def resolve_task_pinned_blender_project(task_text, workspace=None):
     """Resolve one Vectron project from the actual saved scene inventory."""
     text_value = str(task_text or "")
-    if not re.search(r"\\bvectron\\b", text_value, re.IGNORECASE):
+    if not re.search(r"\bvectron\b", text_value, re.IGNORECASE):
         return None
     discovered = discover_blender_projects(workspace or WORKSPACE)
     candidates = [
         item for item in discovered
         if isinstance(item, dict)
-        and re.search(r"\\bvectron\\b", str(item.get("name") or ""), re.IGNORECASE)
+        and re.search(r"\bvectron\b", str(item.get("name") or ""), re.IGNORECASE)
         and isinstance(item.get("project_id"), str)
         and blender_tools.PROJECT_ID_PATTERN.fullmatch(item["project_id"])
     ]
