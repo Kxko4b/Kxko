@@ -304,6 +304,7 @@ RUNTIME_WAKE_EVENT = threading.Event()
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
 RESOURCE_RECOVERY_GUARD = ResourceRecoveryGuard()
 RESOURCE_GUARD_BLOCKED_THIS_DISPATCH = False
+OWNER_REVIEW_WAIT_STATE = {"blocked": False, "until": 0.0}
 LAST_KXKO_APP_NAME = None
 CURRENT_WORK_APP_NAME = None
 CURRENT_WORK_APP_FILE = ROOT / "memory" / "current_work_app.json"
@@ -4259,6 +4260,13 @@ def validate_action(action):
     kind = action.get("type")
     if not isinstance(kind, str) or kind not in ACTION_FIELDS:
         raise ValueError("Unknown or missing action type.")
+
+    if kind == "run_shell":
+        # These safe defaults keep incomplete model decisions usable without
+        # weakening shell validation or the normal permission/preflight gates.
+        action.setdefault("shell", "powershell")
+        action.setdefault("cwd", str(WORKSPACE))
+        action.setdefault("timeout_seconds", 60)
 
     allowed = ACTION_FIELDS[kind] | {"type"}
     required = ACTION_REQUIRED_FIELDS[kind] | {"type"}
@@ -10257,6 +10265,14 @@ def autonomous_cycle(run_deadline=None):
             str(runtime_task_id),
             str(runtime_checkpoint.get("owner_review_retry_after") or ""),
         )
+        OWNER_REVIEW_WAIT_STATE["blocked"] = True
+        try:
+            OWNER_REVIEW_WAIT_STATE["until"] = float(
+                runtime_checkpoint.get("owner_review_retry_after") or
+                (time.time() + OWNER_REVIEW_RETRY_SECONDS)
+            )
+        except (TypeError, ValueError):
+            OWNER_REVIEW_WAIT_STATE["until"] = time.time() + OWNER_REVIEW_RETRY_SECONDS
         if hold_notice_key not in _V2_PARKED_HOLD_NOTICES:
             _V2_PARKED_HOLD_NOTICES.add(hold_notice_key)
             print(
@@ -11235,6 +11251,8 @@ def main():
         nonlocal completed_dispatches, consecutive_failures, recovery_rounds
         global RESOURCE_GUARD_BLOCKED_THIS_DISPATCH
         RESOURCE_GUARD_BLOCKED_THIS_DISPATCH = False
+        OWNER_REVIEW_WAIT_STATE["blocked"] = False
+        OWNER_REVIEW_WAIT_STATE["until"] = 0.0
         if STOP_EVENT.is_set() or time.monotonic() >= run_deadline:
             return RuntimeStep(reason="runtime_stopping")
 
@@ -11344,7 +11362,18 @@ def main():
             approval_waiting = _v2_active_work_waiting_for_approval(
                 goal_rows, project_rows
             )
-            if RESOURCE_GUARD_BLOCKED_THIS_DISPATCH:
+            if OWNER_REVIEW_WAIT_STATE["blocked"]:
+                # An owner-review hold is an intentional parked state, not
+                # successful work and not a failed dispatch. Sleep until the
+                # retry deadline while preserving inbox wake-ups.
+                remaining = max(0.0, OWNER_REVIEW_WAIT_STATE["until"] - time.time())
+                delay = max(5.0, min(300.0, remaining if remaining > 0 else 5.0))
+                reason = "owner_review_hold"
+                print(
+                    "PERSISTENT RUNTIME: owner task is parked for review; "
+                    "next retry in", round(delay, 2), "s."
+                )
+            elif RESOURCE_GUARD_BLOCKED_THIS_DISPATCH:
                 # A resource-guard pause is healthy backpressure, not a failed
                 # dispatch. Poll slowly instead of immediately replaying the same
                 # checkpoint every second while Windows memory remains exhausted.

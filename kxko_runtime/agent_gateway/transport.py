@@ -217,6 +217,34 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         return False
 
     @staticmethod
+    def _strip_disabled_phone_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Remove stale phone-only tool exchanges from desktop conversations."""
+        disabled = {"phone_reply", "phone_question", "phone_notification", "phone_thought"}
+        blocked_call_ids: set[str] = set()
+        cleaned: list[dict[str, Any]] = []
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            if item.get("role") == "assistant" and isinstance(item.get("tool_calls"), list):
+                kept_calls = []
+                for call in item["tool_calls"]:
+                    function = call.get("function") if isinstance(call, dict) else None
+                    name = str(function.get("name") or "") if isinstance(function, dict) else ""
+                    if name in disabled:
+                        call_id = call.get("id")
+                        if isinstance(call_id, str) and call_id:
+                            blocked_call_ids.add(call_id)
+                        continue
+                    kept_calls.append(call)
+                if not kept_calls and not str(item.get("content") or "").strip():
+                    continue
+                cleaned.append({**item, "tool_calls": kept_calls})
+                continue
+            if item.get("role") == "tool" and str(item.get("tool_call_id") or "") in blocked_call_ids:
+                continue
+            cleaned.append(item)
+        return cleaned
+    @staticmethod
     def _scope_tools_for_task(
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
@@ -235,14 +263,56 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         import re
         recent_evidence = "\n".join(
             str(item.get("content") or "")
-            for item in messages[-14:]
+            for item in messages[-20:]
             if isinstance(item, dict) and item.get("role") in {"tool", "user"}
         )
-        paths = re.findall(
-            r'(?i)(?:[a-z]:[\\/]+)?[^\r\n\"<>]*?scene_[a-z0-9]{12}[\\/]+scene\.blend',
-            task_text + "\n" + recent_evidence,
-        )
-        target_path = paths[-1].strip().rstrip(" ,;") if paths else None
+        # Prefer the explicit NS Vectron project from the latest successful
+        # project-discovery result over a later hallucinated path in the transcript.
+        target_path = None
+        for item in reversed(messages[-20:]):
+            if not isinstance(item, dict) or item.get("role") != "tool":
+                continue
+            if str(item.get("name") or "") != "list_blender_projects":
+                continue
+            raw_projects = item.get("content")
+            if isinstance(raw_projects, str):
+                try:
+                    raw_projects = json.loads(raw_projects)
+                except (TypeError, ValueError):
+                    raw_projects = None
+            if isinstance(raw_projects, dict):
+                raw_projects = raw_projects.get("projects") or raw_projects.get("result") or raw_projects.get("items")
+            if isinstance(raw_projects, str):
+                try:
+                    raw_projects = json.loads(raw_projects)
+                except (TypeError, ValueError):
+                    raw_projects = None
+            if isinstance(raw_projects, list):
+                candidates = [
+                    project for project in raw_projects
+                    if isinstance(project, dict)
+                    and project.get("blend_file")
+                    and "vectron" in str(project.get("name") or "").casefold()
+                    and "ns" in str(project.get("name") or "").casefold()
+                ]
+                def rank_project(project):
+                    name = str(project.get("name") or "").casefold()
+                    return (
+                        100 * ("193 759" in name or "193_759" in name)
+                        + 50 * ("ms 193 759" in name)
+                        + 10 * ("local" in name)
+                        - 100 * (name == "ns_vectron_locomotive")
+                    )
+                if candidates:
+                    target_path = str(max(candidates, key=rank_project).get("blend_file") or "").strip()
+            if target_path:
+                break
+        if not target_path:
+            paths = re.findall(
+                r'(?i)(?:[a-z]:[\\/]+)?[^\r\n"<>]*?scene_[a-z0-9]{12}[\\/]+scene\.blend',
+                task_text + "\n" + recent_evidence,
+            )
+            target_path = paths[-1].strip().rstrip(" ,;") if paths else None
         allowed = {
             "browser_search", "browser_open", "inspect_blender_file",
             "add_blender_objects_to_file", "blender_edit", "list_blender_projects",
@@ -268,6 +338,21 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         tools: list[dict[str, Any]],
         model: str | None = None,
     ) -> dict[str, Any]:
+        # The phone bridge is intentionally disabled in this desktop runtime.
+        # Never advertise phone-only reply/notification tools to a desktop model;
+        # doing so previously produced invalid phone_reply calls and paused tasks.
+        disabled_phone_tools = {
+            "phone_reply", "phone_question", "phone_notification", "phone_thought",
+        }
+        tools = [
+            item for item in tools
+            if not (
+                isinstance(item, dict)
+                and isinstance(item.get("function"), dict)
+                and item["function"].get("name") in disabled_phone_tools
+            )
+        ]
+        messages = self._strip_disabled_phone_history(messages)
         routed_tools, pinned_blend_path = self._scope_tools_for_task(messages, tools)
         is_blender_task = routed_tools is not tools
         if is_blender_task:

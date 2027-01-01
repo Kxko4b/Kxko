@@ -215,65 +215,63 @@ class LocalFallbackMixin:
         message: dict[str, Any],
         tools: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        """Convert JSON-only local model decisions into validated native tool calls.
-
-        Ollama models sometimes emit the requested decision JSON as ordinary
-        assistant text instead of using Ollama's native tool_calls field. The
-        agent session only executes native calls, so adapt the narrow documented
-        decision envelope here. Unknown tools and invalid arguments fail closed.
-        """
-        if message.get("tool_calls"):
-            return message
-        raw_content = message.get("content")
-        if not isinstance(raw_content, str) or not raw_content.strip():
-            return message
-        candidate = raw_content.strip()
-        if candidate.startswith("```"):
-            candidate = candidate[3:].strip()
-            if candidate[:4].casefold() == "json":
-                candidate = candidate[4:].strip()
-            if candidate.endswith("```"):
-                candidate = candidate[:-3].strip()
-        try:
-            decision = json.loads(candidate)
-        except (TypeError, ValueError):
-            return message
-        if not isinstance(decision, dict):
-            return message
+        """Convert local JSON/native calls into schema-validated tool calls."""
+        native_calls = message.get("tool_calls")
+        if isinstance(native_calls, list) and native_calls:
+            raw_calls = []
+            for call in native_calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    raise RuntimeError("Local Ollama returned a malformed native tool call.")
+                arguments = function.get("arguments", {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except (TypeError, ValueError) as error:
+                        raise RuntimeError(
+                            "Local Ollama returned invalid JSON arguments for "
+                            + str(function.get("name") or "unknown tool")
+                        ) from error
+                raw_calls.append({"name": function.get("name"), "arguments": arguments})
+            decision = {"kind": "tool_calls", "calls": raw_calls, "handover": message.get("content")}
+        else:
+            raw_content = message.get("content")
+            if not isinstance(raw_content, str) or not raw_content.strip():
+                return message
+            candidate = raw_content.strip()
+            if candidate.startswith("```"):
+                candidate = candidate[3:].strip()
+                if candidate[:4].casefold() == "json":
+                    candidate = candidate[4:].strip()
+                if candidate.endswith("```"):
+                    candidate = candidate[:-3].strip()
+            try:
+                decision = json.loads(candidate)
+            except (TypeError, ValueError):
+                return message
+            if not isinstance(decision, dict):
+                return message
 
         kind = decision.get("kind")
         if kind == "final":
             final_text = decision.get("content")
             if not isinstance(final_text, str) or not final_text.strip():
                 raise RuntimeError("Local Ollama final decision has no message content.")
-            return {**message, "content": final_text.strip()}
-
+            return {**message, "content": final_text.strip(), "tool_calls": []}
         if kind == "tool_call":
-            raw_calls = [{
-                "name": decision.get("name"),
-                "arguments": decision.get("arguments"),
-            }]
+            raw_calls = [{"name": decision.get("name"), "arguments": decision.get("arguments")}]
         elif kind == "tool_calls":
             raw_calls = decision.get("calls")
-        elif kind is None and (
-            isinstance(decision.get("name"), str)
-            or isinstance(decision.get("tool"), str)
-        ):
-            raw_calls = [{
-                "name": decision.get("name") or decision.get("tool"),
-                "arguments": decision.get("arguments"),
-            }]
+        elif kind is None and (isinstance(decision.get("name"), str) or isinstance(decision.get("tool"), str)):
+            raw_calls = [{"name": decision.get("name") or decision.get("tool"), "arguments": decision.get("arguments")}]
         else:
             return message
-
         if not isinstance(raw_calls, list) or not raw_calls or len(raw_calls) > 8:
             raise RuntimeError("Local Ollama tool decision must contain 1 to 8 calls.")
 
-        registered: dict[str, dict[str, Any]] = {}
+        registered = {}
         for item in tools:
-            if not isinstance(item, dict):
-                continue
-            function = item.get("function")
+            function = item.get("function") if isinstance(item, dict) else None
             if isinstance(function, dict) and isinstance(function.get("name"), str):
                 registered[function["name"]] = function
 
@@ -281,7 +279,7 @@ class LocalFallbackMixin:
             if not isinstance(schema, dict):
                 return
             expected = schema.get("type")
-            type_checks = {
+            checks = {
                 "object": lambda v: isinstance(v, dict),
                 "array": lambda v: isinstance(v, list),
                 "string": lambda v: isinstance(v, str),
@@ -290,23 +288,21 @@ class LocalFallbackMixin:
                 "boolean": lambda v: isinstance(v, bool),
                 "null": lambda v: v is None,
             }
-            if isinstance(expected, str) and expected in type_checks and not type_checks[expected](value):
+            if isinstance(expected, str) and expected in checks and not checks[expected](value):
                 raise ValueError(path + " must be " + expected)
             if "enum" in schema and value not in schema["enum"]:
                 raise ValueError(path + " is not an allowed enum value")
             if isinstance(value, dict):
                 required = schema.get("required", [])
-                if isinstance(required, list):
-                    missing = [key for key in required if key not in value]
-                    if missing:
-                        raise ValueError(path + " is missing required field(s): " + ", ".join(map(str, missing)))
+                missing = [key for key in required if key not in value] if isinstance(required, list) else []
+                if missing:
+                    raise ValueError(path + " is missing required field(s): " + ", ".join(map(str, missing)))
                 properties = schema.get("properties", {})
-                if not isinstance(properties, dict):
-                    properties = {}
+                properties = properties if isinstance(properties, dict) else {}
                 if schema.get("additionalProperties") is False:
                     extras = [key for key in value if key not in properties]
                     if extras:
-                        raise ValueError(path + " contains unregistered field(s): " + ", ".join(map(str, extras)))
+                        raise ValueError(path + " contains unregistered field(s): " + ", ".join(extras))
                 for key, child in value.items():
                     if key in properties:
                         validate(child, properties[key], path + "." + str(key))
@@ -348,23 +344,21 @@ class LocalFallbackMixin:
             name = item.get("name")
             arguments = item.get("arguments")
             if not isinstance(name, str) or name not in registered:
-                raise RuntimeError("Local Ollama selected an unregistered tool: " + repr(name))
+                raise RuntimeError(
+                    "Local Ollama selected an unregistered tool: " + repr(name)
+                    + ". Registered tools: " + ", ".join(sorted(registered))
+                )
             if not isinstance(arguments, dict):
                 raise RuntimeError("Local Ollama arguments for " + name + " must be a JSON object.")
-            schema = registered[name].get("parameters") or {"type": "object"}
             try:
-                validate(arguments, schema, name)
+                validate(arguments, registered[name].get("parameters") or {"type": "object"}, name)
             except ValueError as error:
                 raise RuntimeError("Local Ollama tool arguments rejected: " + str(error)) from error
             normalized.append({
                 "id": "call_" + uuid.uuid4().hex,
                 "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": json.dumps(arguments, ensure_ascii=False),
-                },
+                "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
             })
-
         handover = decision.get("handover")
         return {
             **message,
@@ -382,7 +376,6 @@ class LocalFallbackMixin:
             "list_files", "read_file", "write_file", "edit_file",
             "list_applications", "get_active_window", "observe_desktop",
             "open_application", "roblox_studio",
-            "phone_reply", "phone_question", "phone_notification", "phone_thought",
             "browser_search", "browser_open",
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
@@ -855,7 +848,58 @@ class LocalFallbackMixin:
         message = result.get("message") if isinstance(result, dict) else None
         if not isinstance(message, dict):
             raise RuntimeError("Local Ollama returned no assistant message.")
-        message = self._adapt_local_structured_message(dict(message), local_tools)
+        try:
+            message = self._adapt_local_structured_message(dict(message), local_tools)
+        except RuntimeError as first_decision_error:
+            # Tiny local models occasionally invent a custom tool name or omit a
+            # required field. Treat that as a recoverable decision error, not a
+            # transport failure that pauses the entire owner task.
+            available = [
+                str(item.get("function", {}).get("name"))
+                for item in local_tools
+                if isinstance(item, dict) and isinstance(item.get("function"), dict)
+            ]
+            retry_messages = list(local_messages) + [
+                {
+                    "role": "assistant",
+                    "content": str(message.get("content") or "")[:1200],
+                },
+                {
+                    "role": "system",
+                    "content": (
+                        "Your previous tool decision was rejected by host validation: "
+                        + str(first_decision_error)[:900]
+                        + ". Make ONE corrected decision using only these exact registered "
+                        "tool names: " + ", ".join(available)
+                        + ". Do not invent custom tool names. Follow the supplied argument "
+                        "schema exactly. If no valid tool is appropriate, return kind=final "
+                        "with a truthful explanation."
+                    ),
+                },
+            ]
+            retry_payload = dict(payload)
+            retry_payload["messages"] = retry_messages
+            retry_request = urllib.request.Request(
+                self.local_url + "/api/chat",
+                data=json.dumps(retry_payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            print(
+                "KXKO LOCAL OLLAMA | rejected invalid tool decision; requesting one schema-corrected decision",
+                flush=True,
+            )
+            with urllib.request.urlopen(
+                retry_request, timeout=self.local_timeout_seconds
+            ) as retry_response:
+                retry_result = self._read_ollama_stream(retry_response)
+            retry_message = retry_result.get("message") if isinstance(retry_result, dict) else None
+            if not isinstance(retry_message, dict):
+                raise RuntimeError("Local Ollama correction retry returned no assistant message.")
+            message = self._adapt_local_structured_message(
+                dict(retry_message), local_tools
+            )
+            result = retry_result
         returned_model = str(result.get("model") or self.local_model)
         print(
             "KXKO LOCAL-ONLY ROUTE | provider=ollama | model=" + returned_model

@@ -48,7 +48,7 @@ ACTION_FIELDS: dict[str, set[str]] = {
     "blender_edit": {"path", "operations"},
     "list_blender_projects": set(),
     "roblox_studio": {"operation", "arguments"},
-    "run_shell": {"command", "shell", "cwd", "timeout_seconds"},
+    "run_shell": {"command"},
     "share_desktop_screenshot": {"title", "description"},
     "git_status": {"path"},
     "git_diff": {"path", "cached"},

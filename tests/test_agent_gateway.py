@@ -27,6 +27,41 @@ class FakeResponse:
 
 
 class ToolGatewayClientTests(unittest.TestCase):
+    def test_disabled_phone_tools_are_never_advertised_to_desktop_models(self):
+        response = {
+            "model": "test-model",
+            "message": {"role": "assistant", "content": "Ready."},
+        }
+        tools = [
+            {"type": "function", "function": {"name": "phone_reply", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "browser_search", "parameters": {"type": "object"}}},
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2", agent_secret="secret",
+            )
+            client([
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "old-phone-call",
+                        "type": "function",
+                        "function": {"name": "phone_reply", "arguments": "{}"},
+                    }],
+                },
+                {"role": "tool", "tool_call_id": "old-phone-call", "content": "phone reply failed"},
+                {"role": "user", "content": "Search the web for a reference."},
+            ], tools)
+        sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        names = [item["function"]["name"] for item in sent["tools"]]
+        self.assertEqual(names, ["browser_search"])
+        self.assertEqual(sent["messages"], [
+            {"role": "user", "content": "Search the web for a reference."}
+        ])
     def test_sends_same_conversation_native_tools_and_model(self):
         response = {
             "model": "qwen/model:free",
@@ -1000,7 +1035,9 @@ class ToolGatewayClientTests(unittest.TestCase):
         messages = [
             {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
             {"role": "tool", "name": "list_blender_projects",
-             "content": '{"projects":[{"id":"scene_f0c765308065","path":"blender\\\\scene_f0c765308065\\\\scene.blend"}]}'},
+             "content": '[{"project_id":"scene_b863e2cc28b2","name":"ns_vectron_locomotive","blend_file":"blender\\\\scene_b863e2cc28b2\\\\scene.blend"},{"project_id":"scene_f0c765308065","name":"NS Vectron MS 193 759 - local","blend_file":"blender\\\\scene_f0c765308065\\\\scene.blend"}]'},
+            {"role": "tool", "name": "inspect_blender_file",
+             "content": "Inspected blender\\\\scene_b863e2cc28b2\\\\scene.blend"},
         ]
         names = [
             "phone_reply", "roblox_studio", "list_files", "list_blender_projects",
@@ -1018,7 +1055,7 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"blender_edit", "add_blender_objects_to_file",
              "inspect_blender_file", "save_blender_project", "browser_search"},
         )
-        self.assertEqual(pinned, "blender\\\\scene_f0c765308065\\\\scene.blend")
+        self.assertEqual(pinned, "blender\\scene_f0c765308065\\scene.blend")
 
     def test_blender_task_without_project_evidence_keeps_discovery_available(self):
         tools = [
@@ -1134,5 +1171,57 @@ class ToolGatewayClientTests(unittest.TestCase):
         names = {item["function"]["name"] for item in payload["tools"]}
         self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
 
+    def test_local_ollama_retries_once_when_it_invents_an_unregistered_tool(self):
+        invalid = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "custom_file_grep",
+                    "arguments": {"pattern": "Vectron"},
+                }),
+            },
+        }
+        corrected = {
+            "model": "qwen3:0.6b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({
+                    "kind": "tool_call",
+                    "name": "list_blender_projects",
+                    "arguments": {},
+                    "handover": "Using the registered Blender discovery tool.",
+                }),
+            },
+        }
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "list_blender_projects",
+                "description": "List existing Blender projects.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        }
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            side_effect=[FakeResponse(invalid), FakeResponse(corrected)],
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2", agent_secret="secret",
+                local_url="http://ollama.invalid", local_model="qwen3:0.6b",
+            )
+            result = client._local_ollama_decision(
+                [{"role": "user", "content": "Build the Siemens Vectron in Blender."}],
+                [tool],
+            )
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(
+            result["message"]["tool_calls"][0]["function"]["name"],
+            "list_blender_projects",
+        )
+        retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
+        self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
 if __name__ == "__main__":
     unittest.main()

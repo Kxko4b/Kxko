@@ -271,7 +271,12 @@ class AgentExecutionMixin:
         repeat_occurrences = self._register_call_signature(
             progress_signature, mutating=mutating_action,
         )
-        repeat_blocked = repeat_occurrences >= self.repeat_success_limit - 1
+        # Read-only observations may be repeated to refresh stale inspection data.
+        # The separate observation-streak limit still prevents endless browsing.
+        repeat_blocked = (
+            repeat_occurrences >= self.repeat_success_limit - 1
+            and not read_only_action
+        )
         scenery_signature = None
         if name == "roblox_studio" and operation == "scenery_batch":
             canonical_batch = self._canonical_roblox_arguments(arguments, operation)
