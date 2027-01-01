@@ -43,10 +43,25 @@ class ToolGatewayClientTests(unittest.TestCase):
             client = SupabaseToolTransport(
                 url="https://gateway.invalid/agent-v2", agent_secret="secret",
             )
-            client([{ "role": "user", "content": "Search the web for a reference." }], tools)
+            client([
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "old-phone-call",
+                        "type": "function",
+                        "function": {"name": "phone_reply", "arguments": "{}"},
+                    }],
+                },
+                {"role": "tool", "tool_call_id": "old-phone-call", "content": "phone reply failed"},
+                {"role": "user", "content": "Search the web for a reference."},
+            ], tools)
         sent = json.loads(send.call_args.args[0].data.decode("utf-8"))
         names = [item["function"]["name"] for item in sent["tools"]]
         self.assertEqual(names, ["browser_search"])
+        self.assertEqual(sent["messages"], [
+            {"role": "user", "content": "Search the web for a reference."}
+        ])
     def test_sends_same_conversation_native_tools_and_model(self):
         response = {
             "model": "qwen/model:free",
