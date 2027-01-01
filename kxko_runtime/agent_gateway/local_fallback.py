@@ -220,7 +220,7 @@ class LocalFallbackMixin:
         # The transport injects this marker into its system handover from the
         # host-side project pin. It is the authoritative target and must win over
         # stale or model-authored paths elsewhere in the conversation.
-        for item in reversed(messages[-30:]):
+        for item in reversed(messages):
             if not isinstance(item, dict) or item.get("role") != "system":
                 continue
             content = item.get("content")
