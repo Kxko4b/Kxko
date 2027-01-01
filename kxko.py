@@ -4053,6 +4053,50 @@ def link_existing_blender_projects(projects, workspace=None):
     return projects
 
 
+def resolve_task_pinned_blender_project(task_text, workspace=None):
+    """Resolve one Vectron project from the actual saved scene inventory."""
+    text_value = str(task_text or "")
+    if not re.search(r"\bvectron\b", text_value, re.IGNORECASE):
+        return None
+    discovered = discover_blender_projects(workspace or WORKSPACE)
+    candidates = [
+        item for item in discovered
+        if isinstance(item, dict)
+        and re.search(r"\bvectron\b", str(item.get("name") or ""), re.IGNORECASE)
+        and isinstance(item.get("project_id"), str)
+        and blender_tools.PROJECT_ID_PATTERN.fullmatch(item["project_id"])
+    ]
+    # Prefer the exact locomotive number when it is present in the task brief.
+    number_match = re.search(r"193[ _-]*759", text_value, re.IGNORECASE)
+    if number_match:
+        numbered = [
+            item for item in candidates
+            if re.search(r"193[ _-]*759", str(item.get("name") or ""), re.IGNORECASE)
+        ]
+        if numbered:
+            candidates = numbered
+    if len(candidates) != 1:
+        if candidates:
+            print(
+                "BLENDER PROJECT PIN: ambiguous Vectron candidates; refusing to guess:",
+                ", ".join(str(item.get("project_id")) for item in candidates),
+            )
+        return None
+    selected = candidates[0]
+    try:
+        _, target = blender_tools._existing_workspace_blend(
+            selected.get("blend_file"), workspace or WORKSPACE
+        )
+    except (OSError, ValueError, TypeError) as error:
+        print("BLENDER PROJECT PIN: candidate rejected:", str(error)[:240])
+        return None
+    return {
+        "project_id": selected["project_id"],
+        "path": str(target.relative_to(Path(workspace or WORKSPACE).resolve())),
+        "name": str(selected.get("name") or "")[:200],
+    }
+
+
 def self_directed_work_context(all_projects=None, limit=6):
     """Return concrete previous work Kxko can continue or improve while idle.
 
@@ -6987,6 +7031,26 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
                 goal_text = ("Self-directed initiative: " + focus)[:2000]
             else:
                 goal_text = "Kxko V2 autonomous task " + str(context.get("cycle_number", ""))
+    # Resolve the Vectron target from the saved scene metadata, not from
+    # whichever path the model happens to choose. The exact same pin is used
+    # by the host preflight on every tool call in this continuous session.
+    task_evidence = " ".join([
+        goal_text,
+        str(active_goal[1]) if isinstance(active_goal, (list, tuple)) and len(active_goal) > 1 else "",
+        " ".join(str(row[3]) for row in (owner_task_messages or []) if len(row) > 3),
+    ])
+    pinned_blender_project = resolve_task_pinned_blender_project(task_evidence, WORKSPACE)
+    if pinned_blender_project:
+        context["pinned_blender_project"] = pinned_blender_project
+        print(
+            "BLENDER PROJECT PIN ACTIVE:",
+            pinned_blender_project["project_id"],
+            "|",
+            pinned_blender_project["path"],
+        )
+    else:
+        context.pop("pinned_blender_project", None)
+
     if runtime_task_id is None:
         project_focus = next(
             (
@@ -7547,6 +7611,30 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
         if STOP_EVENT.is_set():
             return {"proceed": False, "reason": "The owner requested cancellation."}
         try:
+            pinned = context.get("pinned_blender_project")
+            if isinstance(pinned, dict):
+                project_id = pinned.get("project_id")
+                kind = action.get("type") if isinstance(action, dict) else None
+                if kind in {
+                    "inspect_blender_file",
+                    "add_blender_objects_to_file",
+                    "blender_edit",
+                    "save_blender_project",
+                    "create_blender_scene",
+                }:
+                    original_path = action.get("path") if isinstance(action, dict) else None
+                    action = blender_tools.pin_action_to_existing_project(
+                        action, project_id, WORKSPACE
+                    )
+                    if original_path and action.get("path") != original_path:
+                        print(
+                            "BLENDER PROJECT PIN: redirected",
+                            kind,
+                            "from",
+                            str(original_path)[:180],
+                            "to",
+                            action.get("path") or project_id,
+                        )
             validate_action(action)
             return {"proceed": True, "action": action}
         except Exception as error:
