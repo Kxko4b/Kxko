@@ -995,5 +995,44 @@ class ToolGatewayClientTests(unittest.TestCase):
             "list_blender_projects",
         )
 
+
+    def test_blender_task_scopes_hosted_tools_and_pins_existing_project(self):
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {"role": "tool", "name": "list_blender_projects",
+             "content": '{"projects":[{"id":"scene_f0c765308065","path":"blender\\\\scene_f0c765308065\\\\scene.blend"}]}'},
+        ]
+        names = [
+            "phone_reply", "roblox_studio", "list_files", "list_blender_projects",
+            "create_blender_scene", "blender_edit", "add_blender_objects_to_file",
+            "inspect_blender_file", "save_blender_project", "browser_search",
+        ]
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name in names
+        ]
+        scoped, pinned = SupabaseToolTransport._scope_tools_for_task(messages, tools)
+        scoped_names = {item["function"]["name"] for item in scoped}
+        self.assertEqual(
+            scoped_names,
+            {"blender_edit", "add_blender_objects_to_file",
+             "inspect_blender_file", "save_blender_project", "browser_search"},
+        )
+        self.assertEqual(pinned, "blender\\\\scene_f0c765308065\\\\scene.blend")
+
+    def test_blender_task_without_project_evidence_keeps_discovery_available(self):
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name in ("phone_reply", "list_blender_projects", "create_blender_scene", "blender_edit")
+        ]
+        scoped, pinned = SupabaseToolTransport._scope_tools_for_task(
+            [{"role": "user", "content": "Build a Vectron locomotive in Blender."}], tools
+        )
+        self.assertIsNone(pinned)
+        self.assertEqual(
+            {item["function"]["name"] for item in scoped},
+            {"list_blender_projects", "create_blender_scene", "blender_edit"},
+        )
+
 if __name__ == "__main__":
     unittest.main()
