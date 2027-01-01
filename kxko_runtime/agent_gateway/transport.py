@@ -179,7 +179,7 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         # project ID; this is only a pin when the conversation actually contains it.
         import re
         paths = re.findall(
-            r'(?i)(?:[a-z]:[\\/])?[^\r\n"<>]*?scene_[a-z0-9]{12}[\\/]scene\.blend',
+            r'(?i)(?:[a-z]:[\\/]+)?[^\r\n\"<>]*?scene_[a-z0-9]{12}[\\/]+scene\.blend',
             task_text,
         )
         target_path = paths[-1].strip().rstrip(" ,;") if paths else None
