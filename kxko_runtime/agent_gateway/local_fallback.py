@@ -1041,17 +1041,24 @@ class LocalFallbackMixin:
             ) as retry_response:
                 retry_result = self._read_ollama_stream(retry_response)
             retry_message = retry_result.get("message") if isinstance(retry_result, dict) else None
+            corrected_decision_error: RuntimeError | None = None
             if not isinstance(retry_message, dict):
-                raise RuntimeError("Local Ollama correction retry returned no assistant message.")
-            try:
-                message = self._adapt_local_structured_message(
-                    dict(retry_message), local_tools, pinned_project_id
+                corrected_decision_error = RuntimeError(
+                    "Local Ollama correction retry returned no assistant message."
                 )
-                message = recover_missing_blender_decision(message)
-            except RuntimeError as corrected_decision_error:
+            else:
+                try:
+                    message = self._adapt_local_structured_message(
+                        dict(retry_message), local_tools, pinned_project_id
+                    )
+                    message = recover_missing_blender_decision(message)
+                except RuntimeError as error:
+                    corrected_decision_error = error
+
+            if corrected_decision_error is not None:
                 # The correction can be just as malformed as the first model
-                # response (for example, a missing tool name). Do not let that
-                # second validation exception bypass the deterministic recovery.
+                # response (for example, a missing tool name or no message).
+                # Do not let that second failure bypass deterministic recovery.
                 fallback_call = (
                     self._pinned_blender_inspection_call(
                         messages, local_tools, pinned_project_id
