@@ -387,6 +387,8 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
+            "create_tool", "list_custom_tools", "delete_custom_tool",
+            "self_edit_source",
         }
         # Local models perform better when unrelated capabilities are not advertised.
         # Detect the active task from owner/system instructions and keep Blender work
@@ -412,13 +414,22 @@ class LocalFallbackMixin:
             "inspect_blender_file", "add_blender_objects_to_file", "blender_edit",
             "list_blender_projects", "create_blender_scene",
             "add_blender_objects", "save_blender_project",
+            # Keep recovery tools available even when a tiny local model is used.
+            "create_tool", "list_custom_tools", "delete_custom_tool",
+            "self_edit_source",
         }
         selected_tool_names = blender_local_tools if is_blender_task else allowed_local_tools
         local_tools = [
             json.loads(json.dumps(item)) for item in tools
             if isinstance(item, dict)
             and isinstance(item.get("function"), dict)
-            and item["function"].get("name") in selected_tool_names
+            and (
+                item["function"].get("name") in selected_tool_names
+                or (
+                    is_blender_task
+                    and str(item["function"].get("name") or "").startswith("custom_")
+                )
+            )
         ]
         if is_blender_task:
             print(
