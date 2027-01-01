@@ -219,16 +219,30 @@ class AgentExecutionMixin:
 
     def _verify_vectron_after_mutation(self, name: str, arguments: Mapping[str, Any], result: Any) -> Any:
         task_text = str(getattr(self, "_current_task_text", "") or "")
-        if "vectron" not in task_text.casefold():
+        path = arguments.get("path")
+        is_vectron_task = "vectron" in task_text.casefold()
+        # The task text is not retained on every restored runtime instance.
+        # The canonical Vectron project ID is a safe secondary discriminator.
+        is_vectron_project = isinstance(path, str) and "scene_f0c765308065" in path.casefold()
+        if not (is_vectron_task or is_vectron_project):
             return result
         if name not in {"blender_edit", "add_blender_objects_to_file"}:
             return result
-        path = arguments.get("path")
         if not isinstance(path, str) or not path:
             return result
         try:
             inspection = self.execute_tool("inspect_blender_file", {"path": path})
-            if isinstance(inspection, Mapping) and isinstance(inspection.get("result"), Mapping):
+            if isinstance(inspection, Mapping) and isinstance(inspection.get("result"), str):
+                try:
+                    inspection = json.loads(inspection["result"])
+                except (TypeError, ValueError):
+                    inspection = {}
+            elif isinstance(inspection, str):
+                try:
+                    inspection = json.loads(inspection)
+                except (TypeError, ValueError):
+                    inspection = {}
+            elif isinstance(inspection, Mapping) and isinstance(inspection.get("result"), Mapping):
                 inspection = inspection["result"]
             assessment = self._assess_vectron_geometry(
                 inspection if isinstance(inspection, Mapping) else {}
