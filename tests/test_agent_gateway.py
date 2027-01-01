@@ -1335,7 +1335,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
 
         pinned_id = "scene_f0c765308065"
-        expected_path = "blender\\scene_f0c765308065\\scene.blend"
+        expected_path = "blender\scene_f0c765308065\scene.blend"
         for name in (
             "inspect_blender_file",
             "add_blender_objects_to_file",
@@ -1398,7 +1398,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                 "role": "system",
                 "content": (
                     "PINNED BLENDER PROJECT: "
-                    "blender\\scene_f0c765308065\\scene.blend. "
+                    "blender\scene_f0c765308065\scene.blend. "
                     "Continue editing this exact project."
                 ),
             },
@@ -1417,7 +1417,7 @@ class ToolGatewayClientTests(unittest.TestCase):
 
         self.assertEqual(
             json.loads(result["message"]["tool_calls"][0]["function"]["arguments"]),
-            {"path": "blender\\scene_f0c765308065\\scene.blend"},
+            {"path": "blender\scene_f0c765308065\scene.blend"},
         )
 
     def test_invalid_corrected_blender_decision_recovers_with_one_pinned_inspection(self):
