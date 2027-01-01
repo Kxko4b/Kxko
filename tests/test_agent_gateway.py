@@ -1530,11 +1530,6 @@ class ToolGatewayClientTests(unittest.TestCase):
 
         messages = [
             {
-                "role": "tool",
-                "name": "inspect_blender_file",
-                "content": "Previous unrelated inspection: blender\\\\scene_12379bcde009\\\\scene.blend",
-            },
-            {
                 "role": "system",
                 "content": (
                     "BLENDER GUIDANCE\\nPINNED BLENDER PROJECT: "
@@ -1542,10 +1537,36 @@ class ToolGatewayClientTests(unittest.TestCase):
                     "Continue editing this exact project."
                 ),
             },
+            {
+                "role": "tool",
+                "name": "inspect_blender_file",
+                "content": "Previous unrelated inspection: blender\\\\scene_12379bcde009\\\\scene.blend",
+            },
         ]
+        # The host marker lives in the leading system handover. Ensure it is
+        # still found when the transcript grows beyond the old 30-message scan.
+        messages.extend(
+            {"role": "user", "content": "status update " + str(index)}
+            for index in range(35)
+        )
         self.assertEqual(
             LocalFallbackMixin._pinned_blender_project_id(messages),
             "scene_f0c765308065",
+        )
+
+        malformed_host_pin = [
+            {
+                "role": "tool",
+                "name": "inspect_blender_file",
+                "content": "blender\\\\scene_12379bcde009\\\\scene.blend",
+            },
+            {
+                "role": "system",
+                "content": "PINNED BLENDER PROJECT: not-a-blend-path",
+            },
+        ]
+        self.assertIsNone(
+            LocalFallbackMixin._pinned_blender_project_id(malformed_host_pin)
         )
 
     def test_pinned_blender_inspection_fallback_does_not_repeat(self):
