@@ -263,8 +263,8 @@ class LocalFallbackMixin:
         """Build one deterministic safe inspection call when a tiny model cannot decide.
 
         This is deliberately limited to the already-pinned project and is only
-        available before that project has been successfully inspected in this
-        conversation. It never guesses a project or performs a mutation.
+        available before an inspection call for that exact project is present in
+        the conversation. It never guesses a project or performs a mutation.
         """
         if not isinstance(project_id, str) or not re.fullmatch(
             r"scene_[a-z0-9]{12}", project_id, re.IGNORECASE
@@ -1043,10 +1043,33 @@ class LocalFallbackMixin:
             retry_message = retry_result.get("message") if isinstance(retry_result, dict) else None
             if not isinstance(retry_message, dict):
                 raise RuntimeError("Local Ollama correction retry returned no assistant message.")
-            message = self._adapt_local_structured_message(
-                dict(retry_message), local_tools, pinned_project_id
-            )
-            message = recover_missing_blender_decision(message)
+            try:
+                message = self._adapt_local_structured_message(
+                    dict(retry_message), local_tools, pinned_project_id
+                )
+                message = recover_missing_blender_decision(message)
+            except RuntimeError as corrected_decision_error:
+                # The correction can be just as malformed as the first model
+                # response (for example, a missing tool name). Do not let that
+                # second validation exception bypass the deterministic recovery.
+                fallback_call = (
+                    self._pinned_blender_inspection_call(
+                        messages, local_tools, pinned_project_id
+                    )
+                    if is_blender_task else None
+                )
+                if fallback_call is None:
+                    raise RuntimeError(
+                        "Local Ollama correction retry also returned an invalid decision: "
+                        + str(corrected_decision_error)
+                        + ". No Blender mutation was attempted."
+                    ) from corrected_decision_error
+                print(
+                    "KXKO LOCAL OLLAMA | corrected decision still invalid; "
+                    "recovering with one read-only inspection of the pinned project",
+                    flush=True,
+                )
+                message = fallback_call
             result = retry_result
         returned_model = str(result.get("model") or self.local_model)
         print(
