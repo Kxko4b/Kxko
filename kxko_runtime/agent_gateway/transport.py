@@ -157,21 +157,82 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
                          ensure_ascii=False, default=str)
         )
 
+    @staticmethod
+    def _scope_tools_for_task(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Keep desktop Blender decisions focused and pin an already discovered project."""
+        task_text = "\n".join(
+            str(item.get("content") or "")
+            for item in messages
+            if isinstance(item, dict) and item.get("role") in {"user", "tool", "system"}
+        )
+        folded = task_text.casefold()
+        is_blender = any(term in folded for term in (
+            "blender", ".blend", "vectron", "locomotive", "bogie", "cab front",
+        ))
+        if not is_blender:
+            return tools, None
+
+        # Use the most recently evidenced .blend path. Never invent or hardcode a
+        # project ID; this is only a pin when the conversation actually contains it.
+        import re
+        paths = re.findall(
+            r'(?i)(?:[a-z]:[\\/])?[^\r\n"<>]*?scene_[a-z0-9]{12}[\\/]scene\.blend',
+            task_text,
+        )
+        target_path = paths[-1].strip().rstrip(" ,;") if paths else None
+        allowed = {
+            "browser_search", "browser_open", "inspect_blender_file",
+            "add_blender_objects_to_file", "blender_edit", "list_blender_projects",
+            "create_blender_scene", "add_blender_objects", "save_blender_project",
+        }
+        if target_path:
+            # Once an existing project is evidenced, creation/discovery is no
+            # longer a valid next step. Edits and inspection must use that path.
+            allowed.discard("list_blender_projects")
+            allowed.discard("create_blender_scene")
+        scoped = [
+            item for item in tools
+            if isinstance(item, dict)
+            and isinstance(item.get("function"), dict)
+            and item["function"].get("name") in allowed
+        ]
+        return scoped, target_path
+
     def __call__(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         model: str | None = None,
     ) -> dict[str, Any]:
+        routed_tools, pinned_blend_path = self._scope_tools_for_task(messages, tools)
+        is_blender_task = routed_tools is not tools
+        if is_blender_task:
+            print(
+                "KXKO TASK TOOL SCOPE | task=blender | tools="
+                + ",".join(
+                    item["function"]["name"] for item in routed_tools
+                    if isinstance(item, dict) and isinstance(item.get("function"), dict)
+                ),
+                flush=True,
+            )
         self._handover_note = self._make_handover(messages, self._last_route)
-        # Native providers receive the same handover as fallback providers.
+        if pinned_blend_path:
+            self._handover_note += (
+                "\nPINNED BLENDER PROJECT: " + pinned_blend_path
+                + ". Continue editing and saving this exact project. Do not list projects "
+                "or create a replacement scene unless the owner explicitly changes target."
+            )
+        # Native providers and AI Assist receive the same task-scoped catalogue.
         # Do not mutate the agent's authoritative conversation history.
         routed_messages = [dict(item) for item in messages]
         if self._handover_note and routed_messages and routed_messages[0].get("role") == "system":
             routed_messages[0]["content"] = str(routed_messages[0].get("content") or "") + (
                 "\n\n" + self._handover_note
             )
-        result = self._call_provider(routed_messages, tools, model)
+        result = self._call_provider(routed_messages, routed_tools, model)
         self._last_route = str(result.get("provider") or "native_gateway") + ":" + str(result.get("model") or model or self.model)
         return result
 
