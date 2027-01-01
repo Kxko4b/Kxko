@@ -76,6 +76,22 @@ class AgentLoopPolicyTests(unittest.TestCase):
             "read_file", "edit_file", "read_file", "edit_file",
         ])
 
+    def test_repeated_read_only_inspection_is_not_blocked_as_duplicate_mutation(self):
+        executed = []
+        agent = self._agent(
+            lambda messages, tools, model: _final(),
+            lambda name, arguments: executed.append((name, arguments)) or {"success": True},
+            ["inspect_blender_file"],
+        )
+        agent._task_requires_concrete_action = True
+        for index in range(5):
+            _, result = agent._execute_one({
+                "id": f"same-inspection-{index}",
+                "name": "inspect_blender_file",
+                "arguments": {"path": "blender/scene_f0c765308065/scene.blend"},
+            })
+            self.assertTrue(result["success"], msg=f"inspection {index} was blocked: {result}")
+        self.assertEqual(len(executed), 5)
     def test_concrete_work_can_inspect_multiple_files_before_editing(self):
         executed = []
         agent = self._agent(
