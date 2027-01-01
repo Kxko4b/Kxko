@@ -1033,6 +1033,61 @@ class ToolGatewayClientTests(unittest.TestCase):
             {item["function"]["name"] for item in scoped},
             {"list_blender_projects", "create_blender_scene", "blender_edit"},
         )
+ 
+    def test_blender_scope_exposes_custom_tool_forge_and_self_edit(self):
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name in (
+                "browser_search", "create_tool", "list_custom_tools",
+                "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
+                "phone_reply", "roblox_studio",
+            )
+        ]
+        scoped, pinned = SupabaseToolTransport._scope_tools_for_task(
+            [{"role": "user", "content": "Continue modelling the NS Vectron in Blender."}],
+            tools,
+        )
+        self.assertIsNone(pinned)
+        names = {item["function"]["name"] for item in scoped}
+        self.assertTrue({
+            "browser_search", "create_tool", "list_custom_tools",
+            "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
+        }.issubset(names))
+        self.assertNotIn("phone_reply", names)
+        self.assertNotIn("roblox_studio", names)
+
+    def test_blender_research_and_recovery_guidance_reaches_provider(self):
+        response = {
+            "message": {"role": "assistant", "content": "Continuing the model."},
+            "model": "test-model",
+        }
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+            for name in ("browser_search", "create_tool", "list_custom_tools", "self_edit_source")
+        ]
+        messages = [
+            {"role": "system", "content": "Base agent instructions."},
+            {"role": "user", "content": "Research and model a Siemens Vectron in NS livery in Blender."},
+        ]
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=FakeResponse(response),
+        ) as send:
+            client = SupabaseToolTransport(
+                url="https://gateway.invalid/agent-v2",
+                agent_secret="test-secret",
+                model="test-model",
+            )
+            client(messages, tools)
+        payload = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        guidance = payload["messages"][0]["content"]
+        self.assertIn("Never submit abstract searches", guidance)
+        self.assertIn("Siemens Vectron MS 193 759 Nederlandse Spoorwegen side view", guidance)
+        self.assertIn("call create_tool", guidance)
+        self.assertIn("self_edit_source", guidance)
+        self.assertIn("RECOVERY", guidance)
+        names = {item["function"]["name"] for item in payload["tools"]}
+        self.assertTrue({"create_tool", "list_custom_tools", "self_edit_source"}.issubset(names))
 
 if __name__ == "__main__":
     unittest.main()
