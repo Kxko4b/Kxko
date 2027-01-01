@@ -1365,17 +1365,16 @@ class ToolGatewayClientTests(unittest.TestCase):
                 },
             },
         }
-        project_path = "blender\\scene_f0c765308065\\scene.blend"
         messages = [
             {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
             {
                 "role": "tool",
-                "name": "list_blender_projects",
-                "content": json.dumps([{
-                    "project_id": "scene_f0c765308065",
-                    "name": "NS Vectron MS 193 759 - local",
-                    "blend_file": project_path,
-                }]),
+                "name": "inspect_blender_file",
+                "content": "Stale path from an earlier inspection: blender\\scene_12379bcde009\\scene.blend",
+            },
+            {
+                "role": "system",
+                "content": "PINNED BLENDER PROJECT: blender\\scene_f0c765308065\\scene.blend. Continue editing this exact project.",
             },
         ]
         with patch(
