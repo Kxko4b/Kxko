@@ -658,37 +658,37 @@ class LocalFallbackMixin:
         local_messages = self._ollama_compatible_messages(compacted_messages)
         # Local compaction may trim the system prompt. Preserve the handover
         # separately so the fallback model sees the actual latest work state.
+        # The handover note can contain a large copy of the full transcript.
+        # Keep its task identity and newest state, but never let it undo the
+        # bounded transcript compaction above.
         note = getattr(self, "_handover_note", "")
         if note:
+            note = clip_middle(str(note), 1400)
             local_messages.append({"role": "system", "content": note})
         local_messages.append({
             "role": "system",
             "content": (
-                "Continue the whole owner task, not one tiny action at a time. "
-                "For Blender use blender_edit with a batch of validated operations "
-                "or create_blender_scene with custom mesh geometry when appropriate. "
-                "Use the exact schema: list_blender_projects takes no path; scene objects "
-                "use lowercase type names (mesh, cube, etc.). Mesh vertices and faces "
-                "belong inside an object with type mesh, not on the scene. rotation is "
-                "a three-number array in degrees. Use actual returned file paths, never "
-                "template placeholders. For blender_edit use path and operations. "
-                "Only use known indices and respect dependencies. Include a brief "
-                "public progress update with what changed and the next action. "
-                "For web research, use specific searches that combine the exact subject "
-                "with the required view/detail; never search vague terms like train, "
-                "locomotive, Vectron or NS train. Open useful sources and record what "
-                "each source actually supports. If a capability is missing or a complex "
-                "operation must be reused, use create_tool, run test_arguments, then invoke "
-                "the resulting custom_<name> tool. If Kxko itself is broken, inspect the "
-                "relevant Python source and use self_edit_source with a minimal patch and "
-                "focused test. On any failure, diagnose the exact returned error, change "
-                "the method or arguments, verify the repair, and continue; never repeat "
-                "the same failed call or stop at a generic blocker."
+                "Choose the single most useful next action for the owner's active task. "
+                "For Blender, use only the registered native Blender tools and browser "
+                "research tools. Never use repository/custom-tool creation, source-editing, "
+                "grep, or test-running tools. Prefer one meaningful batch of Blender edits "
+                "over repeated tiny calls. Use only the exact registered tool schema, "
+                "known project paths and returned object indices. Never invent IDs or paths. "
+                "After a successful edit, inspect the saved project and continue until the "
+                "owner's requested result is verified. If a call fails, change the inputs "
+                "once based on the exact error; do not repeat an identical failure."
             ),
         })
+        local_chars = sum(
+            len(json.dumps(item, ensure_ascii=False, default=str))
+            for item in local_messages
+        )
         print(
             "KXKO LOCAL FALLBACK CONTEXT | messages=" + str(len(local_messages))
-            + " | chars=" + str(sum(len(json.dumps(item, ensure_ascii=False, default=str)) for item in local_messages))
+            + " | chars=" + str(local_chars)
+            + " | model=" + str(self.local_model)
+            + " | timeout=" + str(self.local_timeout_seconds) + "s",
+            flush=True,
         )
 
         def compact_local_schema(value: Any, depth: int = 0) -> Any:
