@@ -431,6 +431,37 @@ def _existing_workspace_blend(relative_path, workspace):
     return root, target
 
 
+def pin_action_to_existing_project(action, project_id, workspace):
+    """Pin Blender file actions to one verified existing project.
+
+    This is an execution-boundary guard: model-supplied paths and project IDs
+    are replaced with the task's already-resolved project target.
+    """
+    if not isinstance(action, dict):
+        raise ValueError("Blender action must be an object.")
+    if not isinstance(project_id, str) or not PROJECT_ID_PATTERN.fullmatch(project_id):
+        raise ValueError("A valid pinned Blender project ID is required.")
+    kind = action.get("type")
+    corrected = dict(action)
+    if kind in {"inspect_blender_file", "add_blender_objects_to_file", "blender_edit"}:
+        expected = str(Path("blender") / project_id / "scene.blend")
+        # Validate that the pinned file still exists before redirecting work.
+        _existing_workspace_blend(expected, workspace)
+        supplied = corrected.get("path")
+        if supplied != expected:
+            corrected["path"] = expected
+        return corrected
+    if kind == "save_blender_project":
+        corrected["blender_project_id"] = project_id
+        return corrected
+    if kind == "create_blender_scene":
+        raise ValueError(
+            "A Blender project is already pinned for this task. "
+            "Do not create a replacement scene; continue editing " + project_id + "."
+        )
+    return corrected
+
+
 def inspect_existing_file(relative_path, workspace, *, blender_executable=None, timeout_seconds=None):
     """Inspect an existing workspace .blend file and render a preview without saving it."""
     root, blend_file = _existing_workspace_blend(relative_path, workspace)
