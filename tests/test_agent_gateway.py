@@ -1419,7 +1419,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                 "content": json.dumps([{
                     "project_id": "scene_f0c765308065",
                     "name": "NS Vectron MS 193 759 - local",
-                    "blend_file": "blender\\\\scene_f0c765308065\\\\scene.blend",
+                    "blend_file": "blender\\scene_f0c765308065\\scene.blend",
                 }]),
             },
         ]
@@ -1440,7 +1440,7 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(call["function"]["name"], "inspect_blender_file")
         self.assertEqual(
             json.loads(call["function"]["arguments"]),
-            {"path": "blender\\\\scene_f0c765308065\\\\scene.blend"},
+            {"path": "blender\\scene_f0c765308065\\scene.blend"},
         )
 
     def test_empty_corrected_blender_response_recovers_with_one_pinned_inspection(self):
