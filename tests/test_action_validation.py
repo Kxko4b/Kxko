@@ -26,6 +26,12 @@ class ActionValidationTests(unittest.TestCase):
                 kxko.validate_action(action)
                 self.assertEqual(action["shell"], expected)
 
+    def test_run_shell_supplies_safe_defaults_for_omitted_optional_fields(self):
+        action = {"type": "run_shell", "command": "Write-Output test"}
+        kxko.validate_action(action)
+        self.assertEqual(action["shell"], "powershell")
+        self.assertEqual(action["cwd"], str(kxko.WORKSPACE))
+        self.assertEqual(action["timeout_seconds"], 60)
     def test_run_shell_still_rejects_unapproved_shells(self):
         action = {
             "type": "run_shell",
