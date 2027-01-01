@@ -58,6 +58,46 @@ class BlenderPathGuardTests(unittest.TestCase):
         )
         self.assertIsNone(selected)
 
+    def test_pinned_project_redirects_inspection_and_edit_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            project_id = "scene_f0c765308065"
+            target = workspace / "blender" / project_id / "scene.blend"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"blend")
+            redirected = blender_tools.pin_action_to_existing_project(
+                {
+                    "type": "inspect_blender_file",
+                    "path": "blender/scene_12379bcde009/scene.blend",
+                },
+                project_id,
+                workspace,
+            )
+            self.assertEqual(
+                redirected["path"],
+                "blender" + chr(92) + project_id + chr(92) + "scene.blend",
+            )
+
+    def test_pinned_project_overwrites_wrong_save_id(self):
+        action = blender_tools.pin_action_to_existing_project(
+            {
+                "type": "save_blender_project",
+                "project_db_id": 7,
+                "blender_project_id": "scene_12379bcde009",
+            },
+            "scene_f0c765308065",
+            Path("."),
+        )
+        self.assertEqual(action["blender_project_id"], "scene_f0c765308065")
+
+    def test_pinned_project_blocks_replacement_scene_creation(self):
+        with self.assertRaisesRegex(ValueError, "already pinned"):
+            blender_tools.pin_action_to_existing_project(
+                {"type": "create_blender_scene", "scene": {}},
+                "scene_f0c765308065",
+                Path("."),
+            )
+
     def test_blender_edit_tool_guidance_requires_discovery_and_exact_path(self):
         guidance = ContinuousToolAgent._tool_result_guidance(
             "blender_edit",
