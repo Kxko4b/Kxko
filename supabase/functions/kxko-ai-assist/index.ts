@@ -5,8 +5,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const MAX_PROMPT_CHARS = 40000;
-const PER_PROVIDER_TIMEOUT_MS = 8000;
-const TOTAL_UPSTREAM_BUDGET_MS = 80000;
+const PER_PROVIDER_TIMEOUT_MS = 6000;
+const TOTAL_UPSTREAM_BUDGET_MS = 45000;
 
 // Cerebras is disabled by default to prevent unexpected paid usage.
 const CEREBRAS_PAID_ENABLED = (Deno.env.get("CEREBRAS_PAID_ENABLED") ?? "false").trim() === "true";
@@ -388,11 +388,10 @@ async function modelsFor(
           .filter((id: string) => id !== "openai/gpt-oss-120b");
         const proven: string[] = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
           .filter((id) => live.includes(id));
-        const selected: string[] = [...proven, ...live.filter((id: string) => !proven.includes(id))];
+        const selected: string[] = [...proven, ...live.filter((id: string) => !proven.includes(id))].slice(0, 2);
         if (selected.length) {
           console.log("[KXKO_AI] groq_safe_models_selected", JSON.stringify({
-            available_count: live.length,
-            selected,
+            available_count: live.length, selected, max_candidates: 2,
           }));
           return [...new Set(selected)];
         }
@@ -400,7 +399,7 @@ async function modelsFor(
     } catch (error) {
       console.log("[KXKO_AI] groq_model_discovery_failed", safeDetail(error, credentialKey));
     }
-    return ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.1-8b-instant", "gemma2-9b-it"];
+    return ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
   }
 
   if (provider === "sambanova") {
@@ -481,13 +480,25 @@ async function modelsFor(
           .map((m: any) => String(m.name ?? "").replace(/^models\//, ""))
           .filter((id: string) => id && !/embedding|aqa|veo|imagen|tts|audio|robotics/i.test(id));
         if (live.length) {
-          console.log("[KXKO_AI] gemini_text_models_discovered", JSON.stringify({ count: live.length }));
-          return [...new Set(live)];
+          // Respect the configured model first, then its explicit fallback.
+          // Keep the catalogue sweep bounded to one alternate model.
+          const configured = [setting(cfg.env), setting(cfg.fallbackEnv ?? "")]
+            .filter((id) => id && live.includes(id));
+          const flashFallbacks = live.filter((id) => /flash-lite|flash/i.test(id));
+          const selected = [...new Set([...configured, ...flashFallbacks])].slice(0, 2);
+          const candidates = selected.length ? selected : live.slice(0, 2);
+          console.log("[KXKO_AI] gemini_models_selected", JSON.stringify({
+            available_count: live.length, candidates, max_candidates: 2,
+          }));
+          return candidates;
         }
+      } else {
+        console.log("[KXKO_AI] gemini_model_discovery_failed", JSON.stringify({ status: response.status }));
       }
     } catch (error) {
       console.log("[KXKO_AI] gemini_model_discovery_failed", safeDetail(error, credentialKey));
     }
+    return [...new Set([setting(cfg.env, cfg.fallback), setting(cfg.fallbackEnv ?? "")].filter(Boolean))].slice(0, 2);
   }
   const models = [primary];
   if (cfg.fallbackEnv) {
@@ -1686,7 +1697,8 @@ Deno.serve(async (req) => {
       }
     }
     const models = (await modelsFor(credential.provider, task, credential.key))
-      .filter((model) => !/deepseek|anthropic/i.test(model));
+      .filter((model) => !/deepseek|anthropic/i.test(model))
+      .slice(0, 2);
     if (!models.length) {
       attempts.push({
         credential: credential.name,
