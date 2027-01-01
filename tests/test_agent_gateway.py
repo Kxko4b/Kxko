@@ -1525,6 +1525,58 @@ class ToolGatewayClientTests(unittest.TestCase):
             {"path": "blender\\scene_f0c765308065\\scene.blend"},
         )
 
+    def test_blender_transport_passes_host_pin_to_local_fallback_context(self):
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps([{
+                    "project_id": "scene_f0c765308065",
+                    "name": "NS Vectron MS 193 759 - local",
+                    "blend_file": "blender/scene_f0c765308065/scene.blend",
+                }]),
+            },
+        ]
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }]
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid/agent-v2",
+            agent_secret="secret",
+            local_url="http://ollama.invalid",
+            local_model="qwen3:0.6b",
+        )
+        with patch.object(
+            client,
+            "_call_provider",
+            return_value={
+                "provider": "ollama_local",
+                "model": "qwen3:0.6b",
+                "message": {"role": "assistant", "content": "ok"},
+            },
+        ) as send:
+            client(messages, tools)
+
+        routed_messages = send.call_args.args[0]
+        system_content = "\n".join(
+            str(item.get("content") or "")
+            for item in routed_messages
+            if item.get("role") == "system"
+        )
+        self.assertIn(
+            "PINNED BLENDER PROJECT: blender/scene_f0c765308065/scene.blend",
+            system_content,
+        )
+
     def test_pinned_blender_project_id_prefers_authoritative_system_pin(self):
         from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
 
