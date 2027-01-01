@@ -268,6 +268,20 @@ class SupabaseToolTransport(CompactionMixin, LocalFallbackMixin, FallbackMixin):
         tools: list[dict[str, Any]],
         model: str | None = None,
     ) -> dict[str, Any]:
+        # The phone bridge is intentionally disabled in this desktop runtime.
+        # Never advertise phone-only reply/notification tools to a desktop model;
+        # doing so previously produced invalid phone_reply calls and paused tasks.
+        disabled_phone_tools = {
+            "phone_reply", "phone_question", "phone_notification", "phone_thought",
+        }
+        tools = [
+            item for item in tools
+            if not (
+                isinstance(item, dict)
+                and isinstance(item.get("function"), dict)
+                and item["function"].get("name") in disabled_phone_tools
+            )
+        ]
         routed_tools, pinned_blend_path = self._scope_tools_for_task(messages, tools)
         is_blender_task = routed_tools is not tools
         if is_blender_task:
