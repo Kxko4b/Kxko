@@ -482,11 +482,38 @@ class LocalFallbackMixin:
             # qwen3:0.6b regularly omits this required field even when the exact
             # project is already present in recent successful discovery evidence.
             # Fill it only when that evidence resolves to one unambiguous project.
+            has_valid_blender_pin = (
+                isinstance(pinned_blender_project_id, str)
+                and re.fullmatch(
+                    r"scene_[a-z0-9]{12}",
+                    pinned_blender_project_id,
+                    re.IGNORECASE,
+                )
+            )
+            if (
+                name in {
+                    "inspect_blender_file",
+                    "add_blender_objects_to_file",
+                    "blender_edit",
+                }
+                and has_valid_blender_pin
+            ):
+                # A tiny model may return a bare project ID, an object name,
+                # or a stale scene path. The pin is host-resolved evidence, so
+                # never pass a model-authored path for this already-bound task.
+                expected_path = "blender\\" + pinned_blender_project_id + "\\scene.blend"
+                supplied_path = arguments.get("path")
+                if supplied_path != expected_path:
+                    arguments["path"] = expected_path
+                    print(
+                        "KXKO LOCAL OLLAMA | canonicalized "
+                        + name + " path to the host-pinned Blender project",
+                        flush=True,
+                    )
             if (
                 name == "save_blender_project"
                 and not arguments.get("blender_project_id")
-                and isinstance(pinned_blender_project_id, str)
-                and re.fullmatch(r"scene_[a-z0-9]{12}", pinned_blender_project_id, re.IGNORECASE)
+                and has_valid_blender_pin
             ):
                 arguments["blender_project_id"] = pinned_blender_project_id
                 print(
