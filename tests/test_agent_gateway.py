@@ -1092,6 +1092,7 @@ class ToolGatewayClientTests(unittest.TestCase):
                 {"role": "user", "content": "Build the Vectron in Blender."},
                 {"role": "tool", "name": "inspect_blender_file",
                  "content": "blender\\\\scene_123456789abc\\\\scene.blend"},
+                {"role": "system", "content": "TASK MEMORY\\nPrevious goal: build the Vectron in Blender."},
                 {"role": "user", "content": "Write a short email to my teacher."},
             ],
             tools,
