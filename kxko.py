@@ -54,7 +54,7 @@ from kxko_runtime.desktop_messages import (
     desktop_message_is_explicit_task_correction,
     classify_desktop_message_intent,
 )
-from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot
+from kxko_runtime.resources import ResourcePolicy, ResourceSnapshot, ResourceRecoveryGuard
 from kxko_runtime.journal import TaskJournal
 from kxko_runtime.orchestrator import ExecutionOrchestrator, StepResult
 from kxko_runtime.agent import (
@@ -302,6 +302,8 @@ PHONE = PhoneBridge()
 STOP_EVENT = threading.Event()
 RUNTIME_WAKE_EVENT = threading.Event()
 PAUSE_FILE = ROOT / "memory" / "owner_pause.flag"
+RESOURCE_RECOVERY_GUARD = ResourceRecoveryGuard()
+RESOURCE_GUARD_BLOCKED_THIS_DISPATCH = False
 LAST_KXKO_APP_NAME = None
 CURRENT_WORK_APP_NAME = None
 CURRENT_WORK_APP_FILE = ROOT / "memory" / "current_work_app.json"
@@ -8308,66 +8310,52 @@ def run_kxko_v2_session(context, owner_task_messages, active_goal, budget, runti
 
         return {"verified": True, "reason": "Tool results and the durable owner/project task state are verified."}
 
-    resource_guard_state = {"waiting": False, "healthy_samples": 0}
-
     def resource_check():
+        global RESOURCE_GUARD_BLOCKED_THIS_DISPATCH
         snapshot = ResourceSnapshot.capture()
         plan = ResourcePolicy(
             max_parallel_tasks=4,
             memory_reserve_mb=1800,
         ).plan(snapshot)
+        recovery = RESOURCE_RECOVERY_GUARD.check(snapshot)
 
-        def critically_low_resources(current):
-            return current.memory_percent >= 98 or (
-                current.available_memory_mb > 0 and current.available_memory_mb < 500
-            )
-
-        if critically_low_resources(snapshot):
-            if resource_guard_state["waiting"]:
-                message = "KXKO RESOURCE GUARD: still waiting for memory recovery."
+        if not recovery.get("allow_work"):
+            RESOURCE_GUARD_BLOCKED_THIS_DISPATCH = True
+            reason = str(recovery.get("reason") or "critical_windows_memory_pressure")
+            if reason == "critical_windows_memory_pressure":
+                message = (
+                    "KXKO RESOURCE GUARD: still waiting for memory recovery."
+                    if recovery.get("was_waiting")
+                    else "KXKO RESOURCE GUARD: pausing tool/model activity until Windows memory recovers."
+                )
+                print(
+                    message,
+                    "| memory=" + str(snapshot.memory_percent) + "%",
+                    "| available_mb=" + str(snapshot.available_memory_mb),
+                )
             else:
-                message = "KXKO RESOURCE GUARD: pausing tool/model activity until Windows memory recovers."
-            print(
-                message,
-                "| memory=" + str(snapshot.memory_percent) + "%",
-                "| available_mb=" + str(snapshot.available_memory_mb),
-            )
-            resource_guard_state["waiting"] = True
-            resource_guard_state["healthy_samples"] = 0
+                print(
+                    "KXKO RESOURCE GUARD: confirming memory recovery.",
+                    "| sample=" + str(recovery.get("healthy_samples", 0)) + "/"
+                    + str(RESOURCE_RECOVERY_GUARD.healthy_samples_required),
+                    "| memory=" + str(snapshot.memory_percent) + "%",
+                    "| available_mb=" + str(snapshot.available_memory_mb),
+                )
             return {
                 "allow_work": False,
                 "wait_for_recovery": True,
-                "reason": "critical_windows_memory_pressure",
+                "reason": reason,
                 "cpu_percent": snapshot.cpu_percent,
                 "memory_percent": snapshot.memory_percent,
                 "available_memory_mb": snapshot.available_memory_mb,
             }
 
-        if resource_guard_state["waiting"]:
-            resource_guard_state["healthy_samples"] += 1
-            if resource_guard_state["healthy_samples"] < 2:
-                print(
-                    "KXKO RESOURCE GUARD: confirming memory recovery.",
-                    "| sample=" + str(resource_guard_state["healthy_samples"]) + "/2",
-                    "| memory=" + str(snapshot.memory_percent) + "%",
-                    "| available_mb=" + str(snapshot.available_memory_mb),
-                )
-                return {
-                    "allow_work": False,
-                    "wait_for_recovery": True,
-                    "reason": "confirming_windows_memory_recovery",
-                    "cpu_percent": snapshot.cpu_percent,
-                    "memory_percent": snapshot.memory_percent,
-                    "available_memory_mb": snapshot.available_memory_mb,
-                }
-
+        if recovery.get("recovered"):
             print(
                 "KXKO RESOURCE GUARD: resources recovered; continuing the same task session.",
                 "| memory=" + str(snapshot.memory_percent) + "%",
                 "| available_mb=" + str(snapshot.available_memory_mb),
             )
-            resource_guard_state["waiting"] = False
-            resource_guard_state["healthy_samples"] = 0
 
         return {
             "allow_work": True,
@@ -11245,6 +11233,8 @@ def main():
 
     def dispatch_owner_work():
         nonlocal completed_dispatches, consecutive_failures, recovery_rounds
+        global RESOURCE_GUARD_BLOCKED_THIS_DISPATCH
+        RESOURCE_GUARD_BLOCKED_THIS_DISPATCH = False
         if STOP_EVENT.is_set() or time.monotonic() >= run_deadline:
             return RuntimeStep(reason="runtime_stopping")
 
@@ -11354,7 +11344,17 @@ def main():
             approval_waiting = _v2_active_work_waiting_for_approval(
                 goal_rows, project_rows
             )
-            if approval_waiting:
+            if RESOURCE_GUARD_BLOCKED_THIS_DISPATCH:
+                # A resource-guard pause is healthy backpressure, not a failed
+                # dispatch. Poll slowly instead of immediately replaying the same
+                # checkpoint every second while Windows memory remains exhausted.
+                delay = 10.0
+                reason = "resource_guard_wait"
+                print(
+                    "PERSISTENT RUNTIME: task checkpoint is parked for Windows memory recovery; "
+                    "next resource check in", round(delay, 2), "s."
+                )
+            elif approval_waiting:
                 delay = max(
                     5.0,
                     min(60.0, float(CONFIG.get("approval_wait_poll_interval", 10))),
