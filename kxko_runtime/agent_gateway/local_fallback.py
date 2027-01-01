@@ -303,7 +303,7 @@ class LocalFallbackMixin:
                     actual_path = re.sub(r"[\\/]+", "/", str(arguments.get("path", ""))).casefold()
                     pinned_path = re.sub(r"[\\/]+", "/", expected_path).casefold()
                     if actual_path == pinned_path:
-                    return None
+                        return None
         return {
             "role": "assistant",
             "content": "The local model did not return a valid action; inspecting the pinned Vectron project safely.",
