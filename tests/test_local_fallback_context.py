@@ -119,6 +119,62 @@ class LocalFallbackContextTests(unittest.TestCase):
             if message.get("role") == "assistant":
                 self.assertTrue(message.get("tool_calls") or message.get("content"))
 
+    def test_blender_local_fallback_keeps_self_repair_and_custom_tools(self):
+        messages = [
+            {"role": "system", "content": "SYSTEM RULES"},
+            {"role": "user", "content": "Continue modelling the Siemens Vectron in Blender."},
+        ]
+        names = [
+            "browser_search", "create_tool", "list_custom_tools",
+            "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
+            "phone_reply", "roblox_studio",
+        ]
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "Test tool",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "required": [],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+            for name in names
+        ]
+        response = FakeResponse({
+            "model": "qwen3:1.7b",
+            "message": {
+                "role": "assistant",
+                "content": json.dumps({"kind": "final", "content": "Continuing."}),
+            },
+        })
+        with patch(
+            "kxko_runtime.agent_gateway.urllib.request.urlopen",
+            return_value=response,
+        ) as send:
+            result = self._client()._local_ollama_decision(messages, tools)
+
+        payload = json.loads(send.call_args.args[0].data.decode("utf-8"))
+        sent_names = {item["function"]["name"] for item in payload["tools"]}
+        self.assertTrue({
+            "browser_search", "create_tool", "list_custom_tools",
+            "delete_custom_tool", "self_edit_source", "custom_mesh_audit",
+        }.issubset(sent_names))
+        self.assertNotIn("phone_reply", sent_names)
+        self.assertNotIn("roblox_studio", sent_names)
+        guidance = "\n".join(
+            item.get("content", "") for item in payload["messages"]
+            if item.get("role") == "system"
+        )
+        self.assertIn("never search vague terms", guidance)
+        self.assertIn("create_tool", guidance)
+        self.assertIn("self_edit_source", guidance)
+        self.assertEqual(result["message"]["content"], "Continuing.")
+
     def test_hosted_fallback_compacts_large_catalogue_and_keeps_tools_and_evidence(self):
         messages = [
             {"role": "system", "content": "SYSTEM RULES " + ("r" * 18000)},
