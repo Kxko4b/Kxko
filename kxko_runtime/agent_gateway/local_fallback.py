@@ -5,6 +5,7 @@ import hashlib
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -406,9 +407,7 @@ class LocalFallbackMixin:
                 name == "save_blender_project"
                 and not arguments.get("blender_project_id")
                 and isinstance(pinned_blender_project_id, str)
-                and __import__("re").fullmatch(
-                    r"scene_[a-z0-9]{12}", pinned_blender_project_id, __import__("re").IGNORECASE
-                )
+                and re.fullmatch(r"scene_[a-z0-9]{12}", pinned_blender_project_id, re.IGNORECASE)
             ):
                 arguments["blender_project_id"] = pinned_blender_project_id
                 print(
