@@ -226,7 +226,7 @@ class LocalFallbackMixin:
             content = item.get("content")
             if not isinstance(content, str) or "PINNED BLENDER PROJECT:" not in content.upper():
                 continue
-            markers = list(re.finditer(r"(?i)PINNED BLENDER PROJECT:\\s*", content))
+            markers = list(re.finditer(r"(?i)PINNED BLENDER PROJECT:\s*", content))
             for marker in reversed(markers):
                 match = pattern.search(content, marker.end())
                 if match:
