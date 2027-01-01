@@ -217,6 +217,23 @@ class LocalFallbackMixin:
         import re
 
         pattern = re.compile(r"(?i)scene_([a-z0-9]{12})[\\/]+scene\.blend")
+        # The transport injects this marker into its system handover from the
+        # host-side project pin. It is the authoritative target and must win over
+        # stale or model-authored paths elsewhere in the conversation.
+        for item in reversed(messages):
+            if not isinstance(item, dict) or item.get("role") != "system":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str) or "PINNED BLENDER PROJECT:" not in content.upper():
+                continue
+            markers = list(re.finditer(r"(?i)PINNED BLENDER PROJECT:\s*", content))
+            for marker in reversed(markers):
+                match = pattern.search(content, marker.end())
+                if match:
+                    return "scene_" + match.group(1)
+            # A present but malformed host pin must not fall through to a guess.
+            return None
+
         candidates: set[str] = set()
         preferred: set[str] = set()
         for item in messages[-30:]:

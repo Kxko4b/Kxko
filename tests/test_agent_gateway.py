@@ -1365,17 +1365,16 @@ class ToolGatewayClientTests(unittest.TestCase):
                 },
             },
         }
-        project_path = "blender\\scene_f0c765308065\\scene.blend"
         messages = [
             {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
             {
                 "role": "tool",
-                "name": "list_blender_projects",
-                "content": json.dumps([{
-                    "project_id": "scene_f0c765308065",
-                    "name": "NS Vectron MS 193 759 - local",
-                    "blend_file": project_path,
-                }]),
+                "name": "inspect_blender_file",
+                "content": "Stale path from an earlier inspection: blender\\scene_12379bcde009\\scene.blend",
+            },
+            {
+                "role": "system",
+                "content": "PINNED BLENDER PROJECT: blender\\scene_f0c765308065\\scene.blend. Continue editing this exact project.",
             },
         ]
         with patch(
@@ -1524,6 +1523,102 @@ class ToolGatewayClientTests(unittest.TestCase):
         self.assertEqual(
             json.loads(call["function"]["arguments"]),
             {"path": "blender\\scene_f0c765308065\\scene.blend"},
+        )
+
+    def test_blender_transport_passes_host_pin_to_local_fallback_context(self):
+        messages = [
+            {"role": "user", "content": "Continue modelling the NS Vectron in Blender."},
+            {
+                "role": "tool",
+                "name": "list_blender_projects",
+                "content": json.dumps([{
+                    "project_id": "scene_f0c765308065",
+                    "name": "NS Vectron MS 193 759 - local",
+                    "blend_file": "blender/scene_f0c765308065/scene.blend",
+                }]),
+            },
+        ]
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "inspect_blender_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }]
+        client = SupabaseToolTransport(
+            url="https://gateway.invalid/agent-v2",
+            agent_secret="secret",
+            local_url="http://ollama.invalid",
+            local_model="qwen3:0.6b",
+        )
+        with patch.object(
+            client,
+            "_call_provider",
+            return_value={
+                "provider": "ollama_local",
+                "model": "qwen3:0.6b",
+                "message": {"role": "assistant", "content": "ok"},
+            },
+        ) as send:
+            client(messages, tools)
+
+        routed_messages = send.call_args.args[0]
+        system_content = "\n".join(
+            str(item.get("content") or "")
+            for item in routed_messages
+            if item.get("role") == "system"
+        )
+        self.assertIn(
+            "PINNED BLENDER PROJECT: blender/scene_f0c765308065/scene.blend",
+            system_content,
+        )
+
+    def test_pinned_blender_project_id_prefers_authoritative_system_pin(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "BLENDER GUIDANCE\\nPINNED BLENDER PROJECT: "
+                    "blender\\\\scene_f0c765308065\\\\scene.blend. "
+                    "Continue editing this exact project."
+                ),
+            },
+            {
+                "role": "tool",
+                "name": "inspect_blender_file",
+                "content": "Previous unrelated inspection: blender\\\\scene_12379bcde009\\\\scene.blend",
+            },
+        ]
+        # The host marker lives in the leading system handover. Ensure it is
+        # still found when the transcript grows beyond the old 30-message scan.
+        messages.extend(
+            {"role": "user", "content": "status update " + str(index)}
+            for index in range(35)
+        )
+        self.assertEqual(
+            LocalFallbackMixin._pinned_blender_project_id(messages),
+            "scene_f0c765308065",
+        )
+
+        malformed_host_pin = [
+            {
+                "role": "tool",
+                "name": "inspect_blender_file",
+                "content": "blender\\\\scene_12379bcde009\\\\scene.blend",
+            },
+            {
+                "role": "system",
+                "content": "PINNED BLENDER PROJECT: not-a-blend-path",
+            },
+        ]
+        self.assertIsNone(
+            LocalFallbackMixin._pinned_blender_project_id(malformed_host_pin)
         )
 
     def test_pinned_blender_inspection_fallback_does_not_repeat(self):
