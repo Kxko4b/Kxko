@@ -1331,6 +1331,44 @@ class ToolGatewayClientTests(unittest.TestCase):
         retry_payload = json.loads(send.call_args_list[1].args[0].data.decode("utf-8"))
         self.assertIn("custom_file_grep", retry_payload["messages"][-1]["content"])
         self.assertIn("list_blender_projects", retry_payload["messages"][-1]["content"])
+    def test_local_blender_actions_use_host_pinned_path_not_model_path(self):
+        from kxko_runtime.agent_gateway.local_fallback import LocalFallbackMixin
+
+        pinned_id = "scene_f0c765308065"
+        expected_path = "blender\\\\scene_f0c765308065\\\\scene.blend"
+        for name in (
+            "inspect_blender_file",
+            "add_blender_objects_to_file",
+            "blender_edit",
+        ):
+            with self.subTest(tool=name):
+                tool = {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"],
+                        },
+                    },
+                }
+                message = {
+                    "role": "assistant",
+                    "content": json.dumps({
+                        "kind": "tool_call",
+                        "name": name,
+                        "arguments": {"path": "scene_871bcf7902f3"},
+                    }),
+                }
+                adapted = LocalFallbackMixin._adapt_local_structured_message(
+                    message, [tool], pinned_id
+                )
+                actual = json.loads(
+                    adapted["tool_calls"][0]["function"]["arguments"]
+                )
+                self.assertEqual(actual["path"], expected_path)
+
     def test_invalid_corrected_blender_decision_recovers_with_one_pinned_inspection(self):
         invalid_first = {
             "model": "qwen3:0.6b",
