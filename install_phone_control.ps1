@@ -53,7 +53,7 @@ if (-not (Test-Path $Config)) {
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($Bytes)
     $Token = [Convert]::ToBase64String($Bytes).TrimEnd("=").Replace("+","-").Replace("/","_")
     @{pairing_token=$Token;created_at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()} | ConvertTo-Json | Set-Content -Encoding UTF8 $Config
-} else { $Token = (Get-Content $Config -Raw | ConvertFrom-Json).pairing_token }
+}
 $TaskName = "Kxko Phone Control Server"
 $Arguments = '-X utf8 "' + $Server + '"'
 $Action = New-ScheduledTaskAction -Execute $PythonForTask -Argument $Arguments -WorkingDirectory $KxkoHome
@@ -70,9 +70,6 @@ try {
 Write-Host ""
 Write-Host "Kxko Phone Control is installed and will start when you sign in to Windows."
 Write-Host "It runs in your user session because Amazon Music and Windows notifications belong to that session."
-Write-Host "Pairing token (enter this on your phone):" -ForegroundColor Cyan
-Write-Host $Token -ForegroundColor Yellow
-Write-Host ""
 Write-Host "Phone dashboard: http://<this-PC-local-IP>:$Port"
 Write-Host "Do not expose this port to the internet or configure router port forwarding."
 Write-Host ""

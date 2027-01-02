@@ -207,6 +207,18 @@ class PhoneControlServerTests(unittest.TestCase):
                     denied = urllib.request.Request(url)
                     with self.assertRaises(Exception):
                         urllib.request.urlopen(denied, timeout=3)
+
+                    # A browser gets an HttpOnly session cookie from the local page;
+                    # it never needs to read or type the server secret.
+                    page_url = f"http://127.0.0.1:{httpd.server_port}/"
+                    with urllib.request.urlopen(page_url, timeout=3) as page:
+                        cookie = page.headers.get("Set-Cookie")
+                        self.assertIn("HttpOnly", cookie)
+                        self.assertIn("SameSite=Strict", cookie)
+                    cookie_value = cookie.split(";", 1)[0]
+                    cookie_request = urllib.request.Request(url, headers={"Cookie": cookie_value})
+                    with urllib.request.urlopen(cookie_request, timeout=3) as response:
+                        self.assertEqual(json.loads(response.read().decode("utf-8"))["items"][0]["body"], "Hello from Discord")
                 finally:
                     httpd.shutdown()
                     httpd.server_close()

@@ -1,11 +1,10 @@
 (() => {
-const tokenKey="kxko.phoneControl.token";
 const $=id=>document.getElementById(id);
-let token=localStorage.getItem(tokenKey)||"",timers=[],media=null,lyricKey="",lines=[],currentLine=-1,busy=false;
+let timers=[],media=null,lyricKey="",lines=[],currentLine=-1,busy=false;
 const painted={};
 function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=String(text);return node}
 function notify(message){const toast=$("toast");toast.textContent=message;toast.classList.add("show");setTimeout(()=>toast.classList.remove("show"),2200)}
-async function api(path,options={}){const response=await fetch(path,{...options,headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},cache:"no-store"});const data=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(data.message||data.error||("HTTP "+response.status));error.status=response.status;throw error}return data}
+async function api(path,options={}){const response=await fetch(path,{...options,credentials:"same-origin",headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"});const data=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(data.message||data.error||("HTTP "+response.status));error.status=response.status;throw error}return data}
 const full=$("fullscreen");full.textContent="⛶";
 full.addEventListener("click",async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{notify("Use Add to Home screen for fullscreen mode.")}});
 function setOnline(online){const pill=$("connection");pill.textContent=online?"Connected":"Reconnecting";pill.className="pill "+(online?"online":"offline")}
@@ -46,10 +45,10 @@ if(music)renderMedia(music.media);else $("media-message").textContent="Media una
 if(repeat)$("repeat-status").textContent=repeat.repeat?.message||"Repeat-five idle.";
 if(discord){if(changed("discord",discord.items))renderList("discord-list",(discord.items||[]).slice(0,3).map(i=>row(i.title||"Discord",i.created_at,i.body)),"No notifications yet");$("discord-state").textContent=Date.now()-Date.parse(discord.last_sync||0)<10000?"Live":"Waiting"}}
 finally{busy=false}}
-async function connect(candidate){token=candidate.trim();const data=await api("/api/status");localStorage.setItem(tokenKey,token);$("pairing").hidden=true;$("dashboard").hidden=false;$("pair-error").textContent="";setOnline(true);renderStatus(data.status||{});timers.forEach(clearInterval);timers=[setInterval(refresh,1500),setInterval(paint,250)];await refresh()}
-$("pair-form").addEventListener("submit",async event=>{event.preventDefault();$("pair-error").textContent="";try{await connect($("token").value)}catch(error){$("pair-error").textContent=error.message}});
+async function connect(){const data=await api("/api/status");$("connection-help").textContent="Connected to your Kxko PC.";setOnline(true);renderStatus(data.status||{});if(!timers.length)timers=[setInterval(refresh,1500),setInterval(paint,250)];await refresh()}
 document.querySelectorAll("[data-action]").forEach(button=>button.addEventListener("click",async()=>{button.disabled=true;try{const data=await api("/api/action",{method:"POST",body:JSON.stringify({action:button.dataset.action})});notify(data.message||"Command sent");setTimeout(refresh,700)}catch(error){notify(error.message)}finally{button.disabled=false}}));
-// Forget the token only if the PC rejects it, not when the Wi-Fi drops.
-function start(){connect(token).catch(error=>{if(error.status===401){localStorage.removeItem(tokenKey);token="";return}$("pair-error").textContent="PC not reachable. Retrying…";setTimeout(start,3000)})}
-if(token)start();
+// Keep reconnecting automatically while the PC is temporarily unavailable.
+function start(){connect().catch(()=>{$("connection-help").textContent="PC not reachable. Reconnecting…";setOnline(false);setTimeout(start,3000)})}
+try{localStorage.removeItem("kxko.phoneControl.token")}catch{}
+start();
 })();
