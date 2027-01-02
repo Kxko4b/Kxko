@@ -47,7 +47,7 @@ if(discord){if(changed("discord",discord.items))renderList("discord-list",(disco
 finally{busy=false}}
 async function connect(){const data=await api("/api/status");$("connection-help").textContent="Connected to your Kxko PC.";setOnline(true);renderStatus(data.status||{});if(!timers.length)timers=[setInterval(refresh,1500),setInterval(paint,250)];await refresh()}
 document.querySelectorAll("[data-action]").forEach(button=>button.addEventListener("click",async()=>{button.disabled=true;try{const data=await api("/api/action",{method:"POST",body:JSON.stringify({action:button.dataset.action})});notify(data.message||"Command sent");setTimeout(refresh,700)}catch(error){notify(error.message)}finally{button.disabled=false}}));
-// Forget the token only if the PC rejects it, not when the Wi-Fi drops.
+// Keep reconnecting automatically while the PC is temporarily unavailable.
 function start(){connect().catch(()=>{$("connection-help").textContent="PC not reachable. Reconnecting…";setOnline(false);setTimeout(start,3000)})}
 try{localStorage.removeItem("kxko.phoneControl.token")}catch{}
 start();

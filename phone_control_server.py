@@ -357,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404, {"error": "Not found."})
     def do_POST(self):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
-        if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+        if not self.authorized(): return self.reply(401, {"error": "Local session required."})
         request_path = urlparse(self.path).path
         if request_path == "/api/chat/browser/action":
             import ipaddress

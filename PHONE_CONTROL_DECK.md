@@ -8,7 +8,7 @@ or a cloud relay.
 
 1. Update the Kxko checkout to the branch containing this feature.
 2. Open PowerShell in the Kxko folder.
-3. Run: powershell -ExecutionPolicy Bypass -File .\install_phone_control.ps1
+3. Run: powershell -ExecutionPolicy Bypass -File .\\install_phone_control.ps1
 4. On the phone, open http://<PC-local-IP>:8765. The dashboard connects automatically; there is no token to copy or enter.
 
 The installer registers a Task Scheduler task that starts the server at the
@@ -34,16 +34,20 @@ Amazon Music metadata and elapsed time are implemented. Repeat-five is implement
 
 ## Security notes
 
-Use this only on a trusted Private Wi-Fi network. The pairing token is stored
-under %LOCALAPPDATA%\KxkoControlDeck\config.json and in the phone browser's
-local storage. The server checks both the connecting device's private/loopback IP and that
+Use this only on a trusted Private Wi-Fi network. The random server secret
+remains on the PC under %LOCALAPPDATA%\\KxkoControlDeck\\config.json. When
+the phone opens the page, the server provisions it as an HttpOnly, SameSite
+browser cookie; page JavaScript cannot read or store the secret. The server
+checks that the connecting device is on a private/loopback network and that
 the Host address is actually assigned to this PC (or loopback for local access).
-It does not enable cross-origin API access. Do not configure router port forwarding or
-expose port 8765 to the public internet.
+It does not enable cross-origin API access. Anyone already on your trusted
+local Wi-Fi can open the dashboard, so do not use guest/untrusted Wi-Fi,
+configure router port forwarding, or expose port 8765 to the public internet.
 
 To remove auto-start and the firewall rule, run:
-powershell -ExecutionPolicy Bypass -File .\uninstall_phone_control.ps1
-The uninstaller deliberately keeps the local server secret and notification-companion credentials.
+powershell -ExecutionPolicy Bypass -File .\\uninstall_phone_control.ps1
+The uninstaller deliberately keeps the local server secret because the Windows
+notification companion also uses it for loopback authentication.
 
 ## Discord notification companion (experimental)
 
