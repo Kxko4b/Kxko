@@ -164,13 +164,15 @@ class ControlServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args): logging.info("%s - %s", self.client_address[0], fmt % args)
-    def reply(self, code, value, content_type="application/json; charset=utf-8"):
+    def reply(self, code, value, content_type="application/json; charset=utf-8", extra_headers=None):
         body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for header, header_value in (extra_headers or {}).items():
+            self.send_header(header, header_value)
         self.end_headers()
         self.wfile.write(body)
     def host_local(self):
@@ -201,6 +203,18 @@ class Handler(BaseHTTPRequestHandler):
         # arbitrary RFC1918 address supplied in a forged Host header.
         return str(host_ip) in local_addresses()
     def authorized(self):
+        # Browser sessions are provisioned by the local page as an HttpOnly cookie.
+        # JavaScript never receives or stores the server secret.
+        from http.cookies import SimpleCookie
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except (TypeError, ValueError):
+            pass
+        session = cookie.get("kxko_session")
+        if session and hmac.compare_digest(session.value, self.server.pairing_token):
+            return True
+        # Keep Bearer support for the loopback Windows notification companion.
         value = self.headers.get("Authorization", "")
         return value.startswith("Bearer ") and hmac.compare_digest(value[7:], self.server.pairing_token)
     def read_body(self):
@@ -213,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_local(): return self.reply(403, {"error": "Local network access only."})
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
-            try: return self.reply(200, (WEB_ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            try: return self.reply(200, (WEB_ROOT / "index.html").read_bytes(), "text/html; charset=utf-8", {"Set-Cookie": f"kxko_session={self.server.pairing_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"})
             except OSError: return self.reply(503, {"error": "Dashboard files are missing."})
         if path in ("/app.js", "/styles.css", "/manifest.webmanifest", "/icon.svg"):
             asset = WEB_ROOT / path.lstrip("/")
@@ -228,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.reply(200, asset.read_bytes(), kind)
             except OSError: return self.reply(404, {"error": "Asset not found."})
         if path in ("/api/status", "/api/activity", "/api/media", "/api/repeat", "/api/discord/notifications") or path.startswith("/api/chat/"):
-            if not self.authorized(): return self.reply(401, {"error": "Pairing token required."})
+            if not self.authorized(): return self.reply(401, {"error": "Local session required."})
             if path == "/api/chat/runtime":
                 runtime_state = {}
                 try:
@@ -680,13 +694,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self): return self.reply(405, {"error": "Cross-origin requests are not supported."})
 def main():
     parser = argparse.ArgumentParser(description="Kxko local Wi-Fi phone control server")
-    parser.add_argument("--print-pairing", action="store_true")
     parser.add_argument("--host", default="0.0.0.0")
     args = parser.parse_args()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s", handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8"), logging.StreamHandler(sys.stdout)])
     config = load_config()
-    if args.print_pairing: print("Kxko phone pairing token:", config["pairing_token"])
     server = ControlServer((args.host, PORT), Handler, config["pairing_token"])
     logging.info("Kxko phone control server listening on port %s.", PORT)
     logging.info("Local addresses: %s", ", ".join(local_addresses()) or "not detected")

@@ -8,10 +8,8 @@
 </head>
 <body><main class="shell">
 <header class="top"><div><p class="eyebrow">LOCAL CONTROL DECK</p><h1>Kxko</h1></div><div class="top-actions"><span id="connection" class="pill offline">Offline</span><button id="fullscreen" class="icon-button" type="button" aria-label="Enter fullscreen"></button></div></header>
-<section id="pairing" class="panel pairing"><h2>Connect this phone</h2><p class="muted">Enter the pairing token from your PC.</p>
-<form id="pair-form"><label for="token">Pairing token</label><input id="token" type="password" autocomplete="off" spellcheck="false" required><button type="submit">Connect</button></form>
-<p id="pair-error" class="error" role="status"></p></section>
-<div id="dashboard" class="deck" hidden>
+<p class="muted" id="connection-help" role="status">Connecting to your Kxko PC on this local network…</p>
+<div id="dashboard" class="deck">
 <section class="panel"><div class="section-heading"><h2>Kxko</h2><span id="agent-state" class="muted">Checking…</span></div>
 <div class="button-grid"><button data-action="kxko.start">Start</button><button class="secondary" data-action="kxko.pause">Pause</button><button class="secondary" data-action="kxko.restart">Restart</button></div>
 <p id="agent-detail" class="muted">Waiting for status…</p></section>
